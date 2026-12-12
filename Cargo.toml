@@ -14,6 +14,17 @@ autotests = false
 [lib]
 name = "lamport"
 
+[[test]]
+name = "store"
+path = "tests/suite_store.rs"
+
+[dependencies]
+lamport_core.workspace = true
+lamport_store.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
 [lints]
 workspace = true
 
@@ -32,11 +43,14 @@ readme = "README.md"
 [workspace.dependencies]
 # Internal crates, pinned exactly: they are published and versioned together.
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
+lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
 
 proptest = "1"
 serde = "1"
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1"
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

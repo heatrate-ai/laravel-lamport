@@ -8,3 +8,11 @@
 //! event processors keep read models up to date with checkpoints.
 //!
 //! The store runs in memory or on `PostgreSQL`, chosen by configuration.
+
+#[doc(inline)]
+pub use lamport_core::{
+    Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position,
+    Result, Selection, StoredEvent, Tag, TagKey, TagValue,
+};
+#[doc(inline)]
+pub use lamport_store::Store;

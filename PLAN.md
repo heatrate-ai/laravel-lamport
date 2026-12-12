@@ -87,12 +87,10 @@ laravel-lamport/
   Cargo.lock
   build.rs                reruns when database/migrations changes (packages.md)
   src/                    the facade: what users import
-    lib.rs                crate docs, the feature table, module list
+    lib.rs                crate docs, the feature table, and the re-exports: every public item
+                          of the internal crates at the crate root, one path each
     foundation.rs         LamportServiceProvider
     config.rs             LamportConfig section
-    store.rs              re-exports Store and the event model from the internal crates
-    command.rs            re-exports commands and the executor
-    processor.rs          re-exports processors
     console.rs            lamport:work, lamport:replay, lamport:retry, lamport:dead-letters
     testing.rs            lamport::testing (feature `testing`): fake, Scenario, assertions
   crates/
@@ -261,11 +259,13 @@ later phase relies on.
       `std::sync::Mutex` for every context (`ponytail:` a lock per context if tests contend). Reads
       return a `Selection { head, events }` filtered by `Criterion::matches`; appends go through
       `decide`, and an event's position is its index.
-- [ ] **1.5 `Store` (create `crates/store`; facade `src/store.rs`).** A concrete, cheaply
-      cloneable `Store` with `async fn read(context, criteria, from, limit) -> (head, events)`
-      and `async fn append(context, writes)`, over the private engine enum (memory variant only
-      for now). The facade re-exports it and the core types as `lamport::…` with
-      `#[doc(inline)]`. Spans with structured fields on both calls; no payloads.
+- [x] **1.5 `Store` (create `crates/store`).** A concrete, cheaply cloneable `Store` with
+      `async fn read(context, criteria, from, limit) -> Selection` and
+      `async fn append(context, &Append) -> Appended`, over the private engine enum (memory
+      variant only for now). The facade re-exports it and the core types at the crate root
+      (`lamport::Store`, `lamport::Criterion`, …) with `#[doc(inline)]`. Spans `lamport.read` and
+      `lamport.append` carry the context and counts, never payloads. First suite:
+      `tests/suite_store.rs`.
 - [ ] **1.6 Contract suite v1 (`tests/suite_store.rs`, `tests/support/`),** written once against
       `Store` and run on memory. Port the cases from
       `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions hold
@@ -340,7 +340,7 @@ tests them with the user-facing helpers.
       singleton chosen from config, and the migrations under `database-postgres`. A boot check
       fails if `postgres` is selected without the feature, or on duplicate command or processor
       names.
-- [ ] **3.2 Executor (create `crates/commands`; facade `src/command.rs`; deny-panics module).**
+- [ ] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
       Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
       Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the
       receipt. `From<lamport::Error> for laravel::Error` returns 409 for conflicts and 422 for
@@ -403,7 +403,7 @@ and end in a dead-letter table when they keep failing.
 Goal: read models that track their position, update exactly once, and can be replayed.
 
 - [ ] **5.1 Migration:** `lamport_checkpoints (context_id, processor, position)`.
-- [ ] **5.2 The `Processor` trait (create `crates/processors`; facade `src/processor.rs`)**
+- [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a

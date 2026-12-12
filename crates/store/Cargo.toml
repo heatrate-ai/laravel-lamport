@@ -1,0 +1,19 @@
+[package]
+name = "laravel-lamport-store"
+description = "Internal crate of Lamport for Laravel: the event store and its engines. Depend on `laravel-lamport` instead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[lib]
+name = "lamport"
+doc = false
+
+[dependencies]
+lamport_core.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

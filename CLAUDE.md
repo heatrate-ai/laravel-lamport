@@ -26,7 +26,8 @@ Laravel for Rust's layout:
 - Create a crate, module, or folder only in the step that first needs it. A new crate's
   `lib.rs` copies the `#![cfg_attr(test, allow(clippy::missing_errors_doc,
   clippy::missing_panics_doc))]` of `crates/core`: `check-private-items` would otherwise ask
-  for doc sections on private test helpers.
+  for doc sections on private test helpers. Each `tests/suite_*.rs` starts with the same two
+  lints allowed, since a test binary is a crate of its own.
 - Integration tests are `tests/suite_<area>.rs` binaries, declared as `[[test]]` targets, with
   shared helpers in `tests/support/mod.rs`. Unit tests in `src/` cover private items only.
 - Migrations live in `database/migrations/`. Guides live in `docs/`, one per topic.
