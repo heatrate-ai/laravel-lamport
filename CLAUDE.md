@@ -23,7 +23,10 @@ Laravel for Rust's layout:
 - The repository root is the facade crate `laravel-lamport` (lib `lamport`) and the workspace.
 - Subsystems are internal crates under `crates/<name>` (package `laravel-lamport-<name>`, lib name
   `lamport`, `doc = false`), re-exported by the facade. Proc macros live under `macros/<name>`.
-- Create a crate, module, or folder only in the step that first needs it.
+- Create a crate, module, or folder only in the step that first needs it. A new crate's
+  `lib.rs` copies the `#![cfg_attr(test, allow(clippy::missing_errors_doc,
+  clippy::missing_panics_doc))]` of `crates/core`: `check-private-items` would otherwise ask
+  for doc sections on private test helpers.
 - Integration tests are `tests/suite_<area>.rs` binaries, declared as `[[test]]` targets, with
   shared helpers in `tests/support/mod.rs`. Unit tests in `src/` cover private items only.
 - Migrations live in `database/migrations/`. Guides live in `docs/`, one per topic.

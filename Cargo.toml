@@ -18,8 +18,8 @@ name = "lamport"
 workspace = true
 
 [workspace]
-# `crates/*` and `macros/*` join when their first crate exists; Cargo refuses a glob that matches nothing.
-members = []
+# `macros/*` joins when its first crate exists; Cargo refuses a glob that matches nothing.
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,6 +30,10 @@ license = "MIT"
 readme = "README.md"
 
 [workspace.dependencies]
+# Internal crates, pinned exactly: they are published and versioned together.
+lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
+
+thiserror = "2"
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

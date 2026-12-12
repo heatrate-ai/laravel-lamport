@@ -1,0 +1,16 @@
+//! The core of Lamport for Laravel: errors, the event model, criteria, and the memory engine.
+//!
+//! This crate has no Laravel dependency. Applications use it through the `laravel-lamport`
+//! package, which re-exports what they need.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        reason = "test helpers are private and undocumented; the library is checked in the non-test build"
+    )
+)]
+
+mod error;
+
+pub use error::{Error, Result};

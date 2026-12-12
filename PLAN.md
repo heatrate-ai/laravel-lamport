@@ -231,10 +231,11 @@ occasional manual check, not part of the gate.
 Goal: the whole DCB model working in memory, with the contract suite and `Scenario` that every
 later phase relies on.
 
-- [ ] **1.1 Errors (create `crates/core`).** Add `crates/*` to the workspace members. The `Error` enum (`ConditionFailed`,
-      `UnknownContext`, `Rejected`, `Internal`, `Unsupported`; `#[non_exhaustive]`, `Display`,
-      every variant documented), the `Result` alias, and the `internal!`, `unsupported!`,
-      `invariant!`, `invariant_eq!` macros. Add `scripts/rustdoc` once the first doctest uses a
+- [x] **1.1 Errors (create `crates/core`).** Add `crates/*` to the workspace members. The `Error`
+      enum (`#[non_exhaustive]`, every variant documented) starts with `Internal` and
+      `Unsupported`; each later step adds the variant it first returns. The `Result` alias, and
+      the `internal!`, `unsupported!`, `invariant!`, `invariant_eq!` macros (hidden from docs;
+      debug builds prefix the location). Add `scripts/rustdoc` once the first doctest uses a
       `lamport::` path.
       *Tests:* `invariant!` returns `Internal` with its message instead of panicking.
 - [ ] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position`,
