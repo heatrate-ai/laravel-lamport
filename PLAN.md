@@ -257,8 +257,10 @@ later phase relies on.
       *Tests:* a refused append consumes no positions; a repeated identifier returns the first
       positions, even once the condition fails; events of one append get consecutive positions;
       a condition selecting everything is decided from the head alone (D24).
-- [ ] **1.4 Memory engine (`crates/core`).** One `std::sync::Mutex` per context is the lock (never
-      held across an `.await`; the engine is synchronous inside). Reads use `Criterion::matches`.
+- [x] **1.4 Memory engine (`crates/core`).** `MemoryEngine`, synchronous, behind one
+      `std::sync::Mutex` for every context (`ponytail:` a lock per context if tests contend). Reads
+      return a `Selection { head, events }` filtered by `Criterion::matches`; appends go through
+      `decide`, and an event's position is its index.
 - [ ] **1.5 `Store` (create `crates/store`; facade `src/store.rs`).** A concrete, cheaply
       cloneable `Store` with `async fn read(context, criteria, from, limit) -> (head, events)`
       and `async fn append(context, writes)`, over the private engine enum (memory variant only
