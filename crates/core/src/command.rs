@@ -59,7 +59,9 @@ pub trait Command {
     type State: Default;
 
     /// Why the command refused, shown to whoever asked for it.
-    type Rejection: fmt::Display + fmt::Debug;
+    ///
+    /// It is returned from async runs, so it must cross threads and outlive the command.
+    type Rejection: fmt::Display + fmt::Debug + Send + Sync + 'static;
 
     /// Returns the criteria selecting the events the decision depends on.
     ///
