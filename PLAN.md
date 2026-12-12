@@ -48,8 +48,8 @@ output.
 | --- | --- | --- |
 | D1 | Folder `laravel-lamport`. Facade package `laravel-lamport` with lib `lamport`; internal crates `laravel-lamport-<subsystem>`, every one also with lib name `lamport` | As Laravel does (`laravel-rust-*`, all lib `laravel`): type names, log targets and compiler paths read `lamport::…` wherever the code lives. `../lamport` is the server, so package names stay distinct |
 | D2 | DCB only: no aggregates or aggregate roots | Commands declare criteria and decide from the events those select |
-| D3 | Positions are gap-free, assigned from `next_position` under `FOR NO KEY UPDATE` on the context row | As in Lamport: positions are visible in commit order, so checkpoints never skip an event |
-| D4 | Tags are key/value pairs, kept on the event row and again in `lamport_tags (context_id, key, value, position)` | As in Lamport: a criterion is answered from its first tag's index, in position order |
+| D3 | Positions are gap-free, assigned from `next_position` under `FOR NO KEY UPDATE` on the one row of `lamport_head` in the context's database | As in Lamport: positions are visible in commit order, so checkpoints never skip an event |
+| D4 | Tags are key/value pairs, kept on the event row and again in `lamport_tags (key, value, position)` | As in Lamport: a criterion is answered from its first tag's index, in position order |
 | D5 | A condition is `(marker, criteria)` and fails if a matching event exists at or after the marker. The marker is the head returned with the read | A command that matched nothing still guards against concurrent appends |
 | D6 | Append receipts make an append idempotent. A command's idempotency key is its receipt | One mechanism for sync and durable commands |
 | D7 | The decision logic (receipts, then conditions, then positions) is shared code. Engines only read and write | As in Lamport: the engines behave alike by construction, and the contract suite proves it |
@@ -58,7 +58,7 @@ output.
 | D10 | The Postgres engine goes through `laravel::db`, not raw sqlx | Queries join the caller's `db::transaction`, so an append commits together with an inbox or checkpoint update |
 | D11 | Payloads are stored as `jsonb`. In Rust, events are typed through serde; the untyped escape hatch carries JSON as `Box<str>` | No `serde_json::Value` in the public API (M-DONT-LEAK-TYPES); serde itself is a deliberate, ecosystem-wide exception |
 | D12 | Events get `#[derive(Event)]` in Phase 1, from `macros/core` (package `laravel-lamport-macros`, re-exported as `lamport::Event`). It only implements the `Event` trait, which can still be written by hand. Rules: exact version pin (M-MACRO-VERSION-PIN), no hidden items (M-PROC-IMPLIED-ITEMS), generated paths go through `::lamport::` (M-MACRO-MAIN-CRATE), and the expansion is documented (M-MACROS-DONT-LIE) | Your choice: a derive keeps event definitions short and declarative. It overrides ms-rust's M-MACRO-LAST-RESORT and ponytail on purpose, so it's held to the macro rules above |
-| D13 | Contexts are in the API from the start, defaulting to `default` | The lock is per context, so the column is needed anyway; contexts give per-bounded-context isolation |
+| D13 | A context is a Laravel database connection. Its name is the connection's name, and its tables (events, tags, receipts, head, inbox, checkpoints) live in that database. No table names a context: there is no `context_id` column and no `lamport_contexts` table. The default context is `LAMPORT_CONTEXT`, else the application's default connection | The owner's decision: each bounded context is a database of its own, isolated, backed up, and scaled on its own. The memory engine keeps one independent store per name |
 | D14 | Durable commands use their own inbox, not `laravel::queue` | The queue has no idempotency keys and can't mark a job done in the handler's transaction (`../rust-framework/crates/queue/src/queue/database.rs`) |
 | D15 | The repo root is the facade crate and the workspace. Subsystems are internal crates under `crates/`, each created by the first step that needs it | Laravel's layout. `crates/core` has no Laravel dependency, so the Phase 1 TDD loop compiles in seconds |
 | D16 | Users depend on and import only `laravel-lamport`. Internal crates are `doc = false`, say "Depend on `laravel-lamport` instead", and are pinned with an exact version (`=0.1.0`). Each item is reachable through one path; no glob re-exports; no prelude | Laravel's convention; ms-rust M-SINGLE-ITEM-PATH, M-NO-GLOB-REEXPORTS, M-NO-PRELUDE, M-DOC-INLINE |
@@ -314,26 +314,34 @@ tests and 4 doctests pass, and `cargo doc` builds with warnings as errors.
 
 Goal: the same contract suite green on PostgreSQL, under concurrency, with a performance baseline.
 
-- [ ] **2.1 Migration (`database/migrations/`, `build.rs`).** `lamport_contexts (id, name UNIQUE,
-      next_position)`, `lamport_events (context_id, position, name, payload jsonb, tags jsonb,
-      recorded_at, PK (context_id, position))` with an index on `(context_id, name, position)`,
-      `lamport_tags (context_id, key, value, position; PK in that order)`, and
-      `lamport_append_receipts (context_id, id, first_position, next_position, written_at)`.
-      Plain SQL on stock Postgres, no extensions, no DDL at run time (as in Lamport).
+- [ ] **2.1 Migration (`database/migrations/`, `build.rs`),** run on each context's connection
+      (`laravel migrate --database <context>`), with no context column anywhere (D13):
+      `lamport_head (next_position)`, one row; `lamport_events (position PK, name, payload jsonb,
+      tags jsonb, recorded_at)` with an index on `(name, position)`; `lamport_tags (key, value,
+      position; PK in that order)`; and `lamport_append_receipts (id PK, first_position,
+      next_position, written_at)`. Plain SQL on stock Postgres, no extensions, no DDL at run
+      time (as in Lamport). Find out first whether `migrate --database` also runs the
+      application's own migrations on a context's database, and how an application keeps them
+      apart; record the answer in the decision log.
 - [ ] **2.2 Reads.** Build criteria SQL the Lamport way (`postgres/dcb.rs`): each criterion
       starts from its first tag in `lamport_tags`, with `EXISTS` for the other tags and the
       names; criteria are joined with `UNION` in a `MATERIALIZED` CTE, then joined to events. The
       head comes back in the same statement. The SQL is built at run time and run through
-      `connection.query(AssertSqlSafe(sql))` with every value bound (D23).
+      `connection.query(AssertSqlSafe(sql))` with every value bound (D23), on the context's
+      connection (`db::connection(context)`).
       *Tests:* the SQL shape for one tag, several tags, and names only, plus the contract reads.
-- [ ] **2.3 Append (deny-panics module).** In one transaction: lock the context row, check every
+- [ ] **2.3 Append (deny-panics module).** In one transaction on the context's connection
+      (`db::connection(context)?.transaction(..)`): lock the `lamport_head` row, check every
       condition in one `SELECT ARRAY[EXISTS …]`, read receipts, run `decide`, then one CTE
       statement that moves `next_position` and inserts events, tags and receipts, with the
       batch as `(VALUES {...rows(..)})` and a cast on every column (D23). `recorded_at` comes
       from Laravel's clock.
       `// ponytail: 65,535 parameters per statement; split larger batches inside the transaction`.
 - [ ] **2.4 The Postgres variant of `Store`,** and the contract suite on Postgres (`mod slow`,
-      `required-features = ["database-postgres"]` for that half).
+      `required-features = ["database-postgres"]` for that half). The test app registers two
+      context connections on two databases, so "contexts are apart" means apart databases. A
+      context with no configured connection is an error naming it; the memory engine, which has
+      no configuration, creates a context on first use.
 - [ ] **2.5 Concurrency and model tests.** 20 or more concurrent conditional appenders on one
       tag: exactly one wins, 100 runs in a row, on a committed database (D22). A stateful property test that drives both
       engines with the same random operations and requires identical results.
@@ -351,7 +359,9 @@ Goal: an application installs the provider, picks a store, runs commands from ha
 tests them with the user-facing helpers.
 
 - [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
-      `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries). Registers `Store` as a
+      `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries). The default context is
+      `LAMPORT_CONTEXT`, else the application's default connection; this replaces
+      `ContextName::default()`, whose fixed name `default` names no connection (D13). Registers `Store` as a
       singleton chosen from config, and the migrations under `database-postgres`. A boot check
       fails if `postgres` is selected without the feature, or on duplicate command or processor
       names.
@@ -385,7 +395,8 @@ tests them with the user-facing helpers.
 Goal: commands accepted into a Postgres inbox are carried out exactly once, survive crashes,
 and end in a dead-letter table when they keep failing.
 
-- [ ] **4.1 Migration.** `lamport_commands` (idempotency key UNIQUE, name, payload, status,
+- [ ] **4.1 Migration,** in each context's database, so a command's append and its inbox update
+      commit in one transaction (D10, D13). `lamport_commands` (idempotency key UNIQUE, name, payload, status,
       attempts, available_at, locked_until, last_error, result, timestamps) and
       `lamport_dead_letters`.
 - [ ] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
@@ -417,7 +428,10 @@ and end in a dead-letter table when they keep failing.
 
 Goal: read models that track their position, update exactly once, and can be replayed.
 
-- [ ] **5.1 Migration:** `lamport_checkpoints (context_id, processor, position)`.
+- [ ] **5.1 Migration:** `lamport_checkpoints (processor, position)`, in each context's database.
+      A processor reads one context. Its read model updates exactly once only if it lives in
+      that context's database, where the checkpoint commits with it; elsewhere it is at least
+      once, and `apply` must be idempotent. The guide says so.
 - [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
