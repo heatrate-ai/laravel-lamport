@@ -67,6 +67,8 @@ output.
 | D19 | The library spawns no tasks. Pollers run as Laravel ticks and as `long_running` console commands, which own shutdown | rusty-dev: every spawned task needs a shutdown path |
 | D20 | Test helpers are the module `lamport::testing`, behind the feature `testing`, which users enable in `[dev-dependencies]` | Laravel puts its helpers at `laravel::testing` and gates workflow test support behind `testing`; production builds never compile them (rusty-dev) |
 | D21 | The demo app is a separate sibling project, `../laravel-lamport-demo`, created with `laravel new` and depending on this package by path | Mirrors `../rust-framework` and `../laravel-rust-demo`; it installs the package as a user would |
+| D22 | Postgres tests come in two kinds. Behavior tests use `refresh_database` (one connection, rolled back). Concurrency and crash tests use a test app without it, on a database that commits, cleaned per test | Spike 0.3: `refresh_database` pins a test to one connection in a transaction that never commits, so two lockers can't meet there |
+| D23 | Criteria reads build SQL at run time through `connection.query(AssertSqlSafe(sql)).bind(..)`; appends use `db::query!` with `{...rows(..)}` and explicit casts | Spike 0.3; `db::raw!` can't build a whole statement, and bound strings are untyped on Postgres |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
 `laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the
@@ -169,7 +171,10 @@ Rules (rusty-dev, ms-rust):
 - **Waiting.** No fixed sleeps: poll with a bound. Proptest regression files are committed.
 - **No tautologies.** Every test fails without the change and asserts behavior a user or the
   store contract depends on (M-TAUTOLOGICAL-TESTS).
-- **Postgres.** Tests use testcontainers with PostgreSQL 18 and a fresh database per test.
+- **Postgres.** Tests use testcontainers with the demo's image (`postgres:19-alpine`). Behavior
+  tests use `refresh_database`; concurrency and crash tests use a database that commits (D22).
+- **App context.** Package tests take `_app: Application`; without it the test runs outside the
+  application and `laravel::db` panics.
 - **The end-to-end rule.** tdd-task requires an end-to-end test for anything a user can observe.
   Here that means an HTTP test in the demo app for every user-facing slice.
 
@@ -199,21 +204,27 @@ occasional manual check, not part of the gate.
       `laravel-rust` 0.3 from crates.io). Its `compose.yaml` runs Postgres on port 5433, because
       `../laravel-rust-demo` holds 5432. It doesn't depend on the package yet.
       *Check:* its own `cargo test` passes and `cargo run -- serve` answers `/up` with 200.
-- [ ] **0.3 Spike (throwaway branch; only findings are kept).** Against Postgres 18 with
-      `laravel::db`:
-      1. Can the single CTE append statement run through `db::query!`, with batch rows bound as
-         `jsonb_to_recordset({batch}::jsonb)` (Laravel binds a `Vec` as JSON, not as an array)?
-      2. Can a criteria query be built at runtime from `db::raw!` pieces joined with `|`, with
-         every value bound?
-      3. Does `FOR NO KEY UPDATE` inside `db::transaction` serialize two concurrent appenders?
-      4. Does a call inside a caller's `db::transaction` join it, and roll back with it?
-      5. Can a package add methods to the test `Application` through an extension trait, and
-         swap a service for one app only (no statics, M-AVOID-STATICS)?
-      6. Can library code read Laravel's clock, so that time travel moves it?
-      *Check:* each answer is logged. For any "no", choose a fallback before Phase 1 (for
-      example, sqlx for the append statement only).
+- [x] **0.3 Spike (throwaway branch `spike/0.3` in the demo; only findings are kept).** Against
+      PostgreSQL 19 with `laravel::db`, `laravel-rust` 0.3. All six answers are yes:
 
-**Exit:** the gate is green; the demo app is green; all six answers are logged.
+      | # | Question | Answer |
+      | --- | --- | --- |
+      | 1 | The single CTE append through `db::query!` | Yes, two ways. `(VALUES {...rows(a, b, c)}) AS r(a, b, c)` works inside a CTE, but every column needs a cast (`r.payload::jsonb`, `r.ord::bigint`): Laravel leaves string parameters untyped. `jsonb_to_recordset({batch}::jsonb)` with one `serde_json::Value` also works. Chosen: the `VALUES` expansion (typed fields, no JSON round trip of the whole batch). Ceiling: 65,535 parameters per statement |
+      | 2 | Criteria SQL built at run time, every value bound | Yes, but not with `db::raw!`. Use `db::default_connection()?.query(AssertSqlSafe(sql))` with `$n` placeholders and `.bind(value)` per value. The SQL text comes only from our own code; values never enter it |
+      | 3 | `FOR NO KEY UPDATE` serializes two appenders | Yes. A second `NOWAIT` locker fails with "could not obtain lock on row"; a plain locker waits for the first commit. Two `db::transaction` futures under `tokio::join!` in one task get separate connections and transactions, so `concurrently` needs no spawning |
+      | 4 | Helpers join the caller's `db::transaction` | Yes, both `db::query!` and the raw `connection.query(..)` API, and they roll back with it. A nested `db::transaction` is a savepoint |
+      | 5 | Extension trait on the test `Application`; swap for one app only | Yes. `impl Ext for Application` works, and `app.swap(value)` changes only that app's container. `Application::resolve` returns `Inject<T>`; `laravel::resolve::<T>()` returns a `Result` |
+      | 6 | Library code reads Laravel's clock | Yes. `laravel::now()` in library code moves with `app.travel(..)` |
+
+      Testing constraints found on the way, which change later steps:
+      - A `#[laravel::test]` with no `Application` parameter runs outside the application, so
+        `laravel::db` panics. Package tests take `_app: Application`.
+      - `refresh_database` runs each test on one connection inside a transaction that never
+        commits. Concurrency tests (2.5, `concurrently` on Postgres, 4.x claims, 5.3 `SKIP
+        LOCKED`) can't run there. They use a test app built from `configure()` without
+        `refresh_database`, against a database of their own that commits (D22).
+
+**Exit:** the gate is green; the demo app is green; all six answers are logged. *Done.*
 
 ## Phase 1: The core model and the memory store
 
@@ -288,16 +299,19 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
 - [ ] **2.2 Reads.** Build criteria SQL the Lamport way (`postgres/dcb.rs`): each criterion
       starts from its first tag in `lamport_tags`, with `EXISTS` for the other tags and the
       names; criteria are joined with `UNION` in a `MATERIALIZED` CTE, then joined to events. The
-      head comes back in the same statement.
+      head comes back in the same statement. The SQL is built at run time and run through
+      `connection.query(AssertSqlSafe(sql))` with every value bound (D23).
       *Tests:* the SQL shape for one tag, several tags, and names only, plus the contract reads.
 - [ ] **2.3 Append (deny-panics module).** In one transaction: lock the context row, check every
       condition in one `SELECT ARRAY[EXISTS …]`, read receipts, run `decide`, then one CTE
-      statement that moves `next_position` and inserts events, tags and receipts.
-      `recorded_at` comes from Laravel's clock.
+      statement that moves `next_position` and inserts events, tags and receipts, with the
+      batch as `(VALUES {...rows(..)})` and a cast on every column (D23). `recorded_at` comes
+      from Laravel's clock.
+      `// ponytail: 65,535 parameters per statement; split larger batches inside the transaction`.
 - [ ] **2.4 The Postgres variant of `Store`,** and the contract suite on Postgres (`mod slow`,
       `required-features = ["database-postgres"]` for that half).
 - [ ] **2.5 Concurrency and model tests.** 20 or more concurrent conditional appenders on one
-      tag: exactly one wins, 100 runs in a row. A stateful property test that drives both
+      tag: exactly one wins, 100 runs in a row, on a committed database (D22). A stateful property test that drives both
       engines with the same random operations and requires identical results.
 - [ ] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`): appends per
       second on one context, with and without conditions. Record the numbers here (M-HOTPATH).
@@ -328,13 +342,15 @@ tests them with the user-facing helpers.
       `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
       `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,
       `app.lamport_command(cmd)` with `assert_succeeded`, `assert_rejected::<E>`,
-      `assert_deduplicated`. And `concurrently([...])`.
+      `assert_deduplicated`. And `concurrently([...])`, which joins the futures in one task
+      (spike 0.3: each `db::transaction` gets its own connection).
       *Tests:* in `tests/suite_commands.rs`.
 - [ ] **3.5 Demo app, first slice.** Add the package by path. The courses domain in the demo's
       own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double
       subscription) in `src/commands/`, JSON routes in `src/routes/api.rs`, and HTTP tests in
       `tests/`.
-      *Check:* the demo's tests pass with the fake, and again with `LAMPORT_STORE=postgres`.
+      *Check:* the demo's tests pass with the fake, and again with `LAMPORT_STORE=postgres`. The
+      `concurrently` test on Postgres uses a committed test database (D22).
 - [ ] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
       `docs/testing.md`, `docs/configuration.md`.
 
