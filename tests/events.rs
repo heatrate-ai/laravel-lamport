@@ -184,7 +184,10 @@ fn a_derived_event_is_named_after_its_type_and_tags_with_display() {
     assert_eq!(new.tags, [Tag::new("course", "42").unwrap()]);
 }
 
-#[test]
-fn the_derive_refuses_what_it_cannot_express() {
-    trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
+mod slow {
+    /// Compiles each case with cargo, so it runs with the slow tests.
+    #[test]
+    fn the_derive_refuses_what_it_cannot_express() {
+        trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
+    }
 }

@@ -40,7 +40,8 @@ Laravel for Rust's layout:
 1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`).
 2. Use `/tdd-task` for every behavior change. Rust specifics for it:
    - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.
-     `slow` tests (PostgreSQL, Docker) need `--ignore-default-filter` or `--profile ci`.
+     `slow` tests (PostgreSQL, Docker, trybuild) need `--ignore-default-filter` or `--profile ci`;
+     the gate runs them.
    - RED means an assertion failure. Stub with a wrong value or `unsupported!(..)`; never
      `todo!()`, which the lints deny.
    - The end-to-end layer is the demo app's HTTP tests (`#[laravel::test]` in
@@ -51,6 +52,9 @@ Laravel for Rust's layout:
 4. Before every commit, from the repository root, run the gate and fix what it reports:
    ```bash
    bash ../.claude/skills/rusty-dev/scripts/verify.sh
+   ```
+   ```bash
+   cargo nextest run --workspace --profile ci
    ```
    ```bash
    cargo hack check --feature-powerset --workspace
