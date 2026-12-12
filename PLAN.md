@@ -238,13 +238,15 @@ later phase relies on.
       debug builds prefix the location). Add `scripts/rustdoc` once the first doctest uses a
       `lamport::` path.
       *Tests:* `invariant!` returns `Internal` with its message instead of panicking.
-- [ ] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position`,
-      `ContextName`, `TagKey`, `TagValue`. Plus `Tag`, `Criterion { names, tags }`,
-      `Condition { marker, criteria }`, `NewEvent`, `StoredEvent`, `Appended { first, next }`.
-      All `Debug` (without payloads), `Send`, `Sync`.
-      *Tests:* invalid names and tags are refused at construction; `matches` requires all tags
-      and any name (empty names match every name); `selects_everything`; a property test that
-      adding a tag never widens what a criterion matches.
+- [x] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position` (a `u64`
+      from zero), and `ContextName`, `EventName`, `TagKey`, `TagValue`, which share one rule (not
+      empty, at most 255 bytes, no control characters; `Error::Invalid` otherwise). `Payload` is
+      one JSON value kept as text, checked when built so the memory engine refuses what `jsonb`
+      would. Plus `Tag`, `Criterion { names, tags }`, `Condition { marker, criteria }`,
+      `NewEvent`, `StoredEvent`, `Appended { first, next }`. `Debug` never shows a payload.
+      *Tests:* invalid names, tags, and payloads are refused at construction; `matches` requires
+      all tags and any name (empty names match every name); `select_everything`; a property test
+      that adding a tag never widens what a criterion matches.
 - [ ] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
       receipts already written, the violated flags and the writes, it returns each write's
       outcome, the accepted events with positions, and the next head. Port the rules of

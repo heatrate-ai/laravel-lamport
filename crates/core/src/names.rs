@@ -1,0 +1,184 @@
+//! Positions, and the checked names that identify contexts, events, and tags.
+
+use std::fmt;
+
+use crate::{Error, Result};
+
+/// The most bytes a context name, event name, tag key, or tag value may have.
+const MAX_NAME_BYTES: usize = 255;
+
+/// A place in a context's sequence of events. Positions start at zero and have no gaps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Position(u64);
+
+impl Position {
+    /// The position of the first event of every context.
+    pub const ZERO: Self = Self(0);
+
+    /// Returns the position with the given number.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the position's number.
+    #[must_use]
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Checks the rule every name follows: not empty, at most 255 bytes, no control characters.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`], naming the `kind` of name, if `value` breaks the rule.
+fn checked(kind: &str, article: &str, value: String) -> Result<String> {
+    if value.is_empty() {
+        return Err(Error::Invalid(format!("{article} {kind} must not be empty")));
+    }
+    if value.len() > MAX_NAME_BYTES {
+        return Err(Error::Invalid(format!(
+            "{article} {kind} must be at most {MAX_NAME_BYTES} bytes, not {}",
+            value.len()
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(Error::Invalid(format!(
+            "{article} {kind} must not contain control characters"
+        )));
+    }
+    Ok(value)
+}
+
+macro_rules! name {
+    ($(#[$doc:meta])* $name:ident, $article:literal $kind:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(String);
+
+        impl $name {
+            #[doc = concat!("Returns the ", $kind, " `value`.")]
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Invalid`] if `value` is empty, longer than 255 bytes, or contains
+            /// a control character.
+            pub fn new(value: impl Into<String>) -> Result<Self> {
+                checked($kind, $article, value.into()).map(Self)
+            }
+
+            #[doc = concat!("Returns the ", $kind, " as a string.")]
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+name!(
+    /// The name of a context: a sequence of events with positions of its own.
+    ContextName,
+    "a" "context name"
+);
+name!(
+    /// The name of an event, such as `StudentSubscribed`.
+    EventName,
+    "an" "event name"
+);
+name!(
+    /// The key of a tag, such as `course`.
+    TagKey,
+    "a" "tag key"
+);
+name!(
+    /// The value of a tag, such as a course's identifier.
+    TagValue,
+    "a" "tag value"
+);
+
+impl Default for ContextName {
+    /// Returns the context named `default`, which applications use unless they name another.
+    fn default() -> Self {
+        Self("default".to_owned())
+    }
+}
+
+/// A key/value label on an event. Criteria select events by their tags.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Tag {
+    /// The tag's key.
+    pub key: TagKey,
+    /// The tag's value.
+    pub value: TagValue,
+}
+
+impl Tag {
+    /// Returns the tag `key`=`value`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the key or the value breaks the rule for names: not empty,
+    /// at most 255 bytes, no control characters.
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Result<Self> {
+        Ok(Self {
+            key: TagKey::new(key)?,
+            value: TagValue::new(value)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextName, EventName, Tag, TagKey};
+    use crate::Error;
+
+    fn invalid(result: crate::Result<impl std::fmt::Debug>) -> String {
+        match result {
+            Err(Error::Invalid(message)) => message,
+            other => panic!("expected an invalid-input error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn names_follow_one_rule() {
+        assert_eq!(
+            EventName::new("StudentSubscribed").unwrap().as_str(),
+            "StudentSubscribed"
+        );
+        assert_eq!(invalid(EventName::new("")), "an event name must not be empty");
+        assert_eq!(
+            invalid(TagKey::new("k".repeat(256))),
+            "a tag key must be at most 255 bytes, not 256"
+        );
+        assert_eq!(
+            invalid(ContextName::new("a\nb")),
+            "a context name must not contain control characters"
+        );
+        TagKey::new("k".repeat(255)).unwrap();
+    }
+
+    #[test]
+    fn a_tag_checks_its_key_and_its_value() {
+        assert_eq!(Tag::new("course", "c1").unwrap().value.as_str(), "c1");
+        assert_eq!(invalid(Tag::new("course", "")), "a tag value must not be empty");
+    }
+
+    #[test]
+    fn the_default_context_is_named_default() {
+        assert_eq!(ContextName::default().as_str(), "default");
+    }
+}

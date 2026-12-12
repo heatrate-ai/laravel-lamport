@@ -7,6 +7,10 @@
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Input that breaks a rule, such as an empty tag key or a payload that is not JSON.
+    #[error("invalid input: {0}")]
+    Invalid(String),
+
     /// An internal invariant did not hold. This is always a bug in Lamport.
     #[error("internal invariant violated: {0}")]
     Internal(String),
