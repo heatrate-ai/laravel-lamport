@@ -5,8 +5,8 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::Result;
 use crate::criteria::Criterion;
-use crate::decide::{Append, Decision, decide};
-use crate::event::{Appended, StoredEvent};
+use crate::decide::{Append, Decision, Earlier, decide};
+use crate::event::{Appended, NewEvent, StoredEvent};
 use crate::names::{AppendId, ContextName, Position};
 
 /// The events a read selected, with the head of the context when it was read.
@@ -30,6 +30,18 @@ impl Context {
     fn head(&self) -> Position {
         // A usize always fits in a u64 on the platforms Rust supports.
         Position::new(self.events.len() as u64)
+    }
+
+    /// Returns whether the events stored at `appended`'s positions are `events`.
+    fn stored_the_same(&self, appended: Appended, events: &[NewEvent]) -> bool {
+        let start = usize::try_from(appended.first.value()).unwrap_or(usize::MAX);
+        let end = usize::try_from(appended.next.value()).unwrap_or(usize::MAX);
+        self.events.get(start..end).is_some_and(|stored| {
+            stored.len() == events.len()
+                && stored.iter().zip(events).all(|(stored, event)| {
+                    stored.name == event.name && stored.tags == event.tags && stored.payload == event.payload
+                })
+        })
     }
 }
 
@@ -88,7 +100,14 @@ impl MemoryEngine {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let stored = contexts.entry(context.clone()).or_default();
         let head = stored.head();
-        let earlier = append.id.as_ref().and_then(|id| stored.receipts.get(id)).copied();
+        let earlier = append
+            .id
+            .as_ref()
+            .and_then(|id| stored.receipts.get(id))
+            .map(|&appended| Earlier {
+                appended,
+                same_events: stored.stored_the_same(appended, &append.events),
+            });
         let violated = append.condition.as_ref().is_some_and(|condition| {
             stored
                 .events

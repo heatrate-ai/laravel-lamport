@@ -49,31 +49,41 @@ impl Decision {
     }
 }
 
+/// An earlier append made under the same identifier as the one being decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Earlier {
+    /// The positions the earlier append got.
+    pub appended: Appended,
+    /// Whether the earlier append stored the same events: names, tags, and payloads, in order.
+    pub same_events: bool,
+}
+
 /// Decides an append to a context whose next position is `head`.
 ///
-/// `earlier` holds the positions of an earlier append under the append's identifier, if there
-/// was one. `violated_by_stored` says whether stored events violate the condition; the engine
+/// `earlier` describes an earlier append under the append's identifier, if there was one. An
+/// engine finds its events at the earlier positions. `violated_by_stored` says whether stored events violate the condition; the engine
 /// need not ask the database when the condition's criteria select everything, as the head alone
 /// answers that.
 ///
 /// The rules apply in order: a repeated identifier is answered with the earlier positions, even
-/// if the condition fails by now; a marker past the head is refused; a violated condition fails
+/// if the condition fails by now, and refused if the earlier append had other events; a marker past the head is refused; a violated condition fails
 /// the append; otherwise the events get the positions from `head` on.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ConditionFailed`] if the condition fails, [`Error::Invalid`] if its marker
-/// is past the head, and [`Error::Internal`] if the positions would overflow.
+/// is past the head or its identifier was used for other events, and [`Error::Internal`] if the positions would overflow.
 // ponytail: one append per decision; decide a batch here if group commit is added (Lamport's
 // append.rs).
-pub fn decide(
-    head: Position,
-    earlier: Option<Appended>,
-    violated_by_stored: bool,
-    append: &Append,
-) -> Result<Decision> {
+pub fn decide(head: Position, earlier: Option<Earlier>, violated_by_stored: bool, append: &Append) -> Result<Decision> {
     if let Some(earlier) = earlier {
-        return Ok(Decision::Repeat(earlier));
+        if !earlier.same_events {
+            let id = append.id.as_ref().map_or("", AppendId::as_str);
+            return Err(Error::Invalid(format!(
+                "the append id {id} was used before for other events"
+            )));
+        }
+        return Ok(Decision::Repeat(earlier.appended));
     }
     if let Some(Condition { marker, criteria }) = &append.condition {
         if *marker > head {
@@ -102,7 +112,7 @@ pub fn decide(
 
 #[cfg(test)]
 mod tests {
-    use super::{Append, Decision, decide};
+    use super::{Append, Decision, Earlier, decide};
     use crate::Error;
     use crate::criteria::{Condition, Criterion};
     use crate::event::{Appended, NewEvent, Payload};
@@ -176,9 +186,27 @@ mod tests {
     #[test]
     fn a_repeated_identifier_is_answered_with_the_first_positions() {
         let first = appended(4, 7);
+        let earlier = Earlier {
+            appended: first,
+            same_events: true,
+        };
         assert_eq!(
-            decide(HEAD, Some(first), true, &append(Some((4, by_course())), Some("a1"))),
+            decide(HEAD, Some(earlier), true, &append(Some((4, by_course())), Some("a1"))),
             Ok(Decision::Repeat(first))
+        );
+    }
+
+    #[test]
+    fn an_identifier_used_for_other_events_is_refused() {
+        let earlier = Earlier {
+            appended: appended(4, 7),
+            same_events: false,
+        };
+        assert_eq!(
+            decide(HEAD, Some(earlier), false, &append(None, Some("a1"))),
+            Err(Error::Invalid(
+                "the append id a1 was used before for other events".to_owned()
+            ))
         );
     }
 

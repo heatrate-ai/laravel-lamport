@@ -21,7 +21,7 @@ mod names;
 
 pub use command::{Command, Events};
 pub use criteria::{Condition, Criterion};
-pub use decide::{Append, Decision, decide};
+pub use decide::{Append, Decision, Earlier, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
 pub use memory::{MemoryEngine, Selection};

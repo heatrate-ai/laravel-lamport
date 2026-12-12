@@ -70,6 +70,7 @@ output.
 | D22 | Postgres tests come in two kinds. Behavior tests use `refresh_database` (one connection, rolled back). Concurrency and crash tests use a test app without it, on a database that commits, cleaned per test | Spike 0.3: `refresh_database` pins a test to one connection in a transaction that never commits, so two lockers can't meet there |
 | D23 | Criteria reads build SQL at run time through `connection.query(AssertSqlSafe(sql)).bind(..)`; appends use `db::query!` with `{...rows(..)}` and explicit casts | Spike 0.3; `db::raw!` can't build a whole statement, and bound strings are untyped on Postgres |
 | D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
+| D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
 `laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the

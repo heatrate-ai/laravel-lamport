@@ -27,6 +27,7 @@ on_every_engine!(
     concurrent_appends_to_one_context_never_share_a_position,
     concurrent_conditional_appends_accept_exactly_one_per_tag,
     an_append_made_again_under_its_id_is_answered_as_the_first_time,
+    an_append_id_used_again_for_other_events_is_refused,
     events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
     conditions_hold_on_what_was_appended_since_their_marker,
     events_matching_either_of_two_tag_pairs_are_read_page_by_page,
@@ -195,6 +196,36 @@ async fn an_append_made_again_under_its_id_is_answered_as_the_first_time(store: 
 
     assert_eq!(first, again);
     assert_eq!(head(&store).await, 3);
+}
+
+async fn an_append_id_used_again_for_other_events_is_refused(store: Store) {
+    let id = Some(AppendId::new("cmd-1").unwrap());
+    let first = Append {
+        id: id.clone(),
+        ..plain(vec![event("A", &[("course", "c1")])])
+    };
+    store.append(&context(), &first).await.unwrap();
+
+    for other in [
+        plain(vec![event("A", &[("course", "c2")])]),
+        plain(vec![event("A", &[("course", "c1")]), event("B", &[])]),
+        plain(vec![NewEvent {
+            payload: Payload::from_json(r#"{"seats": 1}"#).unwrap(),
+            ..event("A", &[("course", "c1")])
+        }]),
+    ] {
+        let reused = Append {
+            id: id.clone(),
+            ..other
+        };
+        assert_eq!(
+            store.append(&context(), &reused).await,
+            Err(Error::Invalid(
+                "the append id cmd-1 was used before for other events".to_owned()
+            ))
+        );
+    }
+    assert_eq!(head(&store).await, 1);
 }
 
 async fn events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload(store: Store) {
