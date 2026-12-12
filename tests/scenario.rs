@@ -158,7 +158,7 @@ fn a_decision_that_depends_on_an_unselected_event_fails_and_names_it() {
     assert_eq!(
         message,
         "`Subscribe` was rejected (no such course), expected it to append `StudentSubscribed` [course=c1, student=s1]. \
-         The command's criteria did not select these given events: `CourseDefined` [course=c1] at 0"
+         The command did not see these given events, which its criteria do not select: `CourseDefined` [course=c1] at 0"
     );
 }
 

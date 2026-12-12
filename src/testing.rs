@@ -265,7 +265,7 @@ fn hint(unselected: &[String]) -> String {
         return String::new();
     }
     format!(
-        ". The command's criteria did not select these given events: {}",
+        ". The command did not see these given events, which its criteria do not select: {}",
         unselected.join(", ")
     )
 }
