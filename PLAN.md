@@ -266,12 +266,16 @@ later phase relies on.
       (`lamport::Store`, `lamport::Criterion`, …) with `#[doc(inline)]`. Spans `lamport.read` and
       `lamport.append` carry the context and counts, never payloads. First suite:
       `tests/suite_store.rs`.
-- [ ] **1.6 Contract suite v1 (`tests/suite_store.rs`, `tests/support/`),** written once against
-      `Store` and run on memory. Port the cases from
-      `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions hold
-      against what was appended since the marker; one winner per tag among concurrent
-      conditional appends; a receipt answers a repeat; reads by name, by tags, and by either of
-      two criteria, page by page.
+- [x] **1.6 Contract suite v1 (`tests/contract.rs` in `tests/suite_store.rs`, `tests/support/`),**
+      written once against `Store` and run per engine by `on_every_engine!` (memory only for
+      now; Phase 2 adds `postgres` under `slow`). Ported from
+      `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions
+      hold against what was appended since the marker; 32 concurrent appenders never share a
+      position; one winner per tag among 48 concurrent conditional appends, six rounds; an id
+      answers a repeat; reads by name, by tags, and by either of two criteria, page by page;
+      separate contexts. Payloads compare as JSON values, since `jsonb` changes their layout.
+      The cases passed on first run, as they describe what 1.3 and 1.4 built test-first; two
+      mutations of the memory engine (conditions never fail, ids never kept) each failed them.
 - [ ] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
       with `const NAME` and `fn tags(&self)`. `Command` with `const NAME`, `type State`,
       `criteria`, `evolve`, and `decide -> Result<Vec<NewEvent>, Rejection>`.
