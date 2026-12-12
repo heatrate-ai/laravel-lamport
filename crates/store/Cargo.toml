@@ -11,9 +11,17 @@ readme.workspace = true
 name = "lamport"
 doc = false
 
+[features]
+database-postgres = ["dep:laravel"]
+
 [dependencies]
 lamport_core.workspace = true
+laravel = { workspace = true, optional = true }
 tracing.workspace = true
+
+[dev-dependencies]
+# The doc tests run against the facade, as applications write them (`scripts/rustdoc`).
+lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres"] }
 
 [lints]
 workspace = true

@@ -12,3 +12,4 @@ mod criteria;
 mod events;
 mod names;
 mod store;
+mod tables;

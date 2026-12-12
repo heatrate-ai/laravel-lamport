@@ -1,6 +1,7 @@
 //! The event store: one handle over the engine an application configures.
 //!
-//! Applications use it through the `laravel-lamport` package, which re-exports [`Store`].
+//! Applications use it through the `laravel-lamport` package, which re-exports [`Store`] and, with the
+//! `database-postgres` feature, the context tables.
 #![cfg_attr(
     test,
     allow(
@@ -10,6 +11,10 @@
     )
 )]
 
+#[cfg(feature = "database-postgres")]
+mod postgres;
 mod store;
 
+#[cfg(feature = "database-postgres")]
+pub use postgres::{ContextTables, TableName, create_context_tables};
 pub use store::Store;

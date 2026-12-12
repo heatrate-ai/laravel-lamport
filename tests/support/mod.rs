@@ -24,3 +24,24 @@ pub fn tagged(tags: &[(&str, &str)]) -> Criterion {
             .collect(),
     }
 }
+
+laravel::db::migrations!(fn migrations = "tests/database/migrations");
+
+/// Returns the test application: the package's migrations on a `PostgreSQL` test database.
+///
+/// The server is `LAMPORT_TEST_DATABASE_URL`, by default the demo's (`compose.yaml` in
+/// `../laravel-lamport-demo`). Each test borrows a copy of the database and never commits.
+pub fn configure() -> laravel::foundation::ApplicationBuilder {
+    let url = std::env::var("LAMPORT_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:password@127.0.0.1:5433/lamport_test".to_owned());
+    laravel::Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", url)
+        .with_migrations(migrations())
+        .refresh_database()
+}
+
+/// Returns a booted-on-demand test application, for `#[laravel::test(app = support::create)]`.
+pub fn create() -> laravel::Application {
+    configure().create()
+}

@@ -13,6 +13,7 @@
 //!
 //! | Feature | Enables |
 //! | --- | --- |
+//! | `database-postgres` | The `PostgreSQL` engine, and [`migration!`] for a context's tables |
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 
 #[cfg(feature = "testing")]
@@ -27,3 +28,39 @@ pub use lamport_core::{
 pub use lamport_macros::Event;
 #[doc(inline)]
 pub use lamport_store::Store;
+#[cfg(feature = "database-postgres")]
+#[doc(inline)]
+pub use lamport_store::{ContextTables, TableName, create_context_tables};
+
+/// Defines the migration that creates a context's tables, under their default names.
+///
+/// Put it alone in a migration file of your application. Without an argument it creates the
+/// tables of the default context, `lamport_events` and so on; with a context's name, that
+/// context's tables. To rename a table, write the migration with [`create_context_tables`]
+/// instead.
+///
+/// # Examples
+///
+/// ```ignore
+/// // database/migrations/2026_12_12_000000_create_lamport_tables.rs
+/// lamport::migration!();
+/// ```
+///
+/// ```ignore
+/// // database/migrations/2026_12_12_000001_create_billing_tables.rs
+/// lamport::migration!("billing");
+/// ```
+#[cfg(feature = "database-postgres")]
+#[macro_export]
+macro_rules! migration {
+    () => {
+        $crate::migration!("lamport");
+    };
+    ($context:literal) => {
+        /// Creates the context's tables under their default names.
+        pub async fn migrate(tx: &mut ::laravel::db::Transaction<'_>) -> ::laravel::Result<()> {
+            let context = $crate::ContextName::new($context)?;
+            $crate::create_context_tables(tx, &$crate::ContextTables::new(&context)?).await
+        }
+    };
+}

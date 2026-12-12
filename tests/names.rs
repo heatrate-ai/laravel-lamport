@@ -34,6 +34,6 @@ fn a_tag_checks_its_key_and_its_value() {
 }
 
 #[test]
-fn the_default_context_is_named_default() {
-    assert_eq!(ContextName::default().as_str(), "default");
+fn the_default_context_is_named_lamport() {
+    assert_eq!(ContextName::default().as_str(), "lamport");
 }

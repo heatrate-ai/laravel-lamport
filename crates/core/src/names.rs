@@ -117,9 +117,9 @@ name!(
 );
 
 impl Default for ContextName {
-    /// Returns the context named `default`, which applications use unless they name another.
+    /// Returns the context named `lamport`, which applications use unless they name another.
     fn default() -> Self {
-        Self("default".to_owned())
+        Self("lamport".to_owned())
     }
 }
 

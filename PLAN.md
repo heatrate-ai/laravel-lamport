@@ -71,6 +71,7 @@ output.
 | D23 | All store SQL is built at run time, since a context's table names come from configuration: table names are checked and quoted, never bound; every value is bound (`connection.query(AssertSqlSafe(sql)).bind(..)`) with an explicit cast, as Postgres leaves bound strings untyped. Each context's statements are built once, when its tables are resolved | Spike 0.3 showed runtime SQL works and that `db::raw!` can't build a whole statement; `db::query!` takes its SQL at compile time, so it can't name a configured table |
 | D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
+| D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
 `laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the
@@ -86,7 +87,7 @@ laravel-lamport/
                           suites) and [workspace] members = ["crates/*", "macros/*"]; shared version,
                           edition 2024, rust-version 1.99, [workspace.dependencies], lints
   Cargo.lock
-  build.rs                reruns when database/migrations changes (packages.md)
+  build.rs                reruns when tests/database/migrations changes (packages.md)
   src/                    the facade: what users import
     lib.rs                crate docs, the feature table, and the re-exports: every public item
                           of the internal crates at the crate root, one path each
@@ -102,7 +103,7 @@ laravel-lamport/
     processors/           laravel-lamport-processors: processors, checkpoints, runner
   macros/
     core/                 laravel-lamport-macros: #[derive(Event)] (as Laravel's macros/core)
-  database/migrations/    the package's migrations, registered by the provider
+  tests/database/migrations/  the test app's migrations: `lamport::migration!` per context
   tests/
     support/mod.rs        configure(), create(), Postgres test databases, failpoint guards
     suite_store.rs        engine contract suite, store and model tests
@@ -171,7 +172,7 @@ Rules (rusty-dev, ms-rust):
 - **Waiting.** No fixed sleeps: poll with a bound. Proptest regression files are committed.
 - **No tautologies.** Every test fails without the change and asserts behavior a user or the
   store contract depends on (M-TAUTOLOGICAL-TESTS).
-- **Postgres.** Tests use testcontainers with the demo's image (`postgres:19-alpine`). Behavior
+- **Postgres.** Tests use the demo's Postgres server, or `LAMPORT_TEST_DATABASE_URL` (D26). Behavior
   tests use `refresh_database`; concurrency and crash tests use a database that commits (D22).
 - **App context.** Package tests take `_app: Application`; without it the test runs outside the
   application and `laravel::db` panics.
@@ -314,18 +315,21 @@ tests and 4 doctests pass, and `cargo doc` builds with warnings as errors.
 
 Goal: the same contract suite green on PostgreSQL, under concurrency, with a performance baseline.
 
-- [ ] **2.1 Context tables and their migration (`database/migrations/`, `build.rs`).** A
-      `ContextTables` value holds a context's connection and table names, with the defaults of
-      D13 and the name check. `lamport::migration!()` stands for the migration that creates the
-      default context's tables, and `lamport::migration!("billing")` another context's; an
-      application that renames tables writes the migration itself with the function the macro
-      calls, as Laravel's cache migration does. Tables: head `(next_position)`, one row; events
-      `(position PK, name, payload jsonb, tags jsonb, recorded_at)` with an index on
-      `(name, position)`; tags `(key, value, position; PK in that order)`; append receipts
-      `(id PK, first_position, next_position, written_at)`. Plain SQL on stock Postgres, no
-      extensions, no DDL at run time.
-      *Tests:* default and configured names, refused names, and the migration creating each
-      context's tables apart on one database.
+- [x] **2.1 Context tables and their migration (`crates/store/src/postgres/tables.rs`, facade
+      feature `database-postgres`).** `TableName` checks a name (`[a-z_][a-z0-9_]*`, at most 63
+      bytes). `ContextTables { connection, events, tags, append_receipts, head }` gives the
+      default names (D13); an application renames a table by setting its field.
+      `lamport::migration!()` (the default context, now named `lamport`) and
+      `lamport::migration!("billing")` are whole migration files, as `laravel::cache::tables!()`
+      is; they call `lamport::create_context_tables`, which refuses two tables with one name and
+      lets Postgres name the indexes and keys. Tables: head `(single, next_position)`, one row at
+      zero; events `(position PK, name, payload jsonb, tags jsonb, recorded_at)` and an index
+      on `(name, position)`; tags `(key, value, position)` as the key; append receipts
+      `(id PK, first_position, next_position, written_at)` and an index on `written_at`.
+      `scripts/rustdoc` points internal crates' doctests at the facade, as Laravel's does.
+      *Tests (`tests/tables.rs`):* default names, refused names, a context whose name makes no
+      table name; under `slow`, the test migrations create the `lamport` and `billing` tables
+      apart on one database, and duplicate names are refused before anything is created.
 - [ ] **2.2 Reads.** Build criteria SQL the Lamport way (`postgres/dcb.rs`): each criterion
       starts from its first tag in the context's tags table, with `EXISTS` for the other tags and the
       names; criteria are joined with `UNION` in a `MATERIALIZED` CTE, then joined to events. The
@@ -364,7 +368,7 @@ tests them with the user-facing helpers.
 - [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
       `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries) and each context's
       connection and table names (`LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE`, and so
-      on), with the defaults of D13. `ContextName::default()` becomes `lamport`. The boot check
+      on), with the defaults of D13. The boot check
       also refuses a table name that breaks the rule, or one claimed by two contexts. Registers `Store` as a
       singleton chosen from config, and the migrations under `database-postgres`. A boot check
       fails if `postgres` is selected without the feature, or on duplicate command or processor
