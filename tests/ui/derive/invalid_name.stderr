@@ -1,0 +1,17 @@
+error: an event name must not be empty
+ --> tests/ui/derive/invalid_name.rs:2:18
+  |
+2 | #[lamport(name = "")]
+  |                  ^^
+
+error: an event name must not contain control characters
+ --> tests/ui/derive/invalid_name.rs:6:18
+  |
+6 | #[lamport(name = "Course\nDefined")]
+  |                  ^^^^^^^^^^^^^^^^^
+
+error: a tag key must not be empty
+  --> tests/ui/derive/invalid_name.rs:11:17
+   |
+11 |     #[tag(key = "")]
+   |                 ^^

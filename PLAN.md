@@ -293,8 +293,9 @@ later phase relies on.
       `::lamport::` paths. Exact version pin from the facade; the macro crate takes the facade
       as a dev-dependency for its doctests.
       *Tests:* the derived impl stores exactly what the hand-written one from 1.7 stores;
-      `trybuild` cases in `tests/ui/derive/` for an enum, a tuple struct, unknown attributes,
-      and a tag field without `Display`; doctests of the usage and of the expansion.
+      `trybuild` cases in `tests/ui/derive/` for an enum, a tuple struct, unknown, repeated, or
+      misplaced attributes, a name or tag key that breaks the rule for names, and a tag field
+      without `Display`; doctests of the usage and of the expansion.
 - [x] **1.9 `Scenario` (`src/testing.rs`, feature `testing`).** `given(Events)`, `when(command)`,
       `then_appended(Events)`, `then_rejected(rejection)`, `allow_outside_boundary()`. Given
       events are appended to a memory engine and read back through the command's criteria, so

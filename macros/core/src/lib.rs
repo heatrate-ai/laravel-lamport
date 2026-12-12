@@ -60,15 +60,18 @@ pub fn derive_event(input: TokenStream) -> TokenStream {
 ///
 /// # Errors
 ///
-/// Returns the error to show at the offending token: an enum, a union, a tuple struct, or an
-/// unknown attribute.
+/// Returns the error to show at the offending token: an enum, a union, a tuple struct, an
+/// unknown or repeated attribute, or a name or tag key that breaks the rule for names.
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
-    let mut name = LitStr::new(&ident.unraw().to_string(), ident.span());
+    let mut name = None;
     for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("lamport")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                name = meta.value()?.parse()?;
+                if name.is_some() {
+                    return Err(meta.error("the event's name is set twice"));
+                }
+                name = Some(checked(meta.value()?.parse()?, "an event name")?);
                 Ok(())
             } else {
                 Err(meta.error("unknown `lamport` attribute; expected `name = \"...\"`"))
@@ -102,14 +105,25 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     };
 
     let mut tags = Vec::new();
+    let name = match name {
+        Some(name) => name,
+        None => checked(LitStr::new(&ident.unraw().to_string(), ident.span()), "an event name")?,
+    };
+
     for field in fields {
         let Some(field_ident) = &field.ident else { continue };
+        if let Some(attr) = field.attrs.iter().find(|attr| attr.path().is_ident("lamport")) {
+            return Err(syn::Error::new(
+                attr.path().span(),
+                "`#[lamport(..)]` goes on the struct; mark a field with `#[tag]` to tag events with it",
+            ));
+        }
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("tag")) {
             let mut key = LitStr::new(&field_ident.unraw().to_string(), field_ident.span());
             if !matches!(attr.meta, Meta::Path(_)) {
                 attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("key") {
-                        key = meta.value()?.parse()?;
+                        key = checked(meta.value()?.parse()?, "a tag key")?;
                         Ok(())
                     } else {
                         Err(meta.error("unknown `tag` attribute; expected `key = \"...\"`"))
@@ -133,4 +147,24 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+/// Returns `literal` if it follows the rule every stored name follows: not empty, at most 255
+/// bytes, no control characters. The rule is `lamport_core`'s, checked here at compile time.
+///
+/// # Errors
+///
+/// Returns an error at `literal`, naming the `kind` of name, if it breaks the rule.
+fn checked(literal: LitStr, kind: &str) -> syn::Result<LitStr> {
+    let value = literal.value();
+    let problem = if value.is_empty() {
+        "must not be empty"
+    } else if value.len() > 255 {
+        "must be at most 255 bytes"
+    } else if value.chars().any(char::is_control) {
+        "must not contain control characters"
+    } else {
+        return Ok(literal);
+    };
+    Err(syn::Error::new(literal.span(), format!("{kind} {problem}")))
 }
