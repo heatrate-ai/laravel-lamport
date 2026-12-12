@@ -69,6 +69,7 @@ output.
 | D21 | The demo app is a separate sibling project, `../laravel-lamport-demo`, created with `laravel new` and depending on this package by path | Mirrors `../rust-framework` and `../laravel-rust-demo`; it installs the package as a user would |
 | D22 | Postgres tests come in two kinds. Behavior tests use `refresh_database` (one connection, rolled back). Concurrency and crash tests use a test app without it, on a database that commits, cleaned per test | Spike 0.3: `refresh_database` pins a test to one connection in a transaction that never commits, so two lockers can't meet there |
 | D23 | Criteria reads build SQL at run time through `connection.query(AssertSqlSafe(sql)).bind(..)`; appends use `db::query!` with `{...rows(..)}` and explicit casts | Spike 0.3; `db::raw!` can't build a whole statement, and bound strings are untyped on Postgres |
+| D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
 `laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the
@@ -247,12 +248,15 @@ later phase relies on.
       *Tests:* invalid names, tags, and payloads are refused at construction; `matches` requires
       all tags and any name (empty names match every name); `select_everything`; a property test
       that adding a tag never widens what a criterion matches.
-- [ ] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
-      receipts already written, the violated flags and the writes, it returns each write's
-      outcome, the accepted events with positions, and the next head. Port the rules of
-      `../lamport/crates/lamport-persistence/src/append.rs`.
-      *Tests:* a refused write consumes no positions; a repeated receipt returns the first
-      positions; writes in one batch get consecutive positions.
+- [x] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
+      receipt of an earlier append under the same `AppendId`, whether stored events violate the
+      condition, and the `Append`, it returns `Accept(Appended)` or `Repeat(Appended)`, or
+      `ConditionFailed`, `Invalid` (marker past the head), `Internal` (position overflow). The
+      rules of `../lamport/crates/lamport-persistence/src/append.rs`, for one append at a time
+      (`ponytail:` batch it if group commit is added).
+      *Tests:* a refused append consumes no positions; a repeated identifier returns the first
+      positions, even once the condition fails; events of one append get consecutive positions;
+      a condition selecting everything is decided from the head alone (D24).
 - [ ] **1.4 Memory engine (`crates/core`).** One `std::sync::Mutex` per context is the lock (never
       held across an `.await`; the engine is synchronous inside). Reads use `Criterion::matches`.
 - [ ] **1.5 `Store` (create `crates/store`; facade `src/store.rs`).** A concrete, cheaply

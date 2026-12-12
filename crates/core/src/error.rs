@@ -7,6 +7,11 @@
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// An append's condition failed: an event its criteria select was appended at or after its
+    /// marker. Reading again and deciding again may succeed.
+    #[error("the append's condition failed: a matching event was appended since it was read")]
+    ConditionFailed,
+
     /// Input that breaks a rule, such as an empty tag key or a payload that is not JSON.
     #[error("invalid input: {0}")]
     Invalid(String),

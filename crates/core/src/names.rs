@@ -90,6 +90,12 @@ macro_rules! name {
 }
 
 name!(
+    /// The identifier under which an append is made at most once, such as a command's
+    /// idempotency key.
+    AppendId,
+    "an" "append id"
+);
+name!(
     /// The name of a context: a sequence of events with positions of its own.
     ContextName,
     "a" "context name"

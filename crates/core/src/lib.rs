@@ -12,11 +12,13 @@
 )]
 
 mod criteria;
+mod decide;
 mod error;
 mod event;
 mod names;
 
 pub use criteria::{Condition, Criterion};
+pub use decide::{Append, Decision, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, NewEvent, Payload, StoredEvent};
-pub use names::{ContextName, EventName, Position, Tag, TagKey, TagValue};
+pub use names::{AppendId, ContextName, EventName, Position, Tag, TagKey, TagValue};

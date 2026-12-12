@@ -34,6 +34,9 @@ impl Criterion {
 /// What must hold for an append to go ahead: no event that `criteria` select exists at or
 /// after `marker`.
 ///
+/// Criteria mean the same here as in a read: no criteria, or one that asks for nothing, select
+/// every event, so the condition fails if anything was appended since the marker.
+///
 /// A command reads the events its criteria select together with the context's head, decides,
 /// and appends with the head as the marker. The append then fails if another one added an
 /// event the command would have read.
