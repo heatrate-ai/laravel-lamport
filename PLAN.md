@@ -276,11 +276,15 @@ later phase relies on.
       separate contexts. Payloads compare as JSON values, since `jsonb` changes their layout.
       The cases passed on first run, as they describe what 1.3 and 1.4 built test-first; two
       mutations of the memory engine (conditions never fail, ids never kept) each failed them.
-- [ ] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
-      with `const NAME` and `fn tags(&self)`. `Command` with `const NAME`, `type State`,
-      `criteria`, `evolve`, and `decide -> Result<Vec<NewEvent>, Rejection>`.
+- [x] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
+      with `const NAME` and a fallible `fn tags(&self) -> Result<Vec<Tag>>` (tags are checked
+      names). `NewEvent::from_event` and `StoredEvent::decode::<E>() -> Result<Option<E>>`
+      (`None` for another name); JSON errors report their kind and place, never the data.
+      `Command` with `const NAME`, `type State: Default`, `type Rejection`, fallible
+      `criteria`, `evolve(&self, state, &StoredEvent)`, and `decide -> Result<Events, Rejection>`,
+      where `Events` converts events as they are added and fails the run, not `decide`.
       *Tests:* a hand-written `Event` impl round-trips through `NewEvent` and `StoredEvent` with
-      its payload and tags. This is the reference the derive must match.
+      its payload and tags (`tests/events.rs`). This is the reference the derive must match.
 - [ ] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
       Add `macros/*` to the workspace members.
       `#[lamport(name = "…")]` sets `NAME` (default: the type name); each `#[tag]` field becomes

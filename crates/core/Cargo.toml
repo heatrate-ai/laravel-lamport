@@ -20,6 +20,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [lints]
 workspace = true

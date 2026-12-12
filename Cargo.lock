@@ -169,6 +169,7 @@ version = "0.1.0"
 dependencies = [
  "laravel-lamport-core",
  "laravel-lamport-store",
+ "serde",
  "serde_json",
  "tokio",
 ]

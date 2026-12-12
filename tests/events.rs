@@ -1,0 +1,121 @@
+//! Application event types, as the store keeps them.
+
+use lamport::{Error, Event, Events, NewEvent, Position, StoredEvent, Tag};
+use serde::{Deserialize, Serialize};
+
+/// The hand-written implementation the derive must match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudentSubscribed {
+    pub course: String,
+    pub student: String,
+    pub seats_left: u32,
+}
+
+impl Event for StudentSubscribed {
+    const NAME: &'static str = "StudentSubscribed";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![
+            Tag::new("course", &self.course)?,
+            Tag::new("student", &self.student)?,
+        ])
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CourseDefined {
+    course: String,
+}
+
+impl Event for CourseDefined {
+    const NAME: &'static str = "CourseDefined";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![Tag::new("course", &self.course)?])
+    }
+}
+
+pub fn subscribed() -> StudentSubscribed {
+    StudentSubscribed {
+        course: "c1".into(),
+        student: "s1".into(),
+        seats_left: 4,
+    }
+}
+
+fn stored(new: NewEvent) -> StoredEvent {
+    StoredEvent {
+        position: Position::new(7),
+        name: new.name,
+        tags: new.tags,
+        payload: new.payload,
+    }
+}
+
+#[test]
+fn an_event_round_trips_through_the_store_with_its_name_tags_and_payload() {
+    let new = NewEvent::from_event(&subscribed()).unwrap();
+
+    assert_eq!(new.name.as_str(), "StudentSubscribed");
+    assert_eq!(
+        new.tags,
+        [Tag::new("course", "c1").unwrap(), Tag::new("student", "s1").unwrap()]
+    );
+    assert_eq!(stored(new).decode::<StudentSubscribed>().unwrap(), Some(subscribed()));
+}
+
+#[test]
+fn decoding_another_event_gives_nothing() {
+    let new = NewEvent::from_event(&subscribed()).unwrap();
+
+    assert!(stored(new).decode::<CourseDefined>().unwrap().is_none());
+}
+
+#[test]
+fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
+    let mut new = NewEvent::from_event(&subscribed()).unwrap();
+    new.payload = lamport::Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
+
+    let Err(Error::Invalid(message)) = stored(new).decode::<StudentSubscribed>() else {
+        panic!("expected an invalid-input error");
+    };
+    assert!(
+        message.starts_with("the payload of `StudentSubscribed` at position 7 does not fit its type"),
+        "{message}"
+    );
+    assert!(!message.contains("many") && !message.contains("secret"), "{message}");
+}
+
+#[test]
+fn an_event_with_an_invalid_tag_is_refused() {
+    let nameless = StudentSubscribed {
+        student: String::new(),
+        ..subscribed()
+    };
+
+    assert_eq!(
+        NewEvent::from_event(&nameless),
+        Err(Error::Invalid("a tag value must not be empty".to_owned()))
+    );
+}
+
+#[test]
+fn a_commands_events_are_converted_in_order_and_fail_on_the_first_bad_one() {
+    let other = StudentSubscribed {
+        student: "s2".into(),
+        ..subscribed()
+    };
+    let events = Events::one(&subscribed()).and(&other).into_new_events().unwrap();
+    let students: Vec<&str> = events.iter().map(|event| event.tags[1].value.as_str()).collect();
+    assert_eq!(students, ["s1", "s2"]);
+
+    let nameless = StudentSubscribed {
+        student: String::new(),
+        ..subscribed()
+    };
+    assert!(matches!(
+        Events::one(&subscribed()).and(&nameless).into_new_events(),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(Events::none().into_new_events(), Ok(Vec::new()));
+}

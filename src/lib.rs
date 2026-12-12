@@ -11,8 +11,8 @@
 
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position,
-    Result, Selection, StoredEvent, Tag, TagKey, TagValue,
+    Append, AppendId, Appended, Command, Condition, ContextName, Criterion, Error, Event, EventName, Events, NewEvent,
+    Payload, Position, Result, Selection, StoredEvent, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_store::Store;
