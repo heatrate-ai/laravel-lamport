@@ -342,13 +342,20 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       *Tests (unit, private items):* the SQL and binds for everything, one criterion with
       several tags and names, and names-only plus tags joined with `UNION`; decoding rows and
       refusing bad ones. The statement first runs against Postgres in 2.4's contract suite.
-- [ ] **2.3 Append (deny-panics module).** In one transaction on the context's connection: lock
-      its head row, check every
-      condition in one `SELECT ARRAY[EXISTS …]`, read receipts, run `decide`, then one CTE
-      statement that moves `next_position` and inserts events, tags and receipts, built at run
-      time with the batch bound and a cast on every column (D23). `recorded_at` comes
-      from Laravel's clock.
-      `// ponytail: 65,535 parameters per statement; split larger batches inside the transaction`.
+- [x] **2.3 Append (`crates/store/src/postgres/append.rs`, deny-panics module).** In one
+      transaction on the context's connection: lock the head row (`FOR NO KEY UPDATE`), read the
+      receipt of the append's id and compare the events stored at its positions (names, tags in
+      order, payloads as JSON values, since `jsonb` reformats them), check the condition with one
+      `SELECT EXISTS … OR EXISTS …` built from the read's per-criterion SQL (skipped when `decide`
+      would not look, or the head answers it), run `decide`, then one CTE statement that moves
+      `next_position` and inserts the events, their tags (`ON CONFLICT DO NOTHING` for a tag an
+      event carries twice), and the receipt. Every value is bound with a cast (D23);
+      `recorded_at` and `written_at` are one `laravel::now()` per append. The transaction carries
+      a `lamport::Error` out through `laravel::Error` and back.
+      `// ponytail: 65,535 bound values per statement; split larger appends inside the transaction`.
+      *Tests (unit, private items):* the write statement with tags and a receipt, and without;
+      the condition statement; comparing stored events with an append's. The path first runs
+      against Postgres in 2.4.
 - [ ] **2.4 The Postgres variant of `Store`,** and the contract suite on Postgres (`mod slow`,
       `required-features = ["database-postgres"]` for that half). Two contexts share one
       database with tables of their own, and a third sits on a second connection. A context

@@ -39,14 +39,10 @@ pub(crate) async fn read(
 /// (`MATERIALIZED`), so that the events are looked up by the few positions found and never
 /// walked in search of them.
 fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, limit: Option<usize>) -> Statement {
-    let (head, events, tags) = (&tables.head, &tables.events, &tables.tags);
+    let (head, events) = (&tables.head, &tables.events);
     let mut read = Statement::default();
     let from = read.integer(bigint(from.value()));
     let limit = limit.map(|limit| read.integer(bigint(u64::try_from(limit).unwrap_or(u64::MAX))));
-    let limited = |alias: &str| match &limit {
-        Some(limit) => format!(" ORDER BY {alias}position LIMIT {limit}"),
-        None => String::new(),
-    };
 
     let inner = if Criterion::select_everything(criteria) {
         let limited = match &limit {
@@ -55,40 +51,10 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
         };
         format!(r#"SELECT position, name, payload, tags FROM "{events}" WHERE position >= {from}{limited}"#)
     } else {
-        let mut matches = Vec::with_capacity(criteria.len());
-        for criterion in criteria {
-            let mut sql = if let Some((first, others)) = criterion.tags.split_first() {
-                let (key, value) = (read.text(first.key.as_str()), read.text(first.value.as_str()));
-                let mut sql = format!(
-                    r#"(SELECT t.position FROM "{tags}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#
-                );
-                for tag in others {
-                    let (key, value) = (read.text(tag.key.as_str()), read.text(tag.value.as_str()));
-                    let _ = write!(
-                        sql,
-                        r#" AND EXISTS (SELECT 1 FROM "{tags}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#
-                    );
-                }
-                if !criterion.names.is_empty() {
-                    let names = names(&mut read, &criterion.names);
-                    let _ = write!(
-                        sql,
-                        r#" AND EXISTS (SELECT 1 FROM "{events}" n WHERE n.position = t.position AND n.name IN ({names}))"#
-                    );
-                }
-                sql.push_str(&limited("t."));
-                sql
-            } else {
-                let names = names(&mut read, &criterion.names);
-                let mut sql = format!(
-                    r#"(SELECT n.position FROM "{events}" n WHERE n.name IN ({names}) AND n.position >= {from}"#
-                );
-                sql.push_str(&limited("n."));
-                sql
-            };
-            sql.push(')');
-            matches.push(sql);
-        }
+        let matches: Vec<String> = criteria
+            .iter()
+            .map(|criterion| matches(&mut read, tables, criterion, &from, limit.as_deref()))
+            .collect();
         let ordered = match &limit {
             Some(limit) => format!(" ORDER BY u.position LIMIT {limit}"),
             None => " ORDER BY u.position".to_owned(),
@@ -102,6 +68,53 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
         r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
     );
     read
+}
+
+/// Returns a parenthesized subquery of the positions from `from` on that `criterion` selects,
+/// in position order and at most `limit` of them; `from` and `limit` are placeholders.
+///
+/// It starts from an index that holds the matches in position order: the tags of the
+/// criterion's first tag, or the events of its names. The criterion must ask for something.
+pub(super) fn matches(
+    statement: &mut Statement,
+    tables: &ContextTables,
+    criterion: &Criterion,
+    from: &str,
+    limit: Option<&str>,
+) -> String {
+    let (events, tags) = (&tables.events, &tables.tags);
+    let (mut sql, alias) = if let Some((first, others)) = criterion.tags.split_first() {
+        let (key, value) = (statement.text(first.key.as_str()), statement.text(first.value.as_str()));
+        let mut sql = format!(
+            r#"(SELECT t.position FROM "{tags}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#
+        );
+        for tag in others {
+            let (key, value) = (statement.text(tag.key.as_str()), statement.text(tag.value.as_str()));
+            let _ = write!(
+                sql,
+                r#" AND EXISTS (SELECT 1 FROM "{tags}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#
+            );
+        }
+        if !criterion.names.is_empty() {
+            let names = names(statement, &criterion.names);
+            let _ = write!(
+                sql,
+                r#" AND EXISTS (SELECT 1 FROM "{events}" n WHERE n.position = t.position AND n.name IN ({names}))"#
+            );
+        }
+        (sql, "t")
+    } else {
+        let names = names(statement, &criterion.names);
+        (
+            format!(r#"(SELECT n.position FROM "{events}" n WHERE n.name IN ({names}) AND n.position >= {from}"#),
+            "n",
+        )
+    };
+    if let Some(limit) = limit {
+        let _ = write!(sql, " ORDER BY {alias}.position LIMIT {limit}");
+    }
+    sql.push(')');
+    sql
 }
 
 /// Binds each of `names` and returns their placeholders, separated by commas.

@@ -1,7 +1,8 @@
 //! SQL built at run time, with every value bound and cast.
 
 use lamport_core::{Error, Result};
-use laravel::db::{AssertSqlSafe, Connection, Query};
+use laravel::db::{AssertSqlSafe, Connection, Query, Transaction};
+use laravel::time::ZonedDateTime;
 
 use super::tables::ContextTables;
 
@@ -10,6 +11,7 @@ use super::tables::ContextTables;
 pub(crate) enum Bind {
     Text(String),
     Integer(i64),
+    Timestamp(ZonedDateTime),
 }
 
 /// SQL text with its bound values. The text holds checked table names and placeholders only.
@@ -35,13 +37,28 @@ impl Statement {
 
     /// Returns the statement as a query on `connection`, with its values bound.
     pub(crate) fn on(self, connection: &Connection) -> Query<'static> {
-        self.binds
-            .into_iter()
-            .fold(connection.query(AssertSqlSafe(self.sql)), |query, bind| match bind {
-                Bind::Text(value) => query.bind(value),
-                Bind::Integer(value) => query.bind(value),
-            })
+        bind(connection.query(AssertSqlSafe(self.sql)), self.binds)
     }
+
+    /// Binds `value` and returns its placeholder, cast to `timestamptz`.
+    pub(crate) fn timestamp(&mut self, value: ZonedDateTime) -> String {
+        self.binds.push(Bind::Timestamp(value));
+        format!("${}::timestamptz", self.binds.len())
+    }
+
+    /// Returns the statement as a query in `tx`, with its values bound.
+    pub(crate) fn within<'tx>(self, tx: &'tx mut Transaction<'_>) -> Query<'tx> {
+        bind(tx.query(AssertSqlSafe(self.sql)), self.binds)
+    }
+}
+
+/// Binds `binds` to `query`, in order.
+fn bind(query: Query<'_>, binds: Vec<Bind>) -> Query<'_> {
+    binds.into_iter().fold(query, |query, bind| match bind {
+        Bind::Text(value) => query.bind(value),
+        Bind::Integer(value) => query.bind(value),
+        Bind::Timestamp(value) => query.bind(value),
+    })
 }
 
 /// Returns the connection a context's tables are on.
