@@ -1,0 +1,72 @@
+# Lamport for Laravel
+
+A Laravel for Rust package: an event store built on dynamic consistency boundaries (DCB),
+commands, durable commands, and event processors, on an in-memory or PostgreSQL engine.
+
+`PLAN.md` is the plan: phases, steps, exit criteria, and the decision log. Read it before starting
+work, do the next unchecked step, and tick it off in the same commit. Never re-argue a logged
+decision in code; change the log first.
+
+## Reference repositories
+
+| Path | Use it for |
+| --- | --- |
+| `../rust-framework` | Laravel for Rust itself: the layout this repo copies, `docs/packages.md` for the package API, `crates/queue/src/queue/database.rs` for the claim-and-fence pattern |
+| `../lamport` | The storage design: `crates/lamport-persistence/src/{dcb,append}.rs`, `postgres/{dcb,append}.rs`, `migrations/0001_schema.sql`, and the contract tests in `tests/store.rs` |
+| `../laravel-lamport-demo` | The demo app, a standard Laravel for Rust application that installs this package by path |
+
+All three are read-only from here.
+
+## Layout
+
+Laravel for Rust's layout:
+- The repository root is the facade crate `laravel-lamport` (lib `lamport`) and the workspace.
+- Subsystems are internal crates under `crates/<name>` (package `laravel-lamport-<name>`, lib name
+  `lamport`, `doc = false`), re-exported by the facade. Proc macros live under `macros/<name>`.
+- Create a crate, module, or folder only in the step that first needs it.
+- Integration tests are `tests/suite_<area>.rs` binaries, declared as `[[test]]` targets, with
+  shared helpers in `tests/support/mod.rs`. Unit tests in `src/` cover private items only.
+- Migrations live in `database/migrations/`. Guides live in `docs/`, one per topic.
+- SQL appears only in the PostgreSQL modules.
+
+## Workflow
+
+1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`).
+2. Use `/tdd-task` for every behavior change. Rust specifics for it:
+   - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.
+     `slow` tests (PostgreSQL, Docker) need `--ignore-default-filter` or `--profile ci`.
+   - RED means an assertion failure. Stub with a wrong value or `unsupported!(..)`; never
+     `todo!()`, which the lints deny.
+   - The end-to-end layer is the demo app's HTTP tests (`#[laravel::test]` in
+     `../laravel-lamport-demo/tests`). There is no Playwright: the demo is an API.
+   - Commit with `/conventional-commit`, not `/commit`.
+3. Read the `ms-rust` and `rusty-dev` skills before writing Rust or editing a manifest. Where
+   rusty-dev's workspace layout differs from Laravel's, Laravel's wins.
+4. Before every commit, from the repository root, run the gate and fix what it reports:
+   ```bash
+   bash ../.claude/skills/rusty-dev/scripts/verify.sh
+   ```
+   ```bash
+   cargo hack check --feature-powerset --workspace
+   ```
+   ```bash
+   cargo deny check
+   ```
+5. Commit scopes: `core`, `macros`, `store`, `postgres`, `commands`, `durable`, `processors`,
+   `testing`, `demo`, `build`, `ci`, `docs`.
+
+## Rules
+
+- No `todo!()`, no stray `dbg!()`, no `assert!` in library code: use `invariant!` and the other
+  error macros from `crates/core`.
+- No engine-specific branch above the engine enum. Shared logic (`decide`) never touches SQL.
+- No `tokio::spawn` without a shutdown path. Background work runs as Laravel ticks or
+  `long_running` console commands.
+- Every time comes from Laravel's clock and is bound into SQL; no `now()` in SQL.
+- Event payloads never appear in logs, errors, or `Debug` output.
+- Public items have canonical docs (a first sentence of about 15 words, then details,
+  `# Examples`, `# Errors`, `# Panics` where they apply). Docs describe the end state, never the
+  design history.
+- Mark a deliberate limit with a `ponytail:` comment naming the ceiling and the upgrade path.
+- Tests are tagged by module: `serial`, `slow`, `proptest`. No fixed sleeps. Every test asserts
+  behavior a user or the store contract depends on.

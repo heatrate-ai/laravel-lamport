@@ -1,0 +1,21 @@
+# Tests are tagged by the module they sit in: `serial` (shared state such as failpoints),
+# `slow` (Docker and PostgreSQL, hidden from the default local run), and `proptest` (never retried,
+# since a retry would hide a seed-dependent failure).
+
+[profile.default]
+default-filter = 'not test(/::slow::/)'
+slow-timeout = { period = "120s", terminate-after = 2, grace-period = "20s" }
+
+[profile.ci]
+default-filter = 'all()'
+
+[test-groups]
+serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/::serial::/)'
+test-group = 'serial'
+
+[[profile.default.overrides]]
+filter = 'test(/::proptest::/)'
+retries = 0

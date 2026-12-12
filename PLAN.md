@@ -1,0 +1,419 @@
+# Lamport for Laravel: implementation plan
+
+Lamport is a Laravel for Rust package. It adds an event store built on dynamic consistency
+boundaries (DCB), commands that decide against it, durable commands with an inbox, and event
+processors with checkpoints. It has two storage engines, in memory and PostgreSQL. The storage
+design follows the Lamport server in `../lamport`. The repository is laid out the way Laravel
+for Rust lays out `../rust-framework`.
+
+This file is the working plan: what gets built, in what order, how each step is checked, and
+the decisions made so far. Tick off steps and update the decision log as you go.
+
+## How the work is done
+
+1. **One step = one commit.** Each step is small enough to review in one sitting.
+2. **Test first, with `/tdd-task`.** Write the failing test, watch it fail on an assertion (not
+   a compile error), implement, refactor with `/simplify`, verify, commit. To get an assertion
+   failure, stub with a wrong value or `unsupported!(..)`, never `todo!()`.
+3. **Read the Rust skills before writing Rust.** `ms-rust` (API, docs, features, macros) and
+   `rusty-dev` (errors, testing, async, observability). Where `rusty-dev`'s workspace layout
+   differs from Laravel's, Laravel's wins (rusty-dev: "follow the host project's own conventions
+   first"). Climb `ponytail`'s ladder before adding anything: reuse what's in Laravel or the
+   workspace, then the std library, then the minimum code.
+4. **Gate before every commit**, from this folder:
+   ```bash
+   bash ../.claude/skills/rusty-dev/scripts/verify.sh
+   ```
+   ```bash
+   cargo hack check --feature-powerset --workspace
+   ```
+   ```bash
+   cargo deny check
+   ```
+5. **Commit with `/conventional-commit`.** Scopes: `core`, `macros`, `store`, `postgres`,
+   `commands`, `durable`, `processors`, `testing`, `demo`, `build`, `ci`, `docs`.
+6. **One branch and one PR per phase,** reviewed with `/code-review` before merging. A phase is
+   done when its exit criteria hold, not when its code exists.
+7. **Decisions go in the log below,** with the reason. If a spike or test proves one wrong,
+   change the log first, then the code.
+
+Never: `todo!()` or stray `dbg!()`; `assert!` in library code (use `invariant!`); a skipped
+contract test; SQL outside the Postgres modules; an engine-specific branch above the engine
+enum; a `tokio::spawn` without a shutdown path; an event payload in a log line or in `Debug`
+output.
+
+## Decision log
+
+| # | Decision | Why |
+| --- | --- | --- |
+| D1 | Folder `laravel-lamport`. Facade package `laravel-lamport` with lib `lamport`; internal crates `laravel-lamport-<subsystem>`, every one also with lib name `lamport` | As Laravel does (`laravel-rust-*`, all lib `laravel`): type names, log targets and compiler paths read `lamport::…` wherever the code lives. `../lamport` is the server, so package names stay distinct |
+| D2 | DCB only: no aggregates or aggregate roots | Commands declare criteria and decide from the events those select |
+| D3 | Positions are gap-free, assigned from `next_position` under `FOR NO KEY UPDATE` on the context row | As in Lamport: positions are visible in commit order, so checkpoints never skip an event |
+| D4 | Tags are key/value pairs, kept on the event row and again in `lamport_tags (context_id, key, value, position)` | As in Lamport: a criterion is answered from its first tag's index, in position order |
+| D5 | A condition is `(marker, criteria)` and fails if a matching event exists at or after the marker. The marker is the head returned with the read | A command that matched nothing still guards against concurrent appends |
+| D6 | Append receipts make an append idempotent. A command's idempotency key is its receipt | One mechanism for sync and durable commands |
+| D7 | The decision logic (receipts, then conditions, then positions) is shared code. Engines only read and write | As in Lamport: the engines behave alike by construction, and the contract suite proves it |
+| D8 | Users get a concrete `Store` (cheap `Clone`, `Arc` inside) over a private `enum Engine { Memory, Postgres }`, not `dyn Trait` | ms-rust M-DI-HIERARCHY and M-SERVICES-CLONE; the memory engine is the testing implementation (M-MOCKABLE-SYSCALLS) |
+| D9 | Config picks the engine (`LAMPORT_STORE=memory\|postgres`). The feature `database-postgres` only adds that engine | Additive features (M-FEATURES-ADDITIVE); memory works out of the box (M-OOBE); the feature name matches Laravel's |
+| D10 | The Postgres engine goes through `laravel::db`, not raw sqlx | Queries join the caller's `db::transaction`, so an append commits together with an inbox or checkpoint update |
+| D11 | Payloads are stored as `jsonb`. In Rust, events are typed through serde; the untyped escape hatch carries JSON as `Box<str>` | No `serde_json::Value` in the public API (M-DONT-LEAK-TYPES); serde itself is a deliberate, ecosystem-wide exception |
+| D12 | Events get `#[derive(Event)]` in Phase 1, from `macros/core` (package `laravel-lamport-macros`, re-exported as `lamport::Event`). It only implements the `Event` trait, which can still be written by hand. Rules: exact version pin (M-MACRO-VERSION-PIN), no hidden items (M-PROC-IMPLIED-ITEMS), generated paths go through `::lamport::` (M-MACRO-MAIN-CRATE), and the expansion is documented (M-MACROS-DONT-LIE) | Your choice: a derive keeps event definitions short and declarative. It overrides ms-rust's M-MACRO-LAST-RESORT and ponytail on purpose, so it's held to the macro rules above |
+| D13 | Contexts are in the API from the start, defaulting to `default` | The lock is per context, so the column is needed anyway; contexts give per-bounded-context isolation |
+| D14 | Durable commands use their own inbox, not `laravel::queue` | The queue has no idempotency keys and can't mark a job done in the handler's transaction (`../rust-framework/crates/queue/src/queue/database.rs`) |
+| D15 | The repo root is the facade crate and the workspace. Subsystems are internal crates under `crates/`, each created by the first step that needs it | Laravel's layout. `crates/core` has no Laravel dependency, so the Phase 1 TDD loop compiles in seconds |
+| D16 | Users depend on and import only `laravel-lamport`. Internal crates are `doc = false`, say "Depend on `laravel-lamport` instead", and are pinned with an exact version (`=0.1.0`). Each item is reachable through one path; no glob re-exports; no prelude | Laravel's convention; ms-rust M-SINGLE-ITEM-PATH, M-NO-GLOB-REEXPORTS, M-NO-PRELUDE, M-DOC-INLINE |
+| D17 | One error enum for the system (in `crates/core`), with `Internal` and `Unsupported` variants and the `invariant!`, `internal!`, `unsupported!` macros. `From<lamport::Error> for laravel::Error` carries HTTP statuses | rusty-dev error handling; ms-rust M-FROM-ERROR |
+| D18 | Every time the library uses (`recorded_at`, leases, backoff) comes from Laravel's clock and is bound into SQL. No `now()` in SQL | Laravel's time travel then drives lease and retry tests (M-MOCKABLE-SYSCALLS) |
+| D19 | The library spawns no tasks. Pollers run as Laravel ticks and as `long_running` console commands, which own shutdown | rusty-dev: every spawned task needs a shutdown path |
+| D20 | Test helpers are the module `lamport::testing`, behind the feature `testing`, which users enable in `[dev-dependencies]` | Laravel puts its helpers at `laravel::testing` and gates workflow test support behind `testing`; production builds never compile them (rusty-dev) |
+| D21 | The demo app is a separate sibling project, `../laravel-lamport-demo`, created with `laravel new` and depending on this package by path | Mirrors `../rust-framework` and `../laravel-rust-demo`; it installs the package as a user would |
+
+Open questions, to settle before the first publish (Phase 6): crates.io availability of the
+`laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the
+format of ms-rust's "compliance stamp", which its workflow mentions but the skill doesn't define.
+
+## Repository layout (target)
+
+Mirrors `../rust-framework`:
+
+```
+laravel-lamport/
+  Cargo.toml              package laravel-lamport (lib `lamport`, autotests = false, [[test]]
+                          suites) and [workspace] members = ["crates/*", "macros/*"]; shared version,
+                          edition 2024, rust-version 1.99, [workspace.dependencies], lints
+  Cargo.lock
+  build.rs                reruns when database/migrations changes (packages.md)
+  src/                    the facade: what users import
+    lib.rs                crate docs, the feature table, module list
+    foundation.rs         LamportServiceProvider
+    config.rs             LamportConfig section
+    store.rs              re-exports Store and the event model from the internal crates
+    command.rs            re-exports commands and the executor
+    processor.rs          re-exports processors
+    console.rs            lamport:work, lamport:replay, lamport:retry, lamport:dead-letters
+    testing.rs            lamport::testing (feature `testing`): fake, Scenario, assertions
+  crates/
+    core/                 laravel-lamport-core: errors, types, criteria, decide, memory engine,
+                          Event and Command traits. No Laravel dependency
+    store/                laravel-lamport-store: Store, Postgres engine (`database-postgres`)
+    commands/             laravel-lamport-commands: executor; durable inbox (`database-postgres`)
+    processors/           laravel-lamport-processors: processors, checkpoints, runner
+  macros/
+    core/                 laravel-lamport-macros: #[derive(Event)] (as Laravel's macros/core)
+  database/migrations/    the package's migrations, registered by the provider
+  tests/
+    support/mod.rs        configure(), create(), Postgres test databases, failpoint guards
+    suite_store.rs        engine contract suite, store and model tests
+    suite_commands.rs     executor and command tests
+    suite_durable.rs      inbox and failure injection (required-features: database-postgres)
+    suite_processors.rs   processor and replay tests
+  docs/                   one guide per topic: installation.md, events.md, commands.md,
+                          durable-commands.md, processors.md, testing.md, configuration.md
+  scripts/rustdoc         points internal crates' doctests at the facade (as in Laravel)
+  .cargo/config.toml      [build] rustdoc = "scripts/rustdoc", aliases
+  .config/nextest.toml    test tags (serial, slow, proptest)
+  .github/workflows/ci.yml   added when the repo has a remote
+  rust-toolchain.toml  rustfmt.toml  clippy.toml  deny.toml
+  README.md  UPGRADE.md  LICENSE.md  CLAUDE.md  PLAN.md
+
+../laravel-lamport-demo/  the demo app, a standard Laravel for Rust application:
+  src/app.rs  src/routes/  src/models/  src/events/  src/commands/  src/processors/
+  database/migrations/  tests/  compose.yaml
+```
+
+The `src/` modules and the `crates/*` and `macros/*` subfolders appear only when a step needs them.
+
+**Lints.** ms-rust's base set (the rustc lints; the clippy categories `cargo`, `complexity`,
+`correctness`, `pedantic`, `perf`, `style`, `suspicious`; its `restriction` picks), plus
+rusty-dev's extras (`todo` deny, `dbg_macro`, `undocumented_unsafe_blocks`,
+`multiple_unsafe_ops_per_block`, `missing_safety_doc`). `clippy::multiple_crate_versions` is
+allowed with a reason, because Laravel's dependency tree has duplicates we can't control.
+`clippy.toml`: `allow-dbg-in-tests`, `allow-panic-in-tests`, `check-private-items`. Modules on
+the control path (`decide`, the append path, the durable worker, the processor runner) add
+`#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented,
+clippy::unreachable)]`.
+
+**Docs.** Every public item has canonical docs: a first sentence of about 15 words, then
+details, `# Examples`, `# Errors`, `# Panics` where they apply (M-CANONICAL-DOCS). Every module
+has module docs. Docs describe the end state, never the design journey
+(M-NO-META-DESIGN-DOCUMENTATION). The guides in `docs/` follow the style of
+`../rust-framework/docs/`. Doctests that need Postgres are `no_run`.
+
+**Known limits** are marked in code with a `ponytail:` comment naming the ceiling and the
+upgrade path. For example: `// ponytail: one row lock per context; group commit if a context
+needs more appends per second`.
+
+## Testing strategy
+
+| Level | Where | What it proves | Tag |
+| --- | --- | --- | --- |
+| Unit | `crates/*/src` (`#[cfg(test)]`, private items only) | `matches`, `decide`, invariants | none |
+| Integration | root `tests/suite_*.rs` (M-INTEGRATION-TESTS) | Public API behavior, through `lamport::…` | none |
+| Property | `tests/suite_store.rs` | Criteria laws; a stateful model test that drives memory and Postgres with the same random operations and compares the results | `proptest` |
+| Engine contract | `tests/suite_store.rs`, one suite run on every engine | Gap-free positions, conditions, receipts, reads, exactly one winner per tag under concurrency | Postgres half: `slow` |
+| Failure injection | `tests/suite_durable.rs`, `tests/suite_processors.rs`, feature `failure_injection` (`fail` crate) | Crashes between append and inbox update, between apply and checkpoint, during claim | `serial` |
+| Package | `tests/suite_*.rs` with `#[laravel::test(app = support::create)]` | Provider wiring, config, migrations, ticks, console commands | Postgres: `slow` |
+| User-facing (the end-to-end layer) | `../laravel-lamport-demo/tests`, HTTP tests | Every behavior a user can reach through the demo's routes | Postgres: `slow` |
+
+Rules (rusty-dev, ms-rust):
+- **Suites, as in Laravel.** Each `tests/suite_<area>.rs` is one test binary declaring topic
+  modules. That keeps link times low (rusty-dev's "combine test binaries" advice). Suites that
+  need a feature declare `required-features`.
+- **Tags are module paths** inside the suites: `mod serial`, `mod slow`, `mod proptest`.
+  `.config/nextest.toml` serializes `serial`, hides `slow` locally (CI runs everything) and never
+  retries `proptest`. Under plain `cargo test`, `serial` tests also carry
+  `#[serial_test::serial]`.
+- **Failpoints.** Their names are `pub const` strings in one module, always compiled; only the
+  call sites are behind the `failure_injection` feature. A drop guard in `tests/support` resets
+  each failpoint.
+- **Waiting.** No fixed sleeps: poll with a bound. Proptest regression files are committed.
+- **No tautologies.** Every test fails without the change and asserts behavior a user or the
+  store contract depends on (M-TAUTOLOGICAL-TESTS).
+- **Postgres.** Tests use testcontainers with PostgreSQL 18 and a fresh database per test.
+- **The end-to-end rule.** tdd-task requires an end-to-end test for anything a user can observe.
+  Here that means an HTTP test in the demo app for every user-facing slice.
+
+---
+
+## Phase 0: Foundations
+
+Goal: a gated, empty repository in Laravel's layout; a running demo app; answers to the risky
+questions. No domain code yet.
+
+**Prerequisites:** `cargo install cargo-nextest cargo-hack cargo-deny`, the `laravel` CLI
+(`../rust-framework/docs/installation.md`), and Docker. `cargo-udeps` needs nightly, so it's an
+occasional manual check, not part of the gate.
+
+- [x] **0.1 Repository and rules.** `git init`. Root `Cargo.toml` as the facade package
+      `laravel-lamport` (lib `lamport`, `src/lib.rs` with crate docs only, `autotests = false`)
+      and the workspace (empty `members` until step 1.1, since Cargo refuses a glob that matches
+      nothing; shared version, edition, MSRV, lints,
+      profiles including a `ci` profile). `rust-toolchain.toml`, `rustfmt.toml`, `clippy.toml`,
+      `deny.toml` (licenses and advisories hard; duplicates warn, with a reason),
+      `.cargo/config.toml`, `.config/nextest.toml`, `README.md`, `LICENSE.md`. `CLAUDE.md` with
+      the rules from "How the work is done", the commit scopes, the layout rules, and tdd-task's
+      Rust specifics: test commands, the stub rule, and that the end-to-end layer is the demo's
+      HTTP tests.
+      *Check:* the full gate passes.
+- [ ] **0.2 Demo app.** `laravel new laravel-lamport-demo --rust` in `..`, Postgres from its
+      `compose.yaml`. It doesn't depend on the package yet.
+      *Check:* its own `cargo test` passes and `cargo run` serves `/up`.
+- [ ] **0.3 Spike (throwaway branch; only findings are kept).** Against Postgres 18 with
+      `laravel::db`:
+      1. Can the single CTE append statement run through `db::query!`, with batch rows bound as
+         `jsonb_to_recordset({batch}::jsonb)` (Laravel binds a `Vec` as JSON, not as an array)?
+      2. Can a criteria query be built at runtime from `db::raw!` pieces joined with `|`, with
+         every value bound?
+      3. Does `FOR NO KEY UPDATE` inside `db::transaction` serialize two concurrent appenders?
+      4. Does a call inside a caller's `db::transaction` join it, and roll back with it?
+      5. Can a package add methods to the test `Application` through an extension trait, and
+         swap a service for one app only (no statics, M-AVOID-STATICS)?
+      6. Can library code read Laravel's clock, so that time travel moves it?
+      *Check:* each answer is logged. For any "no", choose a fallback before Phase 1 (for
+      example, sqlx for the append statement only).
+
+**Exit:** the gate is green; the demo app is green; all six answers are logged.
+
+## Phase 1: The core model and the memory store
+
+Goal: the whole DCB model working in memory, with the contract suite and `Scenario` that every
+later phase relies on.
+
+- [ ] **1.1 Errors (create `crates/core`).** Add `crates/*` to the workspace members. The `Error` enum (`ConditionFailed`,
+      `UnknownContext`, `Rejected`, `Internal`, `Unsupported`; `#[non_exhaustive]`, `Display`,
+      every variant documented), the `Result` alias, and the `internal!`, `unsupported!`,
+      `invariant!`, `invariant_eq!` macros. Add `scripts/rustdoc` once the first doctest uses a
+      `lamport::` path.
+      *Tests:* `invariant!` returns `Internal` with its message instead of panicking.
+- [ ] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position`,
+      `ContextName`, `TagKey`, `TagValue`. Plus `Tag`, `Criterion { names, tags }`,
+      `Condition { marker, criteria }`, `NewEvent`, `StoredEvent`, `Appended { first, next }`.
+      All `Debug` (without payloads), `Send`, `Sync`.
+      *Tests:* invalid names and tags are refused at construction; `matches` requires all tags
+      and any name (empty names match every name); `selects_everything`; a property test that
+      adding a tag never widens what a criterion matches.
+- [ ] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
+      receipts already written, the violated flags and the writes, it returns each write's
+      outcome, the accepted events with positions, and the next head. Port the rules of
+      `../lamport/crates/lamport-persistence/src/append.rs`.
+      *Tests:* a refused write consumes no positions; a repeated receipt returns the first
+      positions; writes in one batch get consecutive positions.
+- [ ] **1.4 Memory engine (`crates/core`).** One `std::sync::Mutex` per context is the lock (never
+      held across an `.await`; the engine is synchronous inside). Reads use `Criterion::matches`.
+- [ ] **1.5 `Store` (create `crates/store`; facade `src/store.rs`).** A concrete, cheaply
+      cloneable `Store` with `async fn read(context, criteria, from, limit) -> (head, events)`
+      and `async fn append(context, writes)`, over the private engine enum (memory variant only
+      for now). The facade re-exports it and the core types as `lamport::…` with
+      `#[doc(inline)]`. Spans with structured fields on both calls; no payloads.
+- [ ] **1.6 Contract suite v1 (`tests/suite_store.rs`, `tests/support/`),** written once against
+      `Store` and run on memory. Port the cases from
+      `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions hold
+      against what was appended since the marker; one winner per tag among concurrent
+      conditional appends; a receipt answers a repeat; reads by name, by tags, and by either of
+      two criteria, page by page.
+- [ ] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
+      with `const NAME` and `fn tags(&self)`. `Command` with `const NAME`, `type State`,
+      `criteria`, `evolve`, and `decide -> Result<Vec<NewEvent>, Rejection>`.
+      *Tests:* a hand-written `Event` impl round-trips through `NewEvent` and `StoredEvent` with
+      its payload and tags. This is the reference the derive must match.
+- [ ] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
+      Add `macros/*` to the workspace members.
+      `#[lamport(name = "…")]` sets `NAME` (default: the type name); each `#[tag]` field becomes
+      a tag, keyed by the field name or `#[tag(key = "…")]`, valued through `Display`. It
+      generates only the `Event` impl. Exact version pin from the facade.
+      *Tests:* the derived impl behaves exactly like the hand-written one from 1.7; `trybuild`
+      cases for the compile errors (tag on a field without `Display`, unknown attribute, tuple
+      struct, enum); a doctest showing what the derive expands to.
+- [ ] **1.9 `Scenario` (facade `src/testing.rs`, feature `testing`).** `given`, `when`,
+      `then_appended`, `then_rejected`. Given events are filtered through the command's criteria,
+      and an emitted event outside the criteria fails the test unless `.allow_outside_boundary()`
+      is set.
+      *Tests:* a decision that depends on an unselected event fails; an emitted event outside
+      the boundary fails with a message naming both.
+
+**Exit:** the contract suite is green on memory; the derive matches the hand-written impl;
+`Scenario` catches both boundary mistakes; every public item has canonical docs.
+
+## Phase 2: The PostgreSQL engine (`crates/store`, feature `database-postgres`)
+
+Goal: the same contract suite green on PostgreSQL, under concurrency, with a performance baseline.
+
+- [ ] **2.1 Migration (`database/migrations/`, `build.rs`).** `lamport_contexts (id, name UNIQUE,
+      next_position)`, `lamport_events (context_id, position, name, payload jsonb, tags jsonb,
+      recorded_at, PK (context_id, position))` with an index on `(context_id, name, position)`,
+      `lamport_tags (context_id, key, value, position; PK in that order)`, and
+      `lamport_append_receipts (context_id, id, first_position, next_position, written_at)`.
+      Plain SQL on stock Postgres, no extensions, no DDL at run time (as in Lamport).
+- [ ] **2.2 Reads.** Build criteria SQL the Lamport way (`postgres/dcb.rs`): each criterion
+      starts from its first tag in `lamport_tags`, with `EXISTS` for the other tags and the
+      names; criteria are joined with `UNION` in a `MATERIALIZED` CTE, then joined to events. The
+      head comes back in the same statement.
+      *Tests:* the SQL shape for one tag, several tags, and names only, plus the contract reads.
+- [ ] **2.3 Append (deny-panics module).** In one transaction: lock the context row, check every
+      condition in one `SELECT ARRAY[EXISTS …]`, read receipts, run `decide`, then one CTE
+      statement that moves `next_position` and inserts events, tags and receipts.
+      `recorded_at` comes from Laravel's clock.
+- [ ] **2.4 The Postgres variant of `Store`,** and the contract suite on Postgres (`mod slow`,
+      `required-features = ["database-postgres"]` for that half).
+- [ ] **2.5 Concurrency and model tests.** 20 or more concurrent conditional appenders on one
+      tag: exactly one wins, 100 runs in a row. A stateful property test that drives both
+      engines with the same random operations and requires identical results.
+- [ ] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`): appends per
+      second on one context, with and without conditions. Record the numbers here (M-HOTPATH).
+- [ ] **2.7 Receipt pruning.** A scheduled task removes receipts older than the configured window.
+      *Test (time travel):* a receipt inside the window still deduplicates; one outside it is gone.
+
+**Exit:** the contract suite and the model test pass on both engines; the concurrency test
+passes 100 times in a row; the baseline numbers are recorded.
+
+## Phase 3: Laravel integration and synchronous commands
+
+Goal: an application installs the provider, picks a store, runs commands from handlers, and
+tests them with the user-facing helpers.
+
+- [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
+      `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries). Registers `Store` as a
+      singleton chosen from config, and the migrations under `database-postgres`. A boot check
+      fails if `postgres` is selected without the feature, or on duplicate command or processor
+      names.
+- [ ] **3.2 Executor (create `crates/commands`; facade `src/command.rs`; deny-panics module).**
+      Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
+      Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the
+      receipt. `From<lamport::Error> for laravel::Error` returns 409 for conflicts and 422 for
+      rejections.
+- [ ] **3.3 Command registry,** as a custom registrar builder
+      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`).
+- [ ] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
+      `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
+      `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,
+      `app.lamport_command(cmd)` with `assert_succeeded`, `assert_rejected::<E>`,
+      `assert_deduplicated`. And `concurrently([...])`.
+      *Tests:* in `tests/suite_commands.rs`.
+- [ ] **3.5 Demo app, first slice.** Add the package by path. The courses domain in the demo's
+      own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double
+      subscription) in `src/commands/`, JSON routes in `src/routes/api.rs`, and HTTP tests in
+      `tests/`.
+      *Check:* the demo's tests pass with the fake, and again with `LAMPORT_STORE=postgres`.
+- [ ] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
+      `docs/testing.md`, `docs/configuration.md`.
+
+**Exit:** the demo holds the capacity rule under `concurrently` on both stores.
+
+## Phase 4: Durable commands (`crates/commands`, feature `database-postgres`)
+
+Goal: commands accepted into a Postgres inbox are carried out exactly once, survive crashes,
+and end in a dead-letter table when they keep failing.
+
+- [ ] **4.1 Migration.** `lamport_commands` (idempotency key UNIQUE, name, payload, status,
+      attempts, available_at, locked_until, last_error, result, timestamps) and
+      `lamport_dead_letters`.
+- [ ] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
+- [ ] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
+      fenced on `(id, attempts)`, the trick Laravel's database queue driver uses. Lease times come
+      from Laravel's clock.
+- [ ] **4.4 Execute.** In one transaction: run the command (append with receipt = idempotency
+      key), then mark it done where `id` and `attempts` still match. If no row matches, roll back.
+- [ ] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated
+      conflict backs off. At `attempts >= max` the command becomes `dead` and gets a dead-letter
+      row (the key stays claimed).
+      *Tests (time travel):* backoff and lease expiry, with no real waiting.
+- [ ] **4.6 Running it (facade `src/console.rs`).** A tick in queue workers, and `lamport:work` as
+      a `long_running` console command (D19). Console commands `lamport:dead-letters` and
+      `lamport:retry {id}`.
+- [ ] **4.7 Failure injection** (`tests/suite_durable.rs`, `mod serial`): failpoints after claim,
+      after append, and before the done-update.
+      *Tests:* every crash leads to exactly one append and a completed command; a poison command
+      reaches the dead-letter table.
+- [ ] **4.8 Test helpers:** the fake inbox, `assert_submitted`, `assert_submitted_with_key`,
+      `work()`, `assert_dead_lettered`.
+- [ ] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
+      the inbox.
+- [ ] **4.10 Guide:** `docs/durable-commands.md`.
+
+**Exit:** every failpoint test passes; the demo's durable path works on real Postgres.
+
+## Phase 5: Event processors and projections
+
+Goal: read models that track their position, update exactly once, and can be replayed.
+
+- [ ] **5.1 Migration:** `lamport_checkpoints (context_id, processor, position)`.
+- [ ] **5.2 The `Processor` trait (create `crates/processors`; facade `src/processor.rs`)**
+      (`name`, `criteria`, `apply`, `reset`) and a registry builder.
+- [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
+      `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a
+      batch after it, apply, advance. Runs as a tick.
+      `// ponytail: ticks poll; LISTEN/NOTIFY if latency matters`.
+- [ ] **5.4 Console command `lamport:replay {processor}`.** A status command waits until someone
+      asks for it.
+- [ ] **5.5 Memory runner and test helpers:** `project::<P>()` (run until caught up) and
+      `replay::<P>()`.
+- [ ] **5.6 Failure injection** (`tests/suite_processors.rs`): a crash between apply and
+      checkpoint leaves nothing applied, because both are in one transaction.
+- [ ] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
+      HTTP test that replay gives the same result.
+- [ ] **5.8 Guide:** `docs/processors.md`.
+
+**Exit:** replay equals incremental processing on both stores; the crash test passes.
+
+## Phase 6: Hardening and the first release
+
+- [ ] Benchmarks again, compared with the Phase 2 baseline. Decide on group commit from the
+      numbers, not before.
+- [ ] Metrics (append latency, conflicts, inbox depth, processor lag) alongside the existing spans.
+- [ ] CI (`.github/workflows/ci.yml`, with the `github-actions` skill) as soon as the repo has a
+      remote: the full gate, nextest `ci` profile with Postgres, doctests, `cargo deny`,
+      `cargo hack`, the demo app's tests, every cargo command `--locked`.
+- [ ] `README.md` in the style of `../rust-framework/README.md`, linking the guides in `docs/`,
+      edited with `stop-slop`; `UPGRADE.md` started.
+- [ ] `cargo package --list` for each crate; settle the open questions; publish `0.1.0`.
+
+## Backlog (after 0.1, only when needed)
+
+- Group commit for hot contexts (Lamport `append.rs`).
+- `pg_notify` after commit, plus a LISTEN connection to wake processors. This is the first
+  spawned task, so it needs a shutdown path.
+- Keyed snapshots for state that is slow to fold.
+- A cache of conditions already known to hold (Lamport `known.rs`).
+- Adding and removing tags on stored events.
+- A `lamport:processors` status command.
+- A third engine that talks to the Lamport server.
