@@ -37,7 +37,8 @@ Laravel for Rust's layout:
 
 ## Workflow
 
-1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`).
+1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`). A phase branch starts
+   from `main` and, once reviewed, merges back into `main` with `--no-ff`.
 2. Use `/tdd-task` for every behavior change. Rust specifics for it:
    - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.
      `slow` tests (PostgreSQL, Docker, trybuild) need `--ignore-default-filter` or `--profile ci`;
