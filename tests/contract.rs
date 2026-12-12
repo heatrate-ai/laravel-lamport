@@ -8,16 +8,29 @@ use lamport::{
 
 use crate::support::{event, tagged};
 
-/// Runs each case on every engine, as `<engine>::<case>`.
+/// Runs each case on every engine, as `memory::<case>` and `slow::postgres::<case>`.
+///
+/// Every case runs in an application, which `laravel::task::spawn` and the Postgres engine need.
 macro_rules! on_every_engine {
     ($($case:ident),* $(,)?) => {
         mod memory {
             $(
-                #[tokio::test(flavor = "multi_thread")]
-                async fn $case() {
+                #[laravel::test(app = crate::support::bare)]
+                async fn $case(_app: laravel::Application) {
                     super::$case(lamport::Store::memory()).await;
                 }
             )*
+        }
+
+        mod slow {
+            mod postgres {
+                $(
+                    #[laravel::test(app = crate::support::create)]
+                    async fn $case(_app: laravel::Application) {
+                        super::super::$case(crate::support::postgres()).await;
+                    }
+                )*
+            }
         }
     };
 }
@@ -31,7 +44,7 @@ on_every_engine!(
     events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
     conditions_hold_on_what_was_appended_since_their_marker,
     events_matching_either_of_two_tag_pairs_are_read_page_by_page,
-    contexts_are_apart_and_an_unknown_one_is_empty,
+    contexts_are_apart_and_a_new_one_is_empty,
 );
 
 fn context() -> ContextName {
@@ -125,7 +138,7 @@ async fn concurrent_appends_to_one_context_never_share_a_position(store: Store) 
     let appends: Vec<_> = (0..32)
         .map(|index| {
             let store = store.clone();
-            tokio::spawn(async move {
+            laravel::task::spawn(async move {
                 let events = vec![event(&format!("E{index}"), &[]); 3];
                 store.append(&context(), &plain(events)).await.unwrap().first.value()
             })
@@ -151,7 +164,7 @@ async fn concurrent_conditional_appends_accept_exactly_one_per_tag(store: Store)
                 let store = store.clone();
                 // Four tags, twelve appends each.
                 let entity = format!("{round}-{}", index % 4);
-                tokio::spawn(async move {
+                laravel::task::spawn(async move {
                     let tags = [("entity", entity.as_str())];
                     store
                         .append(
@@ -376,10 +389,10 @@ async fn events_matching_either_of_two_tag_pairs_are_read_page_by_page(store: St
     assert_eq!(read, (0..200).collect::<Vec<_>>());
 }
 
-async fn contexts_are_apart_and_an_unknown_one_is_empty(store: Store) {
+async fn contexts_are_apart_and_a_new_one_is_empty(store: Store) {
     let billing = ContextName::new("billing").unwrap();
-    let unknown = store.read(&billing, &[], Position::ZERO, None).await.unwrap();
-    assert_eq!((unknown.head, unknown.events.len()), (Position::ZERO, 0));
+    let new = store.read(&billing, &[], Position::ZERO, None).await.unwrap();
+    assert_eq!((new.head, new.events.len()), (Position::ZERO, 0));
 
     store
         .append(&context(), &plain(vec![event("A", &[("k", "1")])]))

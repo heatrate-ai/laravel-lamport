@@ -16,7 +16,6 @@ type Row = (i64, Option<i64>, Option<String>, Option<String>, Option<String>);
 ///
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored row
 /// does not decode.
-#[expect(dead_code, reason = "the Postgres variant of `Store` calls it from step 2.4")]
 pub(crate) async fn read(
     tables: &ContextTables,
     criteria: &[Criterion],

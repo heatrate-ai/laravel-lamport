@@ -33,7 +33,6 @@ type StoredRow = (String, String, String);
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
-#[expect(dead_code, reason = "the Postgres variant of `Store` calls it from step 2.4")]
 pub(crate) async fn append(tables: &ContextTables, append: &Append) -> Result<Appended> {
     connection(tables)?
         .transaction(async |tx| Ok(decided(tx, tables, append).await?))

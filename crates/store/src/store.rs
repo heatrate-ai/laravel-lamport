@@ -1,13 +1,22 @@
 //! [`Store`], the handle applications read and append through.
 
+#[cfg(feature = "database-postgres")]
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[cfg(feature = "database-postgres")]
+use lamport_core::Error;
 use lamport_core::{Append, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
+
+#[cfg(feature = "database-postgres")]
+use crate::postgres::{self, ContextTables};
 
 /// The engine a store runs on. Callers never see which one it is.
 #[derive(Debug, Clone)]
 enum Engine {
     Memory(Arc<MemoryEngine>),
+    #[cfg(feature = "database-postgres")]
+    Postgres(Arc<HashMap<ContextName, ContextTables>>),
 }
 
 /// The event store: reads events by criteria and appends events under conditions.
@@ -26,6 +35,50 @@ impl Store {
         Self {
             engine: Engine::Memory(Arc::default()),
         }
+    }
+
+    /// Returns a store on `PostgreSQL` that keeps each of `contexts` in its own tables.
+    ///
+    /// A context the store was not given is refused when it is read or appended to. The tables
+    /// must exist: [`migration!`](https://docs.rs/laravel-lamport) creates them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lamport::{ContextName, ContextTables, Store};
+    ///
+    /// let billing = ContextName::new("billing")?;
+    /// let store = Store::postgres([
+    ///     (ContextName::default(), ContextTables::new(&ContextName::default())?),
+    ///     (billing.clone(), ContextTables::new(&billing)?),
+    /// ])?;
+    /// # Ok::<(), lamport::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a context is given twice, or if two tables, of one context or
+    /// of two, have the same name on the same connection.
+    #[cfg(feature = "database-postgres")]
+    pub fn postgres(contexts: impl IntoIterator<Item = (ContextName, ContextTables)>) -> Result<Self> {
+        let mut configured = HashMap::new();
+        let mut claimed = HashSet::new();
+        for (context, tables) in contexts {
+            if configured.contains_key(&context) {
+                return Err(Error::Invalid(format!("the context `{context}` is given twice")));
+            }
+            for table in tables.names() {
+                if !claimed.insert((tables.connection.clone(), table.clone())) {
+                    return Err(Error::Invalid(format!(
+                        "the table `{table}` is used by two contexts, or twice by one"
+                    )));
+                }
+            }
+            configured.insert(context, tables);
+        }
+        Ok(Self {
+            engine: Engine::Postgres(Arc::new(configured)),
+        })
     }
 
     /// Reads the events of `context` that `criteria` select, from position `from` on, at most
@@ -48,6 +101,8 @@ impl Store {
     ) -> Result<Selection> {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.read(context, criteria, from, limit)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::read(tables(contexts, context)?, criteria, from, limit).await,
         }
     }
 
@@ -66,6 +121,20 @@ impl Store {
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         match &self.engine {
             Engine::Memory(engine) => engine.append(context, append),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
         }
     }
+}
+
+/// Returns the tables of `context`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the store was not given the context.
+#[cfg(feature = "database-postgres")]
+fn tables<'a>(contexts: &'a HashMap<ContextName, ContextTables>, context: &ContextName) -> Result<&'a ContextTables> {
+    contexts
+        .get(context)
+        .ok_or_else(|| Error::Invalid(format!("the context `{context}` is not configured")))
 }

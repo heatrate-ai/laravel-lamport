@@ -356,11 +356,15 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       *Tests (unit, private items):* the write statement with tags and a receipt, and without;
       the condition statement; comparing stored events with an append's. The path first runs
       against Postgres in 2.4.
-- [ ] **2.4 The Postgres variant of `Store`,** and the contract suite on Postgres (`mod slow`,
-      `required-features = ["database-postgres"]` for that half). Two contexts share one
-      database with tables of their own, and a third sits on a second connection. A context
-      that is not configured is an error naming it; the memory engine, which has no
-      configuration, creates a context on first use.
+- [x] **2.4 The Postgres variant of `Store`.** `Store::postgres(contexts)` takes each
+      context's `ContextTables` and refuses a context given twice or a table claimed twice on one
+      connection; reading or appending to a context it was not given is `Invalid`, naming it.
+      The contract suite runs every case in an application (`#[laravel::test]`), on memory with a
+      bare app and on Postgres under `slow::postgres` with the test migrations' two contexts;
+      concurrent cases spawn with `laravel::task::spawn`, which keeps the app's context. Under
+      `refresh_database` one connection serializes them; 2.5 runs them where they meet.
+      All nine cases passed on Postgres on first run; disabling the condition check failed
+      three of them.
 - [ ] **2.5 Concurrency and model tests.** 20 or more concurrent conditional appenders on one
       tag: exactly one wins, 100 runs in a row, on a committed database (D22). A stateful property test that drives both
       engines with the same random operations and requires identical results.

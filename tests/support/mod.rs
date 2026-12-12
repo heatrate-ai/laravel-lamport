@@ -1,6 +1,6 @@
 //! Helpers shared by the test suites.
 
-use lamport::{Criterion, EventName, NewEvent, Payload, Tag};
+use lamport::{ContextName, ContextTables, Criterion, EventName, NewEvent, Payload, Store, Tag};
 
 /// Returns an event named `name`, tagged with each `key`=`value` pair, with an empty payload.
 pub fn event(name: &str, tags: &[(&str, &str)]) -> NewEvent {
@@ -44,4 +44,25 @@ pub fn configure() -> laravel::foundation::ApplicationBuilder {
 /// Returns a booted-on-demand test application, for `#[laravel::test(app = support::create)]`.
 pub fn create() -> laravel::Application {
     configure().create()
+}
+
+/// Returns a test application without a database, for tests of the memory engine.
+pub fn bare() -> laravel::Application {
+    laravel::Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .create()
+}
+
+/// Returns a store on `PostgreSQL` with the contexts the test migrations create: the default
+/// context and `billing`.
+pub fn postgres() -> Store {
+    let billing = ContextName::new("billing").unwrap();
+    Store::postgres([
+        (
+            ContextName::default(),
+            ContextTables::new(&ContextName::default()).unwrap(),
+        ),
+        (billing.clone(), ContextTables::new(&billing).unwrap()),
+    ])
+    .unwrap()
 }

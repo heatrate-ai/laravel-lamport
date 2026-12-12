@@ -111,6 +111,11 @@ impl ContextTables {
     }
 
     /// Returns the table names, events first.
+    pub(crate) fn names(&self) -> [&TableName; 4] {
+        self.all()
+    }
+
+    /// Returns the table names, events first.
     fn all(&self) -> [&TableName; 4] {
         [&self.events, &self.tags, &self.append_receipts, &self.head]
     }
