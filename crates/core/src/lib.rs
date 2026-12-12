@@ -1,0 +1,28 @@
+//! The core of Lamport for Laravel: errors, the event model, criteria, and the memory engine.
+//!
+//! This crate has no Laravel dependency. Applications use it through the `laravel-lamport`
+//! package, which re-exports what they need.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        reason = "test helpers are private and undocumented; the library is checked in the non-test build"
+    )
+)]
+
+mod command;
+mod criteria;
+mod decide;
+mod error;
+mod event;
+mod memory;
+mod names;
+
+pub use command::{Command, Events};
+pub use criteria::{Condition, Criterion};
+pub use decide::{Append, Decision, Earlier, decide};
+pub use error::{Error, Result};
+pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
+pub use memory::{MemoryEngine, Selection};
+pub use names::{AppendId, ContextName, EventName, Position, Tag, TagKey, TagValue};

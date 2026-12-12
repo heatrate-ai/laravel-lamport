@@ -1,0 +1,25 @@
+[package]
+name = "laravel-lamport-core"
+description = "Internal crate of Lamport for Laravel: errors, the event model, criteria, and the memory engine. Depend on `laravel-lamport` instead"
+# Every crate of the package is the `lamport` library, so type names, log targets, and the paths in
+# compiler errors read `lamport::…` wherever the code lives.
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[lib]
+name = "lamport"
+doc = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true

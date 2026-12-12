@@ -1,0 +1,5 @@
+error: the event's name is set twice
+ --> tests/ui/derive/duplicate_name.rs:3:11
+  |
+3 | #[lamport(name = "CourseCreated")]
+  |           ^^^^

@@ -69,6 +69,8 @@ output.
 | D21 | The demo app is a separate sibling project, `../laravel-lamport-demo`, created with `laravel new` and depending on this package by path | Mirrors `../rust-framework` and `../laravel-rust-demo`; it installs the package as a user would |
 | D22 | Postgres tests come in two kinds. Behavior tests use `refresh_database` (one connection, rolled back). Concurrency and crash tests use a test app without it, on a database that commits, cleaned per test | Spike 0.3: `refresh_database` pins a test to one connection in a transaction that never commits, so two lockers can't meet there |
 | D23 | Criteria reads build SQL at run time through `connection.query(AssertSqlSafe(sql)).bind(..)`; appends use `db::query!` with `{...rows(..)}` and explicit casts | Spike 0.3; `db::raw!` can't build a whole statement, and bound strings are untyped on Postgres |
+| D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
+| D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
 `laravel-lamport*` names; how to phrase "for Laravel" under Laravel's trademark guidelines; the
@@ -86,12 +88,10 @@ laravel-lamport/
   Cargo.lock
   build.rs                reruns when database/migrations changes (packages.md)
   src/                    the facade: what users import
-    lib.rs                crate docs, the feature table, module list
+    lib.rs                crate docs, the feature table, and the re-exports: every public item
+                          of the internal crates at the crate root, one path each
     foundation.rs         LamportServiceProvider
     config.rs             LamportConfig section
-    store.rs              re-exports Store and the event model from the internal crates
-    command.rs            re-exports commands and the executor
-    processor.rs          re-exports processors
     console.rs            lamport:work, lamport:replay, lamport:retry, lamport:dead-letters
     testing.rs            lamport::testing (feature `testing`): fake, Scenario, assertions
   crates/
@@ -231,60 +231,84 @@ occasional manual check, not part of the gate.
 Goal: the whole DCB model working in memory, with the contract suite and `Scenario` that every
 later phase relies on.
 
-- [ ] **1.1 Errors (create `crates/core`).** Add `crates/*` to the workspace members. The `Error` enum (`ConditionFailed`,
-      `UnknownContext`, `Rejected`, `Internal`, `Unsupported`; `#[non_exhaustive]`, `Display`,
-      every variant documented), the `Result` alias, and the `internal!`, `unsupported!`,
-      `invariant!`, `invariant_eq!` macros. Add `scripts/rustdoc` once the first doctest uses a
+- [x] **1.1 Errors (create `crates/core`).** Add `crates/*` to the workspace members. The `Error`
+      enum (`#[non_exhaustive]`, every variant documented) starts with `Internal` and
+      `Unsupported`; each later step adds the variant it first returns. The `Result` alias, and
+      the `internal!`, `unsupported!`, `invariant!`, `invariant_eq!` macros (hidden from docs;
+      debug builds prefix the location). Add `scripts/rustdoc` once the first doctest uses a
       `lamport::` path.
       *Tests:* `invariant!` returns `Internal` with its message instead of panicking.
-- [ ] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position`,
-      `ContextName`, `TagKey`, `TagValue`. Plus `Tag`, `Criterion { names, tags }`,
-      `Condition { marker, criteria }`, `NewEvent`, `StoredEvent`, `Appended { first, next }`.
-      All `Debug` (without payloads), `Send`, `Sync`.
-      *Tests:* invalid names and tags are refused at construction; `matches` requires all tags
-      and any name (empty names match every name); `selects_everything`; a property test that
-      adding a tag never widens what a criterion matches.
-- [ ] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
-      receipts already written, the violated flags and the writes, it returns each write's
-      outcome, the accepted events with positions, and the next head. Port the rules of
-      `../lamport/crates/lamport-persistence/src/append.rs`.
-      *Tests:* a refused write consumes no positions; a repeated receipt returns the first
-      positions; writes in one batch get consecutive positions.
-- [ ] **1.4 Memory engine (`crates/core`).** One `std::sync::Mutex` per context is the lock (never
-      held across an `.await`; the engine is synchronous inside). Reads use `Criterion::matches`.
-- [ ] **1.5 `Store` (create `crates/store`; facade `src/store.rs`).** A concrete, cheaply
-      cloneable `Store` with `async fn read(context, criteria, from, limit) -> (head, events)`
-      and `async fn append(context, writes)`, over the private engine enum (memory variant only
-      for now). The facade re-exports it and the core types as `lamport::…` with
-      `#[doc(inline)]`. Spans with structured fields on both calls; no payloads.
-- [ ] **1.6 Contract suite v1 (`tests/suite_store.rs`, `tests/support/`),** written once against
-      `Store` and run on memory. Port the cases from
-      `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions hold
-      against what was appended since the marker; one winner per tag among concurrent
-      conditional appends; a receipt answers a repeat; reads by name, by tags, and by either of
-      two criteria, page by page.
-- [ ] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
-      with `const NAME` and `fn tags(&self)`. `Command` with `const NAME`, `type State`,
-      `criteria`, `evolve`, and `decide -> Result<Vec<NewEvent>, Rejection>`.
+- [x] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position` (a `u64`
+      from zero), and `ContextName`, `EventName`, `TagKey`, `TagValue`, which share one rule (not
+      empty, at most 255 bytes, no control characters; `Error::Invalid` otherwise). `Payload` is
+      one JSON value kept as text, checked when built so the memory engine refuses what `jsonb`
+      would. Plus `Tag`, `Criterion { names, tags }`, `Condition { marker, criteria }`,
+      `NewEvent`, `StoredEvent`, `Appended { first, next }`. `Debug` never shows a payload.
+      *Tests:* invalid names, tags, and payloads are refused at construction; `matches` requires
+      all tags and any name (empty names match every name); `select_everything`; a property test
+      that adding a tag never widens what a criterion matches.
+- [x] **1.3 `decide` (`crates/core`, deny-panics module).** A pure function: given the head, the
+      receipt of an earlier append under the same `AppendId`, whether stored events violate the
+      condition, and the `Append`, it returns `Accept(Appended)` or `Repeat(Appended)`, or
+      `ConditionFailed`, `Invalid` (marker past the head), `Internal` (position overflow). The
+      rules of `../lamport/crates/lamport-persistence/src/append.rs`, for one append at a time
+      (`ponytail:` batch it if group commit is added).
+      *Tests:* a refused append consumes no positions; a repeated identifier returns the first
+      positions, even once the condition fails; events of one append get consecutive positions;
+      a condition selecting everything is decided from the head alone (D24).
+- [x] **1.4 Memory engine (`crates/core`).** `MemoryEngine`, synchronous, behind one
+      `std::sync::Mutex` for every context (`ponytail:` a lock per context if tests contend). Reads
+      return a `Selection { head, events }` filtered by `Criterion::matches`; appends go through
+      `decide`, and an event's position is its index.
+- [x] **1.5 `Store` (create `crates/store`).** A concrete, cheaply cloneable `Store` with
+      `async fn read(context, criteria, from, limit) -> Selection` and
+      `async fn append(context, &Append) -> Appended`, over the private engine enum (memory
+      variant only for now). The facade re-exports it and the core types at the crate root
+      (`lamport::Store`, `lamport::Criterion`, …) with `#[doc(inline)]`. Spans `lamport.read` and
+      `lamport.append` carry the context and counts, never payloads. First suite:
+      `tests/suite_store.rs`.
+- [x] **1.6 Contract suite v1 (`tests/contract.rs` in `tests/suite_store.rs`, `tests/support/`),**
+      written once against `Store` and run per engine by `on_every_engine!` (memory only for
+      now; Phase 2 adds `postgres` under `slow`). Ported from
+      `../lamport/crates/lamport-persistence/tests/store.rs`: gap-free positions; conditions
+      hold against what was appended since the marker; 32 concurrent appenders never share a
+      position; one winner per tag among 48 concurrent conditional appends, six rounds; an id
+      answers a repeat; reads by name, by tags, and by either of two criteria, page by page;
+      separate contexts. Payloads compare as JSON values, since `jsonb` changes their layout.
+      The cases passed on first run, as they describe what 1.3 and 1.4 built test-first; two
+      mutations of the memory engine (conditions never fail, ids never kept) each failed them.
+- [x] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
+      with `const NAME` and a fallible `fn tags(&self) -> Result<Vec<Tag>>` (tags are checked
+      names). `NewEvent::from_event` and `StoredEvent::decode::<E>() -> Result<Option<E>>`
+      (`None` for another name); JSON errors report their kind and place, never the data.
+      `Command` with `const NAME`, `type State: Default`, `type Rejection`, fallible
+      `criteria`, `evolve(&self, state, &StoredEvent)`, and `decide -> Result<Events, Rejection>`,
+      where `Events` converts events as they are added and fails the run, not `decide`.
       *Tests:* a hand-written `Event` impl round-trips through `NewEvent` and `StoredEvent` with
-      its payload and tags. This is the reference the derive must match.
-- [ ] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
-      Add `macros/*` to the workspace members.
-      `#[lamport(name = "…")]` sets `NAME` (default: the type name); each `#[tag]` field becomes
-      a tag, keyed by the field name or `#[tag(key = "…")]`, valued through `Display`. It
-      generates only the `Event` impl. Exact version pin from the facade.
-      *Tests:* the derived impl behaves exactly like the hand-written one from 1.7; `trybuild`
-      cases for the compile errors (tag on a field without `Display`, unknown attribute, tuple
-      struct, enum); a doctest showing what the derive expands to.
-- [ ] **1.9 `Scenario` (facade `src/testing.rs`, feature `testing`).** `given`, `when`,
-      `then_appended`, `then_rejected`. Given events are filtered through the command's criteria,
-      and an emitted event outside the criteria fails the test unless `.allow_outside_boundary()`
-      is set.
-      *Tests:* a decision that depends on an unselected event fails; an emitted event outside
-      the boundary fails with a message naming both.
+      its payload and tags (`tests/events.rs`). This is the reference the derive must match.
+- [x] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
+      Add `macros/*` to the workspace members. `#[lamport(name = "…")]` sets `NAME` (default:
+      the type name); each `#[tag]` field becomes a tag, keyed by the field name or
+      `#[tag(key = "…")]`, valued through `Display`. It generates only the `Event` impl, through
+      `::lamport::` paths. Exact version pin from the facade; the macro crate takes the facade
+      as a dev-dependency for its doctests.
+      *Tests:* the derived impl stores exactly what the hand-written one from 1.7 stores;
+      `trybuild` cases in `tests/ui/derive/` for an enum, a tuple struct, unknown, repeated, or
+      misplaced attributes, a name or tag key that breaks the rule for names, and a tag field
+      without `Display`; doctests of the usage and of the expansion.
+- [x] **1.9 `Scenario` (`src/testing.rs`, feature `testing`).** `given(Events)`, `when(command)`,
+      `then_appended(Events)`, `then_rejected(rejection)`, `allow_outside_boundary()`. Given
+      events are appended to a memory engine and read back through the command's criteria, so
+      the command sees only what it selects; a failure lists the given events it did not select.
+      An appended event outside the command's criteria fails the test unless allowed. The helpers
+      panic like `assert!`. The facade's own tests enable `testing` through a self
+      dev-dependency, so the gate never skips them.
+      *Tests (`tests/suite_commands.rs`):* a decision that depends on an unselected event fails
+      and names it; an emitted event outside the boundary fails with a message naming it.
 
 **Exit:** the contract suite is green on memory; the derive matches the hand-written impl;
-`Scenario` catches both boundary mistakes; every public item has canonical docs.
+`Scenario` catches both boundary mistakes; every public item has canonical docs. *Done:* 46
+tests and 4 doctests pass, and `cargo doc` builds with warnings as errors.
 
 ## Phase 2: The PostgreSQL engine (`crates/store`, feature `database-postgres`)
 
@@ -331,7 +355,7 @@ tests them with the user-facing helpers.
       singleton chosen from config, and the migrations under `database-postgres`. A boot check
       fails if `postgres` is selected without the feature, or on duplicate command or processor
       names.
-- [ ] **3.2 Executor (create `crates/commands`; facade `src/command.rs`; deny-panics module).**
+- [ ] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
       Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
       Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the
       receipt. `From<lamport::Error> for laravel::Error` returns 409 for conflicts and 422 for
@@ -394,7 +418,7 @@ and end in a dead-letter table when they keep failing.
 Goal: read models that track their position, update exactly once, and can be replayed.
 
 - [ ] **5.1 Migration:** `lamport_checkpoints (context_id, processor, position)`.
-- [ ] **5.2 The `Processor` trait (create `crates/processors`; facade `src/processor.rs`)**
+- [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a

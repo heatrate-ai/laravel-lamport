@@ -1,0 +1,15 @@
+error[E0277]: the trait bound `Seats: ToString` is not satisfied
+ --> tests/ui/derive/tag_without_display.rs:7:5
+  |
+7 |     seats: Seats,
+  |     ^^^^^^^-----
+  |     |      |
+  |     |      required by a bound introduced by this call
+  |     unsatisfied trait bound
+  |
+help: the trait `std::fmt::Display` is not implemented for `Seats`
+ --> tests/ui/derive/tag_without_display.rs:2:1
+  |
+2 | struct Seats(u32);
+  | ^^^^^^^^^^^^
+  = note: required for `Seats` to implement `ToString`

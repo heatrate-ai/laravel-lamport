@@ -1,0 +1,297 @@
+//! The memory engine: contexts kept in this process, for tests and development.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
+use crate::Result;
+use crate::criteria::Criterion;
+use crate::decide::{Append, Decision, Earlier, decide};
+use crate::event::{Appended, NewEvent, StoredEvent};
+use crate::names::{AppendId, ContextName, Position};
+
+/// The events a read selected, with the head of the context when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// The position the context gives the next event appended to it. A command appends with
+    /// this as its condition's marker.
+    pub head: Position,
+    /// The selected events, in position order.
+    pub events: Vec<StoredEvent>,
+}
+
+#[derive(Debug, Default)]
+struct Context {
+    /// The context's events; each one's position is its index.
+    events: Vec<StoredEvent>,
+    receipts: HashMap<AppendId, Appended>,
+}
+
+impl Context {
+    fn head(&self) -> Position {
+        // A usize always fits in a u64 on the platforms Rust supports.
+        Position::new(self.events.len() as u64)
+    }
+
+    /// Returns whether the events stored at `appended`'s positions are `events`.
+    fn stored_the_same(&self, appended: Appended, events: &[NewEvent]) -> bool {
+        let start = usize::try_from(appended.first.value()).unwrap_or(usize::MAX);
+        let end = usize::try_from(appended.next.value()).unwrap_or(usize::MAX);
+        self.events.get(start..end).is_some_and(|stored| {
+            stored.len() == events.len()
+                && stored.iter().zip(events).all(|(stored, event)| {
+                    stored.name == event.name && stored.tags == event.tags && stored.payload == event.payload
+                })
+        })
+    }
+}
+
+/// Contexts kept in memory, each with its events and the receipts of its identified appends.
+#[derive(Debug, Default)]
+pub struct MemoryEngine {
+    // ponytail: one lock for every context; a lock per context if tests ever contend on it.
+    contexts: Mutex<HashMap<ContextName, Context>>,
+}
+
+impl MemoryEngine {
+    /// Returns the events of `context` that `criteria` select, from position `from` on, at most
+    /// `limit` of them, with the context's head.
+    #[must_use]
+    pub fn read(
+        &self,
+        context: &ContextName,
+        criteria: &[Criterion],
+        from: Position,
+        limit: Option<usize>,
+    ) -> Selection {
+        let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(stored) = contexts.get(context) else {
+            return Selection {
+                head: Position::ZERO,
+                events: Vec::new(),
+            };
+        };
+        let everything = Criterion::select_everything(criteria);
+        let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
+        let events = stored
+            .events
+            .iter()
+            .skip(start)
+            .filter(|event| {
+                everything
+                    || criteria
+                        .iter()
+                        .any(|criterion| criterion.matches(&event.name, &event.tags))
+            })
+            .take(limit.unwrap_or(usize::MAX))
+            .cloned()
+            .collect();
+        Selection {
+            head: stored.head(),
+            events,
+        }
+    }
+
+    /// Appends to `context`, as [`decide`] decides.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`decide`].
+    pub fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
+        let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = contexts.entry(context.clone()).or_default();
+        let head = stored.head();
+        let earlier = append
+            .id
+            .as_ref()
+            .and_then(|id| stored.receipts.get(id))
+            .map(|&appended| Earlier {
+                appended,
+                same_events: stored.stored_the_same(appended, &append.events),
+            });
+        let violated = append.condition.as_ref().is_some_and(|condition| {
+            stored
+                .events
+                .iter()
+                .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
+                .any(|event| {
+                    condition
+                        .criteria
+                        .iter()
+                        .any(|criterion| criterion.matches(&event.name, &event.tags))
+                })
+        });
+        let decision = decide(head, earlier, violated, append)?;
+        if let Decision::Accept(appended) = decision {
+            for (position, event) in (appended.first.value()..).zip(&append.events) {
+                stored.events.push(StoredEvent {
+                    position: Position::new(position),
+                    name: event.name.clone(),
+                    tags: event.tags.clone(),
+                    payload: event.payload.clone(),
+                });
+            }
+            if let Some(id) = &append.id {
+                stored.receipts.insert(id.clone(), appended);
+            }
+        }
+        Ok(decision.appended())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoryEngine;
+    use crate::Error;
+    use crate::criteria::{Condition, Criterion};
+    use crate::decide::Append;
+    use crate::event::{Appended, NewEvent, Payload};
+    use crate::names::{AppendId, ContextName, EventName, Position, Tag};
+
+    fn event(name: &str, course: &str) -> NewEvent {
+        NewEvent {
+            name: EventName::new(name).unwrap(),
+            tags: vec![Tag::new("course", course).unwrap()],
+            payload: Payload::from_json("{}").unwrap(),
+        }
+    }
+
+    fn by_course(course: &str) -> Vec<Criterion> {
+        vec![Criterion {
+            names: Vec::new(),
+            tags: vec![Tag::new("course", course).unwrap()],
+        }]
+    }
+
+    fn plain(events: Vec<NewEvent>) -> Append {
+        Append {
+            events,
+            condition: None,
+            id: None,
+        }
+    }
+
+    fn positions(engine: &MemoryEngine, context: &ContextName, criteria: &[Criterion]) -> Vec<u64> {
+        engine
+            .read(context, criteria, Position::ZERO, None)
+            .events
+            .iter()
+            .map(|event| event.position.value())
+            .collect()
+    }
+
+    #[test]
+    fn appends_get_gap_free_positions_and_move_the_head() {
+        let engine = MemoryEngine::default();
+        let context = ContextName::default();
+
+        let first = engine
+            .append(&context, &plain(vec![event("A", "c1"), event("A", "c2")]))
+            .unwrap();
+        let second = engine.append(&context, &plain(vec![event("B", "c1")])).unwrap();
+
+        assert_eq!(
+            first,
+            Appended {
+                first: Position::new(0),
+                next: Position::new(2)
+            }
+        );
+        assert_eq!(
+            second,
+            Appended {
+                first: Position::new(2),
+                next: Position::new(3)
+            }
+        );
+        assert_eq!(engine.read(&context, &[], Position::ZERO, None).head, Position::new(3));
+    }
+
+    #[test]
+    fn a_read_selects_by_criteria_from_a_position_up_to_a_limit() {
+        let engine = MemoryEngine::default();
+        let context = ContextName::default();
+        engine
+            .append(
+                &context,
+                &plain(vec![
+                    event("A", "c1"),
+                    event("A", "c2"),
+                    event("B", "c1"),
+                    event("C", "c1"),
+                ]),
+            )
+            .unwrap();
+
+        assert_eq!(positions(&engine, &context, &by_course("c1")), [0, 2, 3]);
+        assert_eq!(positions(&engine, &context, &[]), [0, 1, 2, 3]);
+        let page = engine.read(&context, &by_course("c1"), Position::new(1), Some(1));
+        assert_eq!(
+            page.events
+                .iter()
+                .map(|event| event.position.value())
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(page.head, Position::new(4));
+    }
+
+    #[test]
+    fn a_failed_condition_stores_nothing() {
+        let engine = MemoryEngine::default();
+        let context = ContextName::default();
+        let read = engine.read(&context, &by_course("c1"), Position::ZERO, None);
+        engine.append(&context, &plain(vec![event("A", "c1")])).unwrap();
+
+        let guarded = Append {
+            events: vec![event("B", "c1")],
+            condition: Some(Condition {
+                marker: read.head,
+                criteria: by_course("c1"),
+            }),
+            id: None,
+        };
+        assert_eq!(engine.append(&context, &guarded), Err(Error::ConditionFailed));
+        assert_eq!(positions(&engine, &context, &[]), [0]);
+
+        let unrelated = Append {
+            condition: Some(Condition {
+                marker: read.head,
+                criteria: by_course("c2"),
+            }),
+            ..guarded
+        };
+        assert_eq!(engine.append(&context, &unrelated).unwrap().first, Position::new(1));
+    }
+
+    #[test]
+    fn a_repeated_append_id_is_stored_once() {
+        let engine = MemoryEngine::default();
+        let context = ContextName::default();
+        let once = Append {
+            id: Some(AppendId::new("cmd-1").unwrap()),
+            ..plain(vec![event("A", "c1")])
+        };
+
+        let first = engine.append(&context, &once).unwrap();
+        engine.append(&context, &plain(vec![event("B", "c1")])).unwrap();
+        let again = engine.append(&context, &once).unwrap();
+
+        assert_eq!(again, first);
+        assert_eq!(positions(&engine, &context, &[]), [0, 1]);
+    }
+
+    #[test]
+    fn contexts_have_positions_of_their_own() {
+        let engine = MemoryEngine::default();
+        let other = ContextName::new("billing").unwrap();
+        engine
+            .append(&ContextName::default(), &plain(vec![event("A", "c1")]))
+            .unwrap();
+
+        assert_eq!(
+            engine.append(&other, &plain(vec![event("A", "c1")])).unwrap().first,
+            Position::ZERO
+        );
+        assert_eq!(positions(&engine, &other, &[]), [0]);
+    }
+}

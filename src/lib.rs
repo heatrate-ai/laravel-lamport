@@ -8,3 +8,22 @@
 //! event processors keep read models up to date with checkpoints.
 //!
 //! The store runs in memory or on `PostgreSQL`, chosen by configuration.
+//!
+//! # Features
+//!
+//! | Feature | Enables |
+//! | --- | --- |
+//! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
+
+#[cfg(feature = "testing")]
+pub mod testing;
+
+#[doc(inline)]
+pub use lamport_core::{
+    Append, AppendId, Appended, Command, Condition, ContextName, Criterion, Error, Event, EventName, Events, NewEvent,
+    Payload, Position, Result, Selection, StoredEvent, Tag, TagKey, TagValue,
+};
+#[doc(inline)]
+pub use lamport_macros::Event;
+#[doc(inline)]
+pub use lamport_store::Store;

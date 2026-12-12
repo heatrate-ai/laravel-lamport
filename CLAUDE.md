@@ -23,9 +23,15 @@ Laravel for Rust's layout:
 - The repository root is the facade crate `laravel-lamport` (lib `lamport`) and the workspace.
 - Subsystems are internal crates under `crates/<name>` (package `laravel-lamport-<name>`, lib name
   `lamport`, `doc = false`), re-exported by the facade. Proc macros live under `macros/<name>`.
-- Create a crate, module, or folder only in the step that first needs it.
+- Create a crate, module, or folder only in the step that first needs it. A new crate's
+  `lib.rs` copies the `#![cfg_attr(test, allow(clippy::missing_errors_doc,
+  clippy::missing_panics_doc))]` of `crates/core`: `check-private-items` would otherwise ask
+  for doc sections on private test helpers. Each `tests/suite_*.rs` starts with the same two
+  lints allowed, since a test binary is a crate of its own.
 - Integration tests are `tests/suite_<area>.rs` binaries, declared as `[[test]]` targets, with
-  shared helpers in `tests/support/mod.rs`. Unit tests in `src/` cover private items only.
+  shared helpers in `tests/support/mod.rs`. What the facade exports is tested through it, in
+  `tests/`; unit tests in a crate's `src/` cover only what the facade does not export (such as
+  `decide`, the engines, and the error macros).
 - Migrations live in `database/migrations/`. Guides live in `docs/`, one per topic.
 - SQL appears only in the PostgreSQL modules.
 
@@ -34,7 +40,8 @@ Laravel for Rust's layout:
 1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`).
 2. Use `/tdd-task` for every behavior change. Rust specifics for it:
    - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.
-     `slow` tests (PostgreSQL, Docker) need `--ignore-default-filter` or `--profile ci`.
+     `slow` tests (PostgreSQL, Docker, trybuild) need `--ignore-default-filter` or `--profile ci`;
+     the gate runs them.
    - RED means an assertion failure. Stub with a wrong value or `unsupported!(..)`; never
      `todo!()`, which the lints deny.
    - The end-to-end layer is the demo app's HTTP tests (`#[laravel::test]` in
@@ -45,6 +52,9 @@ Laravel for Rust's layout:
 4. Before every commit, from the repository root, run the gate and fix what it reports:
    ```bash
    bash ../.claude/skills/rusty-dev/scripts/verify.sh
+   ```
+   ```bash
+   cargo nextest run --workspace --profile ci
    ```
    ```bash
    cargo hack check --feature-powerset --workspace
@@ -58,7 +68,8 @@ Laravel for Rust's layout:
 ## Rules
 
 - No `todo!()`, no stray `dbg!()`, no `assert!` in library code: use `invariant!` and the other
-  error macros from `crates/core`.
+  error macros from `crates/core`. The one exception is `lamport::testing`, whose helpers are
+  assertions and panic by design, with `#[track_caller]` and a `# Panics` section.
 - No engine-specific branch above the engine enum. Shared logic (`decide`) never touches SQL.
 - No `tokio::spawn` without a shutdown path. Background work runs as Laravel ticks or
   `long_running` console commands.

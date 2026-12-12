@@ -1,0 +1,403 @@
+//! The contract every engine keeps, written once against [`Store`] and run on each engine.
+//!
+//! The cases follow the store contract of `../lamport` (`crates/lamport-persistence/tests/store.rs`).
+
+use lamport::{
+    Append, AppendId, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position, Store, Tag,
+};
+
+use crate::support::{event, tagged};
+
+/// Runs each case on every engine, as `<engine>::<case>`.
+macro_rules! on_every_engine {
+    ($($case:ident),* $(,)?) => {
+        mod memory {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $case() {
+                    super::$case(lamport::Store::memory()).await;
+                }
+            )*
+        }
+    };
+}
+
+on_every_engine!(
+    appends_get_gap_free_positions_and_keep_their_conditions,
+    concurrent_appends_to_one_context_never_share_a_position,
+    concurrent_conditional_appends_accept_exactly_one_per_tag,
+    an_append_made_again_under_its_id_is_answered_as_the_first_time,
+    an_append_id_used_again_for_other_events_is_refused,
+    events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
+    conditions_hold_on_what_was_appended_since_their_marker,
+    events_matching_either_of_two_tag_pairs_are_read_page_by_page,
+    contexts_are_apart_and_an_unknown_one_is_empty,
+);
+
+fn context() -> ContextName {
+    ContextName::default()
+}
+
+fn plain(events: Vec<NewEvent>) -> Append {
+    Append {
+        events,
+        condition: None,
+        id: None,
+    }
+}
+
+fn guarded(marker: u64, criteria: Vec<Criterion>, events: Vec<NewEvent>) -> Append {
+    Append {
+        events,
+        condition: Some(Condition {
+            marker: Position::new(marker),
+            criteria,
+        }),
+        id: None,
+    }
+}
+
+fn named(names: &[&str], tags: &[(&str, &str)]) -> Criterion {
+    Criterion {
+        names: names.iter().map(|name| EventName::new(*name).unwrap()).collect(),
+        ..tagged(tags)
+    }
+}
+
+async fn positions(store: &Store, criteria: &[Criterion]) -> Vec<u64> {
+    store
+        .read(&context(), criteria, Position::ZERO, None)
+        .await
+        .unwrap()
+        .events
+        .iter()
+        .map(|event| event.position.value())
+        .collect()
+}
+
+async fn head(store: &Store) -> u64 {
+    store
+        .read(&context(), &[], Position::ZERO, Some(0))
+        .await
+        .unwrap()
+        .head
+        .value()
+}
+
+async fn appends_get_gap_free_positions_and_keep_their_conditions(store: Store) {
+    let first = store
+        .append(&context(), &plain(vec![event("A", &[("k", "1")]), event("B", &[])]))
+        .await
+        .unwrap();
+    assert_eq!((first.first.value(), first.next.value()), (0, 2));
+
+    // An event tagged k=1 exists at 0, so a condition from 0 on fails and one from 1 on holds.
+    let refused = store
+        .append(
+            &context(),
+            &guarded(0, vec![tagged(&[("k", "1")])], vec![event("C", &[])]),
+        )
+        .await;
+    assert_eq!(refused, Err(Error::ConditionFailed));
+    let accepted = store
+        .append(
+            &context(),
+            &guarded(1, vec![tagged(&[("k", "1")])], vec![event("C", &[])]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.first.value(), 2);
+
+    let ahead = store
+        .append(
+            &context(),
+            &guarded(9, vec![tagged(&[("k", "1")])], vec![event("D", &[])]),
+        )
+        .await;
+    assert_eq!(
+        ahead,
+        Err(Error::Invalid("the condition's marker 9 is past the head 3".to_owned()))
+    );
+    assert_eq!(head(&store).await, 3);
+}
+
+async fn concurrent_appends_to_one_context_never_share_a_position(store: Store) {
+    let appends: Vec<_> = (0..32)
+        .map(|index| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let events = vec![event(&format!("E{index}"), &[]); 3];
+                store.append(&context(), &plain(events)).await.unwrap().first.value()
+            })
+        })
+        .collect();
+    let mut firsts = Vec::new();
+    for append in appends {
+        firsts.push(append.await.unwrap());
+    }
+    firsts.sort_unstable();
+    assert_eq!(firsts, (0..32).map(|index| index * 3).collect::<Vec<_>>());
+    assert_eq!(head(&store).await, 96);
+}
+
+/// Appends that each require their tag to be unused: exactly one per tag is accepted, whatever
+/// order they run in, and positions stay gap-free.
+async fn concurrent_conditional_appends_accept_exactly_one_per_tag(store: Store) {
+    let rounds = 6;
+    for round in 0..rounds {
+        let marker = head(&store).await;
+        let appends: Vec<_> = (0..48)
+            .map(|index| {
+                let store = store.clone();
+                // Four tags, twelve appends each.
+                let entity = format!("{round}-{}", index % 4);
+                tokio::spawn(async move {
+                    let tags = [("entity", entity.as_str())];
+                    store
+                        .append(
+                            &context(),
+                            &guarded(marker, vec![tagged(&tags)], vec![event(&format!("E{index}"), &tags)]),
+                        )
+                        .await
+                })
+            })
+            .collect();
+        let mut accepted = Vec::new();
+        for append in appends {
+            match append.await.unwrap() {
+                Ok(appended) => accepted.push(appended.first.value()),
+                Err(Error::ConditionFailed) => {}
+                Err(other) => panic!("unexpected {other}"),
+            }
+        }
+        accepted.sort_unstable();
+        assert_eq!(accepted, (marker..marker + 4).collect::<Vec<_>>(), "round {round}");
+        for index in 0..4 {
+            let entity = format!("{round}-{index}");
+            assert_eq!(
+                positions(&store, &[tagged(&[("entity", &entity)])]).await.len(),
+                1,
+                "round {round}, tag {index}"
+            );
+        }
+    }
+    assert_eq!(head(&store).await, 4 * rounds);
+}
+
+async fn an_append_made_again_under_its_id_is_answered_as_the_first_time(store: Store) {
+    let once = Append {
+        id: Some(AppendId::new("cmd-1").unwrap()),
+        ..plain(vec![event("A", &[]), event("B", &[])])
+    };
+
+    let first = store.append(&context(), &once).await.unwrap();
+    store.append(&context(), &plain(vec![event("C", &[])])).await.unwrap();
+    let again = store.append(&context(), &once).await.unwrap();
+
+    assert_eq!(first, again);
+    assert_eq!(head(&store).await, 3);
+}
+
+async fn an_append_id_used_again_for_other_events_is_refused(store: Store) {
+    let id = Some(AppendId::new("cmd-1").unwrap());
+    let first = Append {
+        id: id.clone(),
+        ..plain(vec![event("A", &[("course", "c1")])])
+    };
+    store.append(&context(), &first).await.unwrap();
+
+    for other in [
+        plain(vec![event("A", &[("course", "c2")])]),
+        plain(vec![event("A", &[("course", "c1")]), event("B", &[])]),
+        plain(vec![NewEvent {
+            payload: Payload::from_json(r#"{"seats": 1}"#).unwrap(),
+            ..event("A", &[("course", "c1")])
+        }]),
+    ] {
+        let reused = Append {
+            id: id.clone(),
+            ..other
+        };
+        assert_eq!(
+            store.append(&context(), &reused).await,
+            Err(Error::Invalid(
+                "the append id cmd-1 was used before for other events".to_owned()
+            ))
+        );
+    }
+    assert_eq!(head(&store).await, 1);
+}
+
+async fn events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload(store: Store) {
+    let defined = NewEvent {
+        payload: Payload::from_json(r#"{"capacity": 2, "title": "Rust"}"#).unwrap(),
+        ..event("CourseDefined", &[("course", "c1")])
+    };
+    store
+        .append(
+            &context(),
+            &plain(vec![
+                defined.clone(),
+                event("CourseDefined", &[("course", "c2")]),
+                event("StudentSubscribed", &[("course", "c1"), ("student", "s1")]),
+                event("StudentSubscribed", &[("course", "c2"), ("student", "s1")]),
+            ]),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(positions(&store, &[named(&["CourseDefined"], &[])]).await, [0, 1]);
+    assert_eq!(positions(&store, &[tagged(&[("course", "c1")])]).await, [0, 2]);
+    assert_eq!(
+        positions(&store, &[named(&["StudentSubscribed"], &[("student", "s1")])]).await,
+        [2, 3]
+    );
+    assert_eq!(
+        positions(
+            &store,
+            &[named(&["CourseDefined", "StudentSubscribed"], &[("course", "c2")])]
+        )
+        .await,
+        [1, 3]
+    );
+    assert_eq!(
+        positions(
+            &store,
+            &[
+                named(&["CourseDefined"], &[("course", "c1")]),
+                tagged(&[("course", "c2"), ("student", "s1")])
+            ]
+        )
+        .await,
+        [0, 3]
+    );
+    assert_eq!(positions(&store, &[named(&["Unknown"], &[])]).await, Vec::<u64>::new());
+
+    let read = store
+        .read(
+            &context(),
+            &[named(&["CourseDefined"], &[("course", "c1")])],
+            Position::ZERO,
+            None,
+        )
+        .await
+        .unwrap();
+    let stored = &read.events[0];
+    assert_eq!((&stored.name, &stored.tags), (&defined.name, &defined.tags));
+    // Engines may store JSON in another layout (PostgreSQL's jsonb does), so compare values.
+    let json = |payload: &Payload| serde_json::from_str::<serde_json::Value>(payload.as_json()).unwrap();
+    assert_eq!(json(&stored.payload), json(&defined.payload));
+}
+
+async fn conditions_hold_on_what_was_appended_since_their_marker(store: Store) {
+    // 0: A with k=1. 1: B with k=2.
+    store
+        .append(
+            &context(),
+            &plain(vec![event("A", &[("k", "1")]), event("B", &[("k", "2")])]),
+        )
+        .await
+        .unwrap();
+
+    // Met, as k=1 was last appended at 0. This appends 2: C with k=3.
+    store
+        .append(
+            &context(),
+            &guarded(1, vec![tagged(&[("k", "1")])], vec![event("C", &[("k", "3")])]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .append(&context(), &guarded(1, vec![tagged(&[("k", "2")])], vec![]))
+            .await,
+        Err(Error::ConditionFailed)
+    );
+    // By name: B was appended at 1.
+    assert_eq!(
+        store
+            .append(&context(), &guarded(1, vec![named(&["B"], &[])], vec![]))
+            .await,
+        Err(Error::ConditionFailed)
+    );
+    // Met: there are B and k=3 since 1, but no B with k=3.
+    store
+        .append(
+            &context(),
+            &guarded(1, vec![named(&["B"], &[("k", "3")])], vec![event("D", &[])]),
+        )
+        .await
+        .unwrap();
+    // Met: tags of two events, but no one event carrying both.
+    store
+        .append(
+            &context(),
+            &guarded(0, vec![tagged(&[("k", "1"), ("k", "2")])], vec![event("E", &[])]),
+        )
+        .await
+        .unwrap();
+    // Either criterion failing fails the condition.
+    let either = vec![tagged(&[("k", "9")]), tagged(&[("k", "3")])];
+    assert_eq!(
+        store.append(&context(), &guarded(2, either, vec![])).await,
+        Err(Error::ConditionFailed)
+    );
+    // A condition selecting everything fails once anything was appended since its marker.
+    assert_eq!(
+        store.append(&context(), &guarded(4, vec![], vec![])).await,
+        Err(Error::ConditionFailed)
+    );
+    store
+        .append(
+            &context(),
+            &guarded(5, vec![Criterion::default()], vec![event("F", &[])]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head(&store).await, 6);
+}
+
+async fn events_matching_either_of_two_tag_pairs_are_read_page_by_page(store: Store) {
+    let (first, second) = ([("a", "1"), ("b", "1")], [("c", "1"), ("d", "1")]);
+    let events = (0..200)
+        .map(|index| event("E", if index % 2 == 0 { &first } else { &second }))
+        .collect();
+    store.append(&context(), &plain(events)).await.unwrap();
+    let criteria = [tagged(&first), tagged(&second)];
+
+    let mut read = Vec::new();
+    let mut from = Position::ZERO;
+    loop {
+        let page = store.read(&context(), &criteria, from, Some(32)).await.unwrap();
+        let Some(last) = page.events.last() else { break };
+        from = Position::new(last.position.value() + 1);
+        read.extend(page.events.iter().map(|event| event.position.value()));
+    }
+    assert_eq!(read, (0..200).collect::<Vec<_>>());
+}
+
+async fn contexts_are_apart_and_an_unknown_one_is_empty(store: Store) {
+    let billing = ContextName::new("billing").unwrap();
+    let unknown = store.read(&billing, &[], Position::ZERO, None).await.unwrap();
+    assert_eq!((unknown.head, unknown.events.len()), (Position::ZERO, 0));
+
+    store
+        .append(&context(), &plain(vec![event("A", &[("k", "1")])]))
+        .await
+        .unwrap();
+    let appended = store
+        .append(
+            &billing,
+            &guarded(0, vec![tagged(&[("k", "1")])], vec![event("A", &[("k", "1")])]),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(appended.first, Position::ZERO);
+    assert_eq!(head(&store).await, 1);
+    let tag = Tag::new("k", "1").unwrap();
+    assert_eq!(
+        store.read(&billing, &[], Position::ZERO, None).await.unwrap().events[0].tags,
+        [tag]
+    );
+}

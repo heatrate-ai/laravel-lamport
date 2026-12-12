@@ -1,0 +1,193 @@
+//! Application event types, as the store keeps them.
+
+use lamport::{Error, Event, Events, NewEvent, Payload, Position, StoredEvent, Tag};
+use serde::{Deserialize, Serialize};
+
+/// The hand-written implementation the derive must match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudentSubscribed {
+    pub course: String,
+    pub student: String,
+    pub seats_left: u32,
+}
+
+impl Event for StudentSubscribed {
+    const NAME: &'static str = "StudentSubscribed";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![
+            Tag::new("course", &self.course)?,
+            Tag::new("student", &self.student)?,
+        ])
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CourseDefined {
+    course: String,
+}
+
+impl Event for CourseDefined {
+    const NAME: &'static str = "CourseDefined";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![Tag::new("course", &self.course)?])
+    }
+}
+
+pub fn subscribed() -> StudentSubscribed {
+    StudentSubscribed {
+        course: "c1".into(),
+        student: "s1".into(),
+        seats_left: 4,
+    }
+}
+
+fn stored(new: NewEvent) -> StoredEvent {
+    StoredEvent {
+        position: Position::new(7),
+        name: new.name,
+        tags: new.tags,
+        payload: new.payload,
+    }
+}
+
+#[test]
+fn a_payload_must_be_one_json_value() {
+    assert_eq!(
+        Payload::from_json(r#"{"capacity":2}"#).unwrap().as_json(),
+        r#"{"capacity":2}"#
+    );
+    let refused = Err(Error::Invalid("an event payload must be one JSON value".to_owned()));
+    assert_eq!(Payload::from_json("{"), refused);
+    assert_eq!(Payload::from_json("1 2"), refused);
+}
+
+#[test]
+fn debug_output_never_shows_the_payload() {
+    let event = NewEvent {
+        payload: Payload::from_json(r#"{"email":"secret@example.com"}"#).unwrap(),
+        ..NewEvent::from_event(&subscribed()).unwrap()
+    };
+    let shown = format!("{event:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(shown.contains("Payload(30 bytes)"), "{shown}");
+}
+
+#[test]
+fn an_event_round_trips_through_the_store_with_its_name_tags_and_payload() {
+    let new = NewEvent::from_event(&subscribed()).unwrap();
+
+    assert_eq!(new.name.as_str(), "StudentSubscribed");
+    assert_eq!(
+        new.tags,
+        [Tag::new("course", "c1").unwrap(), Tag::new("student", "s1").unwrap()]
+    );
+    assert_eq!(stored(new).decode::<StudentSubscribed>().unwrap(), Some(subscribed()));
+}
+
+#[test]
+fn decoding_another_event_gives_nothing() {
+    let new = NewEvent::from_event(&subscribed()).unwrap();
+
+    assert!(stored(new).decode::<CourseDefined>().unwrap().is_none());
+}
+
+#[test]
+fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
+    let mut new = NewEvent::from_event(&subscribed()).unwrap();
+    new.payload = Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
+
+    let Err(Error::Invalid(message)) = stored(new).decode::<StudentSubscribed>() else {
+        panic!("expected an invalid-input error");
+    };
+    assert!(
+        message.starts_with("the payload of `StudentSubscribed` at position 7 does not fit its type"),
+        "{message}"
+    );
+    assert!(!message.contains("many") && !message.contains("secret"), "{message}");
+}
+
+#[test]
+fn an_event_with_an_invalid_tag_is_refused() {
+    let nameless = StudentSubscribed {
+        student: String::new(),
+        ..subscribed()
+    };
+
+    assert_eq!(
+        NewEvent::from_event(&nameless),
+        Err(Error::Invalid("a tag value must not be empty".to_owned()))
+    );
+}
+
+#[test]
+fn a_commands_events_are_converted_in_order_and_fail_on_the_first_bad_one() {
+    let other = StudentSubscribed {
+        student: "s2".into(),
+        ..subscribed()
+    };
+    let events = Events::one(&subscribed()).and(&other).into_new_events().unwrap();
+    let students: Vec<&str> = events.iter().map(|event| event.tags[1].value.as_str()).collect();
+    assert_eq!(students, ["s1", "s2"]);
+
+    let nameless = StudentSubscribed {
+        student: String::new(),
+        ..subscribed()
+    };
+    assert!(matches!(
+        Events::one(&subscribed()).and(&nameless).into_new_events(),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(Events::none().into_new_events(), Ok(Vec::new()));
+}
+
+/// The derived twin of [`StudentSubscribed`], under the same stored name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, lamport::Event)]
+#[lamport(name = "StudentSubscribed")]
+struct DerivedSubscribed {
+    #[tag]
+    course: String,
+    #[tag(key = "student")]
+    #[serde(rename = "student")]
+    student_id: String,
+    #[serde(rename = "seats_left")]
+    seats: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, lamport::Event)]
+struct CourseRenamed {
+    #[tag]
+    course: u32,
+}
+
+#[test]
+fn a_derived_event_is_stored_exactly_as_the_hand_written_one() {
+    let hand_written = NewEvent::from_event(&subscribed()).unwrap();
+    let derived = NewEvent::from_event(&DerivedSubscribed {
+        course: "c1".into(),
+        student_id: "s1".into(),
+        seats: 4,
+    })
+    .unwrap();
+
+    assert_eq!(derived, hand_written);
+    let back = stored(hand_written).decode::<DerivedSubscribed>().unwrap().unwrap();
+    assert_eq!(back.student_id, "s1");
+}
+
+#[test]
+fn a_derived_event_is_named_after_its_type_and_tags_with_display() {
+    let new = NewEvent::from_event(&CourseRenamed { course: 42 }).unwrap();
+
+    assert_eq!(new.name.as_str(), "CourseRenamed");
+    assert_eq!(new.tags, [Tag::new("course", "42").unwrap()]);
+}
+
+mod slow {
+    /// Compiles each case with cargo, so it runs with the slow tests.
+    #[test]
+    fn the_derive_refuses_what_it_cannot_express() {
+        trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
+    }
+}
