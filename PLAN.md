@@ -195,9 +195,10 @@ occasional manual check, not part of the gate.
       Rust specifics: test commands, the stub rule, and that the end-to-end layer is the demo's
       HTTP tests.
       *Check:* the full gate passes.
-- [ ] **0.2 Demo app.** `laravel new laravel-lamport-demo --rust` in `..`, Postgres from its
-      `compose.yaml`. It doesn't depend on the package yet.
-      *Check:* its own `cargo test` passes and `cargo run` serves `/up`.
+- [x] **0.2 Demo app.** `laravel new laravel-lamport-demo --rust` in `..` (Laravel CLI 0.5.5,
+      `laravel-rust` 0.3 from crates.io). Its `compose.yaml` runs Postgres on port 5433, because
+      `../laravel-rust-demo` holds 5432. It doesn't depend on the package yet.
+      *Check:* its own `cargo test` passes and `cargo run -- serve` answers `/up` with 200.
 - [ ] **0.3 Spike (throwaway branch; only findings are kept).** Against Postgres 18 with
       `laravel::db`:
       1. Can the single CTE append statement run through `db::query!`, with batch rows bound as
