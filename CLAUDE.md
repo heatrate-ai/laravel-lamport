@@ -62,7 +62,8 @@ Laravel for Rust's layout:
 ## Rules
 
 - No `todo!()`, no stray `dbg!()`, no `assert!` in library code: use `invariant!` and the other
-  error macros from `crates/core`.
+  error macros from `crates/core`. The one exception is `lamport::testing`, whose helpers are
+  assertions and panic by design, with `#[track_caller]` and a `# Panics` section.
 - No engine-specific branch above the engine enum. Shared logic (`decide`) never touches SQL.
 - No `tokio::spawn` without a shutdown path. Background work runs as Laravel ticks or
   `long_running` console commands.

@@ -18,12 +18,22 @@ name = "lamport"
 name = "store"
 path = "tests/suite_store.rs"
 
+[[test]]
+name = "commands"
+path = "tests/suite_commands.rs"
+
+[features]
+## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
+testing = []
+
 [dependencies]
 lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
 
 [dev-dependencies]
+# The package's own tests use its test helpers.
+laravel-lamport = { path = ".", features = ["testing"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio.workspace = true

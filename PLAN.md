@@ -294,15 +294,19 @@ later phase relies on.
       *Tests:* the derived impl stores exactly what the hand-written one from 1.7 stores;
       `trybuild` cases in `tests/ui/derive/` for an enum, a tuple struct, unknown attributes,
       and a tag field without `Display`; doctests of the usage and of the expansion.
-- [ ] **1.9 `Scenario` (facade `src/testing.rs`, feature `testing`).** `given`, `when`,
-      `then_appended`, `then_rejected`. Given events are filtered through the command's criteria,
-      and an emitted event outside the criteria fails the test unless `.allow_outside_boundary()`
-      is set.
-      *Tests:* a decision that depends on an unselected event fails; an emitted event outside
-      the boundary fails with a message naming both.
+- [x] **1.9 `Scenario` (`src/testing.rs`, feature `testing`).** `given(Events)`, `when(command)`,
+      `then_appended(Events)`, `then_rejected(rejection)`, `allow_outside_boundary()`. Given
+      events are appended to a memory engine and read back through the command's criteria, so
+      the command sees only what it selects; a failure lists the given events it did not select.
+      An appended event outside the command's criteria fails the test unless allowed. The helpers
+      panic like `assert!`. The facade's own tests enable `testing` through a self
+      dev-dependency, so the gate never skips them.
+      *Tests (`tests/suite_commands.rs`):* a decision that depends on an unselected event fails
+      and names it; an emitted event outside the boundary fails with a message naming it.
 
 **Exit:** the contract suite is green on memory; the derive matches the hand-written impl;
-`Scenario` catches both boundary mistakes; every public item has canonical docs.
+`Scenario` catches both boundary mistakes; every public item has canonical docs. *Done:* 46
+tests and 4 doctests pass, and `cargo doc` builds with warnings as errors.
 
 ## Phase 2: The PostgreSQL engine (`crates/store`, feature `database-postgres`)
 
