@@ -285,14 +285,15 @@ later phase relies on.
       where `Events` converts events as they are added and fails the run, not `decide`.
       *Tests:* a hand-written `Event` impl round-trips through `NewEvent` and `StoredEvent` with
       its payload and tags (`tests/events.rs`). This is the reference the derive must match.
-- [ ] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
-      Add `macros/*` to the workspace members.
-      `#[lamport(name = "…")]` sets `NAME` (default: the type name); each `#[tag]` field becomes
-      a tag, keyed by the field name or `#[tag(key = "…")]`, valued through `Display`. It
-      generates only the `Event` impl. Exact version pin from the facade.
-      *Tests:* the derived impl behaves exactly like the hand-written one from 1.7; `trybuild`
-      cases for the compile errors (tag on a field without `Display`, unknown attribute, tuple
-      struct, enum); a doctest showing what the derive expands to.
+- [x] **1.8 `#[derive(Event)]` (create `macros/core`; re-exported as `lamport::Event`).**
+      Add `macros/*` to the workspace members. `#[lamport(name = "…")]` sets `NAME` (default:
+      the type name); each `#[tag]` field becomes a tag, keyed by the field name or
+      `#[tag(key = "…")]`, valued through `Display`. It generates only the `Event` impl, through
+      `::lamport::` paths. Exact version pin from the facade; the macro crate takes the facade
+      as a dev-dependency for its doctests.
+      *Tests:* the derived impl stores exactly what the hand-written one from 1.7 stores;
+      `trybuild` cases in `tests/ui/derive/` for an enum, a tuple struct, unknown attributes,
+      and a tag field without `Display`; doctests of the usage and of the expansion.
 - [ ] **1.9 `Scenario` (facade `src/testing.rs`, feature `testing`).** `given`, `when`,
       `then_appended`, `then_rejected`. Given events are filtered through the command's criteria,
       and an emitted event outside the criteria fails the test unless `.allow_outside_boundary()`

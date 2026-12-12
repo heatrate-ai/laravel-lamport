@@ -1,0 +1,5 @@
+error: `#[derive(Event)]` works on structs; make each variant an event type of its own
+ --> tests/ui/derive/enum.rs:2:1
+  |
+2 | enum CourseEvent {
+  | ^^^^

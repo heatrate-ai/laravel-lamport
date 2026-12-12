@@ -1,0 +1,25 @@
+[package]
+name = "laravel-lamport-macros"
+description = "Internal crate of Lamport for Laravel: the Event derive. Depend on `laravel-lamport` instead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[lib]
+proc-macro = true
+doc = false
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+# The doc tests use the derive the way applications do, through the package.
+lamport = { package = "laravel-lamport", path = "../.." }
+serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true

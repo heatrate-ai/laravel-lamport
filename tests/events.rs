@@ -119,3 +119,50 @@ fn a_commands_events_are_converted_in_order_and_fail_on_the_first_bad_one() {
     ));
     assert_eq!(Events::none().into_new_events(), Ok(Vec::new()));
 }
+
+/// The derived twin of [`StudentSubscribed`], under the same stored name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, lamport::Event)]
+#[lamport(name = "StudentSubscribed")]
+struct DerivedSubscribed {
+    #[tag]
+    course: String,
+    #[tag(key = "student")]
+    #[serde(rename = "student")]
+    student_id: String,
+    #[serde(rename = "seats_left")]
+    seats: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, lamport::Event)]
+struct CourseRenamed {
+    #[tag]
+    course: u32,
+}
+
+#[test]
+fn a_derived_event_is_stored_exactly_as_the_hand_written_one() {
+    let hand_written = NewEvent::from_event(&subscribed()).unwrap();
+    let derived = NewEvent::from_event(&DerivedSubscribed {
+        course: "c1".into(),
+        student_id: "s1".into(),
+        seats: 4,
+    })
+    .unwrap();
+
+    assert_eq!(derived, hand_written);
+    let back = stored(hand_written).decode::<DerivedSubscribed>().unwrap().unwrap();
+    assert_eq!(back.student_id, "s1");
+}
+
+#[test]
+fn a_derived_event_is_named_after_its_type_and_tags_with_display() {
+    let new = NewEvent::from_event(&CourseRenamed { course: 42 }).unwrap();
+
+    assert_eq!(new.name.as_str(), "CourseRenamed");
+    assert_eq!(new.tags, [Tag::new("course", "42").unwrap()]);
+}
+
+#[test]
+fn the_derive_refuses_what_it_cannot_express() {
+    trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
+}

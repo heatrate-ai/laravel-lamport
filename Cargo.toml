@@ -20,19 +20,20 @@ path = "tests/suite_store.rs"
 
 [dependencies]
 lamport_core.workspace = true
+lamport_macros.workspace = true
 lamport_store.workspace = true
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio.workspace = true
+trybuild.workspace = true
 
 [lints]
 workspace = true
 
 [workspace]
-# `macros/*` joins when its first crate exists; Cargo refuses a glob that matches nothing.
-members = ["crates/*"]
+members = ["crates/*", "macros/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -46,11 +47,16 @@ readme = "README.md"
 # Internal crates, pinned exactly: they are published and versioned together.
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
+lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
 proptest = "1"
 serde = "1"
 serde_json = "1"
+proc-macro2 = "1"
+quote = "1"
+syn = "2"
 thiserror = "2"
+trybuild = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"
 

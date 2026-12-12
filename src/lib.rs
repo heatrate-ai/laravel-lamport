@@ -15,4 +15,6 @@ pub use lamport_core::{
     Payload, Position, Result, Selection, StoredEvent, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
+pub use lamport_macros::Event;
+#[doc(inline)]
 pub use lamport_store::Store;

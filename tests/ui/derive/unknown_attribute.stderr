@@ -1,0 +1,11 @@
+error: unknown `lamport` attribute; expected `name = "..."`
+ --> tests/ui/derive/unknown_attribute.rs:2:11
+  |
+2 | #[lamport(nmae = "CourseDefined")]
+  |           ^^^^
+
+error: unknown `tag` attribute; expected `key = "..."`
+  --> tests/ui/derive/unknown_attribute.rs:10:11
+   |
+10 |     #[tag(name = "course")]
+   |           ^^^^
