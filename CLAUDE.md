@@ -29,7 +29,9 @@ Laravel for Rust's layout:
   for doc sections on private test helpers. Each `tests/suite_*.rs` starts with the same two
   lints allowed, since a test binary is a crate of its own.
 - Integration tests are `tests/suite_<area>.rs` binaries, declared as `[[test]]` targets, with
-  shared helpers in `tests/support/mod.rs`. Unit tests in `src/` cover private items only.
+  shared helpers in `tests/support/mod.rs`. What the facade exports is tested through it, in
+  `tests/`; unit tests in a crate's `src/` cover only what the facade does not export (such as
+  `decide`, the engines, and the error macros).
 - Migrations live in `database/migrations/`. Guides live in `docs/`, one per topic.
 - SQL appears only in the PostgreSQL modules.
 

@@ -1,6 +1,6 @@
 //! Application event types, as the store keeps them.
 
-use lamport::{Error, Event, Events, NewEvent, Position, StoredEvent, Tag};
+use lamport::{Error, Event, Events, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
 /// The hand-written implementation the derive must match.
@@ -53,6 +53,28 @@ fn stored(new: NewEvent) -> StoredEvent {
 }
 
 #[test]
+fn a_payload_must_be_one_json_value() {
+    assert_eq!(
+        Payload::from_json(r#"{"capacity":2}"#).unwrap().as_json(),
+        r#"{"capacity":2}"#
+    );
+    let refused = Err(Error::Invalid("an event payload must be one JSON value".to_owned()));
+    assert_eq!(Payload::from_json("{"), refused);
+    assert_eq!(Payload::from_json("1 2"), refused);
+}
+
+#[test]
+fn debug_output_never_shows_the_payload() {
+    let event = NewEvent {
+        payload: Payload::from_json(r#"{"email":"secret@example.com"}"#).unwrap(),
+        ..NewEvent::from_event(&subscribed()).unwrap()
+    };
+    let shown = format!("{event:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(shown.contains("Payload(30 bytes)"), "{shown}");
+}
+
+#[test]
 fn an_event_round_trips_through_the_store_with_its_name_tags_and_payload() {
     let new = NewEvent::from_event(&subscribed()).unwrap();
 
@@ -74,7 +96,7 @@ fn decoding_another_event_gives_nothing() {
 #[test]
 fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
     let mut new = NewEvent::from_event(&subscribed()).unwrap();
-    new.payload = lamport::Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
+    new.payload = Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
 
     let Err(Error::Invalid(message)) = stored(new).decode::<StudentSubscribed>() else {
         panic!("expected an invalid-input error");

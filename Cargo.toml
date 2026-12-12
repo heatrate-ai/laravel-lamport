@@ -34,6 +34,7 @@ lamport_store.workspace = true
 [dev-dependencies]
 # The package's own tests use its test helpers.
 laravel-lamport = { path = ".", features = ["testing"] }
+proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio.workspace = true

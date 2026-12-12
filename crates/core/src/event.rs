@@ -167,33 +167,3 @@ pub struct Appended {
     /// The position the context gives the next event appended to it.
     pub next: Position,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{NewEvent, Payload};
-    use crate::Error;
-    use crate::names::{EventName, Tag};
-
-    #[test]
-    fn a_payload_must_be_one_json_value() {
-        assert_eq!(
-            Payload::from_json(r#"{"capacity":2}"#).unwrap().as_json(),
-            r#"{"capacity":2}"#
-        );
-        let refused = Err(Error::Invalid("an event payload must be one JSON value".to_owned()));
-        assert_eq!(Payload::from_json("{"), refused);
-        assert_eq!(Payload::from_json("1 2"), refused);
-    }
-
-    #[test]
-    fn debug_output_never_shows_the_payload() {
-        let event = NewEvent {
-            name: EventName::new("StudentSubscribed").unwrap(),
-            tags: vec![Tag::new("student", "s1").unwrap()],
-            payload: Payload::from_json(r#"{"email":"secret@example.com"}"#).unwrap(),
-        };
-        let shown = format!("{event:?}");
-        assert!(!shown.contains("secret"), "{shown}");
-        assert!(shown.contains("Payload(30 bytes)"), "{shown}");
-    }
-}

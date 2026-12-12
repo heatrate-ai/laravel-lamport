@@ -177,6 +177,7 @@ dependencies = [
  "laravel-lamport-core",
  "laravel-lamport-macros",
  "laravel-lamport-store",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",
@@ -187,7 +188,6 @@ dependencies = [
 name = "laravel-lamport-core"
 version = "0.1.0"
 dependencies = [
- "proptest",
  "serde",
  "serde_json",
  "thiserror",

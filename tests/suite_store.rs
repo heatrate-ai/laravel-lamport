@@ -8,5 +8,7 @@
 mod support;
 
 mod contract;
+mod criteria;
 mod events;
+mod names;
 mod store;
