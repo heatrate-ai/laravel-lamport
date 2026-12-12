@@ -12,11 +12,12 @@ name = "lamport"
 doc = false
 
 [features]
-database-postgres = ["dep:laravel"]
+database-postgres = ["dep:laravel", "dep:serde_json"]
 
 [dependencies]
 lamport_core.workspace = true
 laravel = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tracing.workspace = true
 
 [dev-dependencies]

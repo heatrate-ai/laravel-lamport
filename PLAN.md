@@ -330,13 +330,18 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       *Tests (`tests/tables.rs`):* default names, refused names, a context whose name makes no
       table name; under `slow`, the test migrations create the `lamport` and `billing` tables
       apart on one database, and duplicate names are refused before anything is created.
-- [ ] **2.2 Reads.** Build criteria SQL the Lamport way (`postgres/dcb.rs`): each criterion
-      starts from its first tag in the context's tags table, with `EXISTS` for the other tags and the
-      names; criteria are joined with `UNION` in a `MATERIALIZED` CTE, then joined to events. The
-      head comes back in the same statement. The SQL is built at run time and run through
-      `connection.query(AssertSqlSafe(sql))` with every value bound, against the context's
-      tables on its connection (D13, D23).
-      *Tests:* the SQL shape for one tag, several tags, and names only, plus the contract reads.
+- [x] **2.2 Reads (`crates/store/src/postgres/read.rs`, `statement.rs`).** One statement: the
+      head row `LEFT JOIN LATERAL` the events, so both come from one snapshot. Criteria that
+      select less than everything find their positions first (each criterion from its first
+      tag's index, `EXISTS` for the other tags and `IN` for the names, or from the names' index
+      without tags), joined with `UNION` in a `MATERIALIZED` CTE, then look the events up.
+      `Statement` binds every value with a cast (`$n::text`, `$n::bigint`); the text holds only
+      checked, quoted table names. Tags are stored as a JSON array of `[key, value]` pairs, in
+      order. A database failure is the new `Error::Storage`; a row that does not decode is
+      `Internal`, without the payload.
+      *Tests (unit, private items):* the SQL and binds for everything, one criterion with
+      several tags and names, and names-only plus tags joined with `UNION`; decoding rows and
+      refusing bad ones. The statement first runs against Postgres in 2.4's contract suite.
 - [ ] **2.3 Append (deny-panics module).** In one transaction on the context's connection: lock
       its head row, check every
       condition in one `SELECT ARRAY[EXISTS …]`, read receipts, run `decide`, then one CTE

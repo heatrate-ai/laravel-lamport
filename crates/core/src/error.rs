@@ -20,6 +20,10 @@ pub enum Error {
     #[error("internal invariant violated: {0}")]
     Internal(String),
 
+    /// The database failed or could not be reached. The message is the database's.
+    #[error("the database failed: {0}")]
+    Storage(String),
+
     /// A valid request that Lamport does not handle.
     #[error("operation unsupported: {0}")]
     Unsupported(String),

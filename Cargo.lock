@@ -1612,6 +1612,7 @@ dependencies = [
  "laravel-lamport",
  "laravel-lamport-core",
  "laravel-rust",
+ "serde_json",
  "tracing",
 ]
 
