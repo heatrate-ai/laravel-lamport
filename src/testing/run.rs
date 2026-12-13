@@ -86,6 +86,7 @@ impl<C: Command> CommandRunResult<C> {
             Ok(_) => "succeeded".to_owned(),
             Err(CommandError::Rejected(rejection)) => format!("was rejected ({rejection})"),
             Err(CommandError::Conflict { attempts }) => format!("conflicted on each of its {attempts} runs"),
+            Err(CommandError::Invalid(error)) => format!("was invalid ({error})"),
             Err(CommandError::Failed(error)) => format!("failed ({error})"),
         }
     }
@@ -145,9 +146,14 @@ impl<C: Command> CommandRunResult<C> {
 
 /// Awaits `runs` together in this task, and returns their outputs in order.
 ///
-/// Each run of [`RunsCommands::lamport_command`] has a context of its own, so on `PostgreSQL`
-/// each append takes a connection of its own and the runs meet at the database, as requests
-/// do. Use it to check that a command keeps its rule when runs race.
+/// The runs interleave at each await, so a run's condition fails when another appended between
+/// its read and its append, as with racing requests. Use it to check that a command keeps its
+/// rule when runs race.
+///
+/// On a test database from `refresh_database`, every run shares the test's one connection and
+/// its transaction, so the runs never wait on each other's locks in `PostgreSQL`. To race at the
+/// database, give the test an application whose Lamport context is on a connection that commits,
+/// without `refresh_database`.
 ///
 /// # Examples
 ///

@@ -29,8 +29,9 @@ pub struct Executed {
 /// Why a command did not run: it refused, it kept conflicting, or the store failed.
 ///
 /// `?` in a handler turns it into a [`laravel::Error`] with an HTTP status: `422` for a
-/// rejection, with the rejection as the message; `409` for a conflict; and for a failure, the
-/// store's [`Error`] as it is, a `500` unless the application maps it.
+/// rejection, with the rejection as the message, or for invalid input, with what broke the
+/// rule; `409` for a conflict; and for a failure, the store's [`Error`] as it is, a `500` unless
+/// the application maps it.
 ///
 /// It is not a [`std::error::Error`], as [`laravel::Error`] is not: Laravel's conversion from
 /// any standard error would then take the place of the one that sets the status.
@@ -44,7 +45,11 @@ pub enum CommandError<R> {
         /// How many times the command ran.
         attempts: u32,
     },
-    /// The store failed, or the command, its events, its context, or its key broke a rule.
+    /// The command's criteria, its events, or its idempotency key broke a rule for names, as
+    /// input from a client may: a tag value with a control character, or an empty key.
+    Invalid(Error),
+    /// The store failed, a stored event did not decode, or the run was set up wrongly: an
+    /// undeclared context, or no application context.
     Failed(Error),
 }
 
@@ -56,7 +61,7 @@ impl<R: fmt::Display> fmt::Display for CommandError<R> {
                 f,
                 "the command conflicted with concurrent appends on each of its {attempts} runs"
             ),
-            Self::Failed(error) => error.fmt(f),
+            Self::Invalid(error) | Self::Failed(error) => error.fmt(f),
         }
     }
 }
@@ -75,7 +80,9 @@ where
     fn from(error: CommandError<R>) -> Self {
         match error {
             CommandError::Failed(error) => Self::from(error),
-            refused @ CommandError::Rejected(_) => Self::new(StatusCode::UNPROCESSABLE_ENTITY, Refused(refused)),
+            refused @ (CommandError::Rejected(_) | CommandError::Invalid(_)) => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, Refused(refused))
+            }
             conflict @ CommandError::Conflict { .. } => Self::new(StatusCode::CONFLICT, Refused(conflict)),
         }
     }
@@ -107,8 +114,9 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// # Errors
 ///
 /// Returns [`CommandError::Rejected`] if the command refuses, [`CommandError::Conflict`] if its
-/// condition fails on every run, and [`CommandError::Failed`] if the store fails, or the
-/// command's criteria or events break a rule.
+/// condition fails on every run, [`CommandError::Invalid`] if the command's criteria or events
+/// break a rule for names, and [`CommandError::Failed`] if the store fails or a stored event
+/// does not decode.
 #[tracing::instrument(name = "lamport.execute", skip_all, fields(command = C::NAME, context = %context))]
 pub async fn execute<C>(
     store: &Store,
@@ -132,7 +140,7 @@ where
     // ponytail: runs again at once, without backoff; add jittered backoff if contended
     // commands ever waste their runs.
     for attempt in 1..=attempts {
-        let criteria = command.criteria()?;
+        let criteria = command.criteria().map_err(CommandError::Invalid)?;
         let Selection { head, events } = store.read(context, &criteria, Position::ZERO, None).await?;
         let decided = decide(command, &events)?;
         if decided.is_empty() && key.is_none() {
@@ -149,8 +157,9 @@ where
             condition: Some(Condition { marker: head, criteria }),
             id: key.cloned(),
         };
-        // ponytail: a run racing another under the same key gets the first run's positions
-        // with `deduplicated` false; report repeats from the store if that ever matters.
+        // ponytail: a run racing another under the same key that decided the same events gets
+        // the first run's positions with `deduplicated` false; report repeats from the store if
+        // that ever matters.
         match store.append(context, &append).await {
             Ok(appended) => {
                 return Ok(Executed {
@@ -160,6 +169,20 @@ where
             }
             Err(Error::ConditionFailed) => {
                 tracing::debug!(attempt, "the condition failed; running the command again");
+            }
+            // A run of the same request appended other events under the key since the check
+            // above: the key names one request, so its run answers this one.
+            Err(error @ Error::Invalid(_)) => {
+                return match key {
+                    Some(key) => match store.receipt(context, key).await? {
+                        Some(appended) => Ok(Executed {
+                            appended,
+                            deduplicated: true,
+                        }),
+                        None => Err(CommandError::Failed(error)),
+                    },
+                    None => Err(CommandError::Failed(error)),
+                };
             }
             Err(error) => return Err(CommandError::Failed(error)),
         }
@@ -181,5 +204,5 @@ fn decide<C: Command>(
         .iter()
         .try_fold(C::State::default(), |state, event| command.evolve(state, event))?;
     let decided = command.decide(&state).map_err(CommandError::Rejected)?;
-    Ok(decided.into_new_events()?)
+    decided.into_new_events().map_err(CommandError::Invalid)
 }

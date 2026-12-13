@@ -160,7 +160,7 @@ The application refuses to boot if two registered commands share a `NAME`.
 <a name="running-commands"></a>
 ## Running commands
 
-Run a command with `lamport::execute`, from a handler or anywhere else the application runs:
+Run a command with `lamport::execute`, from a handler or anywhere else inside the application's context. Awaited outside it, such as in a task spawned with `tokio::spawn`, the run fails:
 
 ```rust
 use laravel::prelude::*;
@@ -202,7 +202,7 @@ A client that retries a request after a timeout can't tell whether the first att
 lamport::execute(command).idempotency_key(key).await?;
 ```
 
-The first run under a key leaves a receipt, even if the command decided nothing. A later run under the same key is answered from the receipt, with the same positions, without running the command again, and `executed.deduplicated` is `true`. A run that was rejected leaves no receipt, so a retry after a rejection decides again. Receipts are kept for the [receipt window](configuration.md#append-receipts).
+The first run under a key leaves a receipt, even if the command decided nothing. A later run under the same key is answered from the receipt, with the same positions, without running the command again, and `executed.deduplicated` is `true`. A run that was rejected leaves no receipt, so a retry after a rejection decides again. A retry that races the original, while it is still running, is answered from the original's receipt too. Receipts are kept for at least the [receipt window](configuration.md#append-receipts), until the daily pruning after it.
 
 <a name="errors"></a>
 ## Errors
@@ -212,10 +212,11 @@ The first run under a key leaves a receipt, even if the command decided nothing.
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
 | `Rejected(rejection)` | `decide` refused | `422` |
+| `Invalid(error)` | The command's criteria, its events, or its idempotency key broke the [rule for names](events.md#tags), such as a tag value with a control character | `422` |
 | `Conflict { attempts }` | Other appends changed the selected events on every run | `409` |
-| `Failed(error)` | The store failed, or a name, tag, or payload was invalid | `500` |
+| `Failed(error)` | The store failed, a stored event didn't decode, the context isn't declared, or the run was awaited outside the application | `500` |
 
-A `CommandError` converts into `laravel::Error` with that status, so `?` in a handler answers the client. In a JSON response, the message is the rejection's `Display` output, such as `{"message": "the course rust-101 is full"}`. To handle a rejection yourself, match on the error:
+A `CommandError` converts into `laravel::Error` with that status, so `?` in a handler answers the client. In a JSON response, the message is the rejection's `Display` output, such as `{"message": "the course rust-101 is full"}`, or what broke the rule, such as `{"message": "invalid input: a tag value must not contain control characters"}`. The message never quotes the value. To handle a rejection yourself, match on the error:
 
 ```rust
 match lamport::execute(command).await {

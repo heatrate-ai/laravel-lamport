@@ -6,8 +6,8 @@ use std::task::{Context, Poll, Waker};
 
 use lamport::config::Lamport;
 use lamport::{
-    Append, Appended, Command, CommandError, ContextName, Criterion, Error, Events, Executed, LamportServiceProvider,
-    Position, Store, StoredEvent,
+    Append, AppendId, Appended, Command, CommandError, ContextName, Criterion, Error, Events, Executed,
+    LamportServiceProvider, Position, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
 
@@ -264,8 +264,103 @@ async fn a_command_runs_in_the_declared_context_it_names(app: Application) {
     );
 }
 
+/// `Subscribe` under the key `req-1`, with a run of the same request under that key appending
+/// other events between its receipt check and its append, as a retry racing the original does.
+struct Raced {
+    subscribe: Subscribe,
+    store: Store,
+    racing: AtomicU32,
+}
+
+impl Command for Raced {
+    const NAME: &'static str = "Raced";
+    type State = Seats;
+    type Rejection = Refused;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        self.subscribe.criteria()
+    }
+
+    fn evolve(&self, state: Seats, event: &StoredEvent) -> lamport::Result<Seats> {
+        self.subscribe.evolve(state, event)
+    }
+
+    fn decide(&self, state: &Seats) -> Result<Events, Refused> {
+        if self.racing.swap(0, Ordering::SeqCst) > 0 {
+            let append = Append {
+                events: Events::one(&subscribed("s1-at-another-time"))
+                    .into_new_events()
+                    .unwrap(),
+                condition: None,
+                id: Some(AppendId::new("req-1").unwrap()),
+            };
+            at_once(self.store.append(&ContextName::default(), &append)).unwrap();
+        }
+        self.subscribe.decide(state)
+    }
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_run_racing_another_under_its_key_is_answered_with_the_other_runs_positions(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 3))).await;
+    let raced = Raced {
+        subscribe: subscribe("s1"),
+        store: (*app.resolve::<Store>().await).clone(),
+        racing: AtomicU32::new(1),
+    };
+
+    let executed = lamport::execute(raced).idempotency_key("req-1").await;
+
+    assert_eq!(
+        executed,
+        Ok(Executed {
+            appended: positions(1, 2),
+            deduplicated: true,
+        })
+    );
+    assert_eq!(head(&app, "lamport").await, 2, "the racing run appended nothing");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_tag_value_or_key_breaking_the_rule_for_names_is_invalid(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 3))).await;
+
+    let bell = lamport::execute(subscribe("s\u{7}1")).await;
+    let empty_key = lamport::execute(subscribe("s1")).idempotency_key("").await;
+
+    assert_eq!(
+        bell,
+        Err(CommandError::Invalid(Error::Invalid(
+            "a tag value must not contain control characters".to_owned()
+        )))
+    );
+    assert!(matches!(empty_key, Err(CommandError::Invalid(_))), "{empty_key:?}");
+    assert_eq!(head(&app, "lamport").await, 1);
+}
+
 #[test]
-fn a_rejection_is_a_422_a_conflict_a_409_and_a_failure_a_500() {
+fn a_command_awaited_outside_an_application_fails() {
+    let executed = at_once(std::future::IntoFuture::into_future(lamport::execute(subscribe("s1"))));
+
+    assert!(
+        matches!(&executed, Err(CommandError::Failed(Error::Unsupported(message))) if message.contains("application")),
+        "{executed:?}"
+    );
+}
+
+#[test]
+fn a_rejection_or_invalid_input_is_a_422_a_conflict_a_409_and_a_failure_a_500() {
+    let invalid = laravel::Error::from(CommandError::<Refused>::Invalid(Error::Invalid(
+        "a tag value must not be empty".to_owned(),
+    )));
+    assert_eq!(
+        (invalid.status(), invalid.to_string()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid input: a tag value must not be empty".to_owned()
+        )
+    );
+
     let rejected = laravel::Error::from(CommandError::Rejected(Refused::Full));
     let conflict = laravel::Error::from(CommandError::<Refused>::Conflict { attempts: 4 });
     let failed = laravel::Error::from(CommandError::<Refused>::Failed(Error::Storage(
