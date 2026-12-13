@@ -434,13 +434,15 @@ tests them with the user-facing helpers.
       `Commands` service, which the provider binds even when nothing is registered. A command
       added twice is kept once; a boot check refuses two commands with one name, naming both
       types. It holds names only; Phase 4 adds what the inbox needs to run a command by name.
-- [ ] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
-      `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
-      `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,
-      `app.lamport_command(cmd)` with `assert_succeeded`, `assert_rejected::<E>`,
+- [x] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
+      `Store` for that app only and returns a `StoreFake` on its default context: `given`,
+      `appended`, `assert_appended::<E>`, `assert_appended_where`, `assert_appended_tagged`,
+      `assert_nothing_appended`; given events are not counted as appended. Through the extension
+      trait `RunsCommands`, `app.lamport_command(cmd)` (with `.context`, `.idempotency_key`)
+      runs in a fresh context of the app and gives `assert_succeeded`, `assert_rejected(&r)`,
       `assert_deduplicated`. And `concurrently([...])`, which joins the futures in one task
       (spike 0.3: each `db::transaction` gets its own connection).
-      *Tests:* in `tests/suite_commands.rs`.
+      *Tests:* in `tests/suite_commands.rs`, with ten students racing for one seat on Postgres.
 - [ ] **3.5 Demo app, first slice.** Add the package by path, and point the demo's
       `laravel-rust` at `../rust-framework` too (D28), so both build against one framework. The courses domain in the demo's
       own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double

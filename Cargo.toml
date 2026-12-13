@@ -30,7 +30,7 @@ path = "tests/suite_foundation.rs"
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
 database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
-testing = []
+testing = ["dep:futures-util"]
 
 [dependencies]
 lamport_commands.workspace = true
@@ -38,6 +38,7 @@ lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+futures-util = { workspace = true, optional = true }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -73,6 +74,7 @@ lamport_store = { package = "laravel-lamport-store", path = "crates/store", vers
 laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
 serde = "1"

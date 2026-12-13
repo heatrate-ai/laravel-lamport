@@ -7,7 +7,7 @@ use lamport::testing::Scenario;
 
 use crate::courses::{Refused, StudentSubscribed, Subscribe, defined, subscribe, subscribed};
 
-fn panic_message(test: impl FnOnce() + UnwindSafe) -> String {
+pub fn panic_message(test: impl FnOnce() + UnwindSafe) -> String {
     let payload = catch_unwind(test).expect_err("the scenario should have failed");
     payload
         .downcast_ref::<String>()

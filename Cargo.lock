@@ -1665,6 +1665,7 @@ dependencies = [
 name = "laravel-lamport"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "laravel-lamport",
  "laravel-lamport-commands",
  "laravel-lamport-core",

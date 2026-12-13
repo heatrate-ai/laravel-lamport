@@ -1,5 +1,7 @@
 //! Helpers shared by the test suites.
 
+pub mod committed;
+
 use lamport::{ContextName, ContextTables, Criterion, EventName, NewEvent, Payload, Store, Tag};
 
 /// Returns an event named `name`, tagged with each `key`=`value` pair, with an empty payload.
