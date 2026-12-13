@@ -73,6 +73,7 @@ output.
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 | D27 | `Store::prune_receipts(window)` removes the receipts older than the window, by Laravel's clock, from every context; an append repeated after its receipt is gone is made again. The memory engine keeps its receipts for the life of the process. The provider schedules pruning daily with the configured window (`LAMPORT_RECEIPT_WINDOW`, default 7 days) | `laravel::now()` panics outside an application, and `crates/core` has no Laravel dependency (D15), so stamping memory receipts would tie `Store::memory()` and `Scenario` to an app; a test's memory store does not live long enough to need pruning. The schedule and the window are configuration, which the provider owns |
 | D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
+| D29 | Contexts are declared in code, as Laravel's extra cache stores are: the application's config function starts from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window) and adds each further context with `add_context(ContextTables::from_env(env, &context)?)`. `ContextTables::from_env` gives D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the configured default context's tables | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -411,21 +412,23 @@ Goal: an application installs the provider, picks a store, runs commands from ha
 tests them with the user-facing helpers.
 
 - [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
-      `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries) and each context's
-      connection and table names (`LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE`, and so
-      on), with the defaults of D13. The boot check
-      also refuses a table name that breaks the rule, or one claimed by two contexts. The
-      provider schedules `Store::prune_receipts` daily with `LAMPORT_RECEIPT_WINDOW` (D27). Registers `Store` as a
-      singleton chosen from config, and the migrations under `database-postgres`. A boot check
-      fails if `postgres` is selected without the feature, or on duplicate command or processor
-      names.
+      section `Lamport` (D29): `Lamport::from_env(env)` reads `LAMPORT_STORE`, `LAMPORT_CONTEXT`,
+      conflict retries, `LAMPORT_RECEIPT_WINDOW`, and the default context's tables;
+      `add_context` declares a further context, whose `ContextTables::from_env(env, &context)`
+      takes D13's defaults and the `LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE` (and so
+      on) overrides. Registers `Store` as a singleton chosen from config, built inside the
+      application so the shared-table check sees the default connection's name. A boot check
+      refuses a table name that breaks the rule, one claimed by two contexts, and `postgres`
+      selected without the feature. The provider schedules `Store::prune_receipts` daily with
+      the receipt window (D27). `migration!()` creates the configured default context's tables.
 - [ ] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
       Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
       Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the
       receipt. `From<lamport::Error> for laravel::Error` returns 409 for conflicts and 422 for
       rejections.
 - [ ] **3.3 Command registry,** as a custom registrar builder
-      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`).
+      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`). A boot
+      check refuses two commands with one name.
 - [ ] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
       `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
       `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,
@@ -488,7 +491,8 @@ Goal: read models that track their position, update exactly once, and can be rep
       exactly once only if it is on that context's connection, where the checkpoint commits with
       it; elsewhere it is at least once, and `apply` must be idempotent. The guide says so.
 - [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
-      (`name`, `criteria`, `apply`, `reset`) and a registry builder.
+      (`name`, `criteria`, `apply`, `reset`) and a registry builder. A boot check refuses two
+      processors with one name.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a
       batch after it, apply, advance. Runs as a tick.
