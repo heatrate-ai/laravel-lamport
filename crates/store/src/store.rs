@@ -102,6 +102,11 @@ impl Store {
     /// # Errors
     ///
     /// Returns an error if the engine fails to read.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.read", skip_all, fields(context = %context, criteria = criteria.len(), from = %from))]
     pub async fn read(
         &self,
@@ -128,6 +133,11 @@ impl Store {
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
     /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.append", skip_all, fields(context = %context, events = append.events.len()))]
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         match &self.engine {
@@ -149,6 +159,11 @@ impl Store {
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
     /// earliest time Laravel's clock holds, and
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.prune_receipts", skip_all)]
     #[cfg_attr(
         not(feature = "database-postgres"),
