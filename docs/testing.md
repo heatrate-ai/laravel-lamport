@@ -83,7 +83,7 @@ async fn a_student_subscribes(app: Application) {
 }
 ```
 
-The fake keeps events for the test alone and needs no database or migrations.
+The fake keeps events for the test alone and needs no database or migrations. Its assertions look at the default context only: events a command appends to [another context](commands.md#running-in-another-context) are kept, but not asserted on.
 
 <a name="given-events"></a>
 ### Given events
@@ -154,14 +154,14 @@ let subscribed = responses.iter().filter(|response| response.status() == 201).co
 assert_eq!(subscribed, 1);
 ```
 
-On the fake, the runs interleave in one process. On `PostgreSQL`, each takes a connection of its own and they meet at the database, as requests in production do.
+The runs interleave at each await, so a run's condition fails when another appended between its read and its append, and the command runs again, as with racing requests in production. On a test database from `refresh_database`, every run shares the test's one connection, so they never wait on each other's locks in `PostgreSQL`; the next section shows how to race at the database.
 
 <a name="testing-on-postgresql"></a>
 ## Testing on PostgreSQL
 
 Tests that don't fake the store keep events in `PostgreSQL`, and need Lamport's [migration](installation.md#creating-the-tables) in your application's migrations. With Laravel's `refresh_database`, each test borrows a test database and runs in a transaction that rolls back, so events never outlive the test.
 
-A test that races requests on `PostgreSQL` needs its appends to commit: inside one test's transaction, the racing runs can't meet as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables`.
+A test that races requests at the database needs its appends to commit: inside one test's transaction, the racing runs share one connection and can't contend for `PostgreSQL`'s locks as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables`.
 
 That application must not use `refresh_database`. Lamport's migration creates the tables the configuration names, so a test application that names other tables would build a shared test database with those tables in place of the usual ones, and other tests that borrow it would miss theirs.
 
