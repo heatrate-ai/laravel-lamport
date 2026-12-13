@@ -50,6 +50,10 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables};
 /// default. The tables are created on the migration's connection. The migration fails for a
 /// context the config does not declare.
 ///
+/// Because the migration follows the config, a test application whose config names other
+/// tables must not use `refresh_database`: it would build a shared test database with those
+/// tables in place of the usual ones, and other tests borrowing it would miss theirs.
+///
 /// # Examples
 ///
 /// ```ignore

@@ -443,15 +443,18 @@ tests them with the user-facing helpers.
       `assert_deduplicated`. And `concurrently([...])`, which joins the futures in one task
       (spike 0.3: each `db::transaction` gets its own connection).
       *Tests:* in `tests/suite_commands.rs`, with ten students racing for one seat on Postgres.
-- [ ] **3.5 Demo app, first slice.** Add the package by path, and point the demo's
+- [x] **3.5 Demo app, first slice.** Add the package by path, and point the demo's
       `laravel-rust` at `../rust-framework` too (D28), so both build against one framework. The courses domain in the demo's
-      own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double
-      subscription) in `src/commands/`, JSON routes in `src/routes/api.rs`, and HTTP tests in
-      `tests/`.
+      own layout: events in `src/events/courses.rs`, `DefineCourse` and `Subscribe` (capacity, no double
+      subscription) in `src/commands/`, JSON routes in `src/routes/api.rs` with handlers in
+      `src/http/handlers/courses.rs`, and HTTP tests in `tests/courses.rs`.
       *Check:* the demo's tests pass with the fake, and again with `LAMPORT_STORE=postgres`. The
-      `concurrently` test on Postgres uses a committed test database (D22).
+      `concurrently` test on Postgres uses a committed test database (D22): a connection to the
+      server's `postgres` database, from an app without `refresh_database` (`testing::committing()`),
+      since `migration!()` follows the config and would build shared test slots with the race's tables.
 - [ ] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
-      `docs/testing.md`, `docs/configuration.md`.
+      `docs/testing.md`, `docs/configuration.md`. `docs/testing.md` warns that a test app whose
+      Lamport config names other tables must not use `refresh_database`.
 
 **Exit:** the demo holds the capacity rule under `concurrently` on both stores.
 
