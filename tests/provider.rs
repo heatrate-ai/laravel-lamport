@@ -187,6 +187,27 @@ mod slow {
             .create()
     }
 
+    fn on_another_connection() -> Application {
+        committing_config()
+            .with_providers(|providers| {
+                providers.add(LamportServiceProvider);
+            })
+            .with_env("LAMPORT_CONNECTION", "analytics")
+            .create()
+    }
+
+    #[laravel::test(app = on_another_connection)]
+    async fn the_migration_refuses_a_context_on_another_connection(_app: Application) {
+        let mut tx = db::begin().await.unwrap();
+
+        let refused = default_tables::migrate(&mut tx).await.unwrap_err().to_string();
+
+        assert!(
+            refused.contains("`analytics`") && refused.contains("create_context_tables"),
+            "{refused}"
+        );
+    }
+
     #[laravel::test(app = renamed)]
     async fn the_migration_creates_the_tables_the_config_names(_app: Application) {
         let mut tx = db::begin().await.unwrap();

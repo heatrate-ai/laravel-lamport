@@ -85,7 +85,7 @@ Add a migration for each declared context, naming it:
 lamport::migration!("billing");
 ```
 
-The migration creates the tables the configuration names for that context, on the migration's own connection. It fails for a context the configuration doesn't declare. For a context on another connection, write the migration with `lamport::create_context_tables`, running it on that connection.
+The migration creates the tables the configuration names for that context, on the default connection, which migrations run on. It fails for a context the configuration doesn't declare, and for a context configured on another connection, rather than create its tables where the store won't look. For such a context, write the migration with `lamport::create_context_tables`, running it on that connection.
 
 <a name="conflict-retries"></a>
 ## Conflict retries
@@ -95,7 +95,7 @@ A command appends on condition that nothing its criteria select was appended sin
 <a name="append-receipts"></a>
 ## Append receipts
 
-A command run with an [idempotency key](commands.md#idempotency-keys) leaves a receipt, so a repeat of the request is answered without running the command again. The provider schedules `lamport:prune-receipts` daily, which removes the receipts older than `LAMPORT_RECEIPT_WINDOW` days; after that, a repeat runs the command again. Keep the window longer than any client retries a request. The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. The memory store keeps its receipts until the process exits.
+A command run with an [idempotency key](commands.md#idempotency-keys) leaves a receipt, so a repeat of the request is answered without running the command again. The provider schedules `lamport:prune-receipts` daily, which removes the receipts older than `LAMPORT_RECEIPT_WINDOW` days. So a receipt is kept for at least the window, and at most a day longer; once it is gone, a repeat runs the command again. Keep the window longer than any client retries a request. The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. The memory store keeps its receipts until the process exits.
 
 <a name="checks-at-boot"></a>
 ## Checks at boot

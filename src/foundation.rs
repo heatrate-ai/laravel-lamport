@@ -150,8 +150,8 @@ mod postgres {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] for a context the section does not declare, or a name that breaks
-/// its rule.
+/// Returns [`Error::Invalid`] for a context the section does not declare or configures on a
+/// connection other than the default one, or a name that breaks its rule.
 #[cfg(feature = "database-postgres")]
 pub(crate) fn migration_tables(context: Option<&str>) -> Result<lamport_store::ContextTables> {
     let config = laravel::context::Context::current().and_then(|_| laravel::config().get::<Lamport>().cloned());
@@ -164,6 +164,16 @@ pub(crate) fn migration_tables(context: Option<&str>) -> Result<lamport_store::C
         .contexts
         .get(name)
         .ok_or_else(|| Error::Invalid(format!("the context `{name}` is not declared")))?;
+    // ponytail: migrations run on the default connection unless `migrate --database` names
+    // another, which a migration's transaction does not tell; compare with it when it does.
+    let default = &laravel::config().database.default;
+    if let Some(connection) = declared.connection.as_ref().filter(|connection| *connection != default) {
+        return Err(Error::Invalid(format!(
+            "the context `{name}` is on the connection `{connection}`, not the default connection \
+             the migration runs on: create its tables on that connection with \
+             `lamport::create_context_tables`"
+        )));
+    }
     postgres::tables(declared)
 }
 

@@ -47,8 +47,9 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables};
 /// Put it alone in a migration file of your application. Without an argument it creates the
 /// tables of the configured default context; with a context's name, that declared context's
 /// tables. The names come from the [`config::Lamport`] section, `lamport_events` and so on by
-/// default. The tables are created on the migration's connection. The migration fails for a
-/// context the config does not declare.
+/// default. The tables are created on the migration's connection, the default one. The migration
+/// fails for a context the config does not declare, and for one configured on another
+/// connection, whose tables [`create_context_tables`] creates on that connection.
 ///
 /// Because the migration follows the config, a test application whose config names other
 /// tables must not use `refresh_database`: it would build a shared test database with those
