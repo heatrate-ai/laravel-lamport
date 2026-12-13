@@ -82,3 +82,27 @@ fn a_postgres_store_refuses_a_table_two_contexts_share_or_a_context_given_twice(
         Err(Error::Invalid("the context `billing` is given twice".to_owned()))
     );
 }
+
+#[laravel::test(app = crate::support::committing)]
+#[expect(clippy::unused_async, reason = "`laravel::test` runs async tests in the application")]
+async fn in_an_application_a_table_on_the_default_connection_named_outright_is_refused(_app: laravel::Application) {
+    let default = laravel::db::default_connection().unwrap().name().to_owned();
+    let billing = ContextName::new("billing").unwrap();
+    let courses = ContextName::new("courses").unwrap();
+    let named_outright = ContextTables {
+        connection: Some(default),
+        tags: TableName::new("billing_tags").unwrap(),
+        ..ContextTables::new(&courses).unwrap()
+    };
+
+    assert_eq!(
+        Store::postgres([
+            (billing.clone(), ContextTables::new(&billing).unwrap()),
+            (courses, named_outright),
+        ])
+        .map(|_| ()),
+        Err(Error::Invalid(
+            "the table `billing_tags` is used by two contexts, or twice by one".to_owned()
+        ))
+    );
+}

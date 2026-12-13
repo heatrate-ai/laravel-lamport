@@ -359,7 +359,8 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       against Postgres in 2.4.
 - [x] **2.4 The Postgres variant of `Store`.** `Store::postgres(contexts)` takes each
       context's `ContextTables` and refuses a context given twice or a table claimed twice on one
-      connection; reading or appending to a context it was not given is `Invalid`, naming it.
+      connection (inside an application, a context on the default connection counts as on its
+      name); reading or appending to a context it was not given is `Invalid`, naming it.
       The contract suite runs every case in an application (`#[laravel::test]`), on memory with a
       bare app and on Postgres under `slow::postgres` with the test migrations' two contexts;
       concurrent cases spawn with `laravel::task::spawn`, which keeps the app's context. Under

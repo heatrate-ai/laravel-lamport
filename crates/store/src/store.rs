@@ -43,6 +43,10 @@ impl Store {
     /// A context the store was not given is refused when it is read or appended to. The tables
     /// must exist: [`migration!`](https://docs.rs/laravel-lamport) creates them.
     ///
+    /// Two contexts must not share a table. Tables are told apart by connection name, so build
+    /// the store inside the application: there, a context on the default connection counts as
+    /// on that connection's name. Two connection names for one database are not detected.
+    ///
     /// # Examples
     ///
     /// ```
@@ -64,12 +68,14 @@ impl Store {
     pub fn postgres(contexts: impl IntoIterator<Item = (ContextName, ContextTables)>) -> Result<Self> {
         let mut configured = HashMap::new();
         let mut claimed = HashSet::new();
+        let default = default_connection_name();
         for (context, tables) in contexts {
             if configured.contains_key(&context) {
                 return Err(Error::Invalid(format!("the context `{context}` is given twice")));
             }
             for table in tables.names() {
-                if !claimed.insert((tables.connection.clone(), table.clone())) {
+                let connection = tables.connection.as_ref().or(default.as_ref());
+                if !claimed.insert((connection.cloned(), table.clone())) {
                     return Err(Error::Invalid(format!(
                         "the table `{table}` is used by two contexts, or twice by one"
                     )));
@@ -172,4 +178,14 @@ fn tables<'a>(contexts: &'a HashMap<ContextName, ContextTables>, context: &Conte
     contexts
         .get(context)
         .ok_or_else(|| Error::Invalid(format!("the context `{context}` is not configured")))
+}
+
+/// Returns the name of the default connection, inside an application whose default connection
+/// is registered.
+#[cfg(feature = "database-postgres")]
+fn default_connection_name() -> Option<String> {
+    laravel::context::Context::current()?;
+    laravel::db::default_connection()
+        .ok()
+        .map(|connection| connection.name().to_owned())
 }
