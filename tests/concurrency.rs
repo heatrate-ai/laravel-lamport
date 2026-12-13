@@ -45,8 +45,8 @@ mod slow {
     #[laravel::test(app = crate::support::committing)]
     async fn of_twenty_conditional_appenders_on_one_tag_exactly_one_wins_a_hundred_times(app: Application) {
         committed_database(&app).await;
-        // One test uses this database, so a fixed name is safe; a failed run leaves its tables to the next.
-        let context = ContextName::new("race").unwrap();
+        // Each process has a context of its own, so runs at once never drop each other's tables.
+        let context = ContextName::new(format!("race_{}", std::process::id())).unwrap();
         let tables = ContextTables {
             connection: Some(COMMITTED.to_owned()),
             ..ContextTables::new(&context).unwrap()

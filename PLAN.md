@@ -370,8 +370,8 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
 - [x] **2.5 Concurrency and model tests.** `tests/concurrency.rs`: twenty appenders, each
       conditional on one tag being unused, race for it 100 rounds in a row; every round exactly
       one wins and positions stay gap-free. They run on the `lamport_commit` database, which the
-      test creates if missing and registers at run time as connection `committed` (D22); context
-      `race`'s tables are dropped before and after. `tests/model.rs`: 48 random sequences of up
+      test creates if missing and registers at run time as connection `committed` (D22); each
+      process's context `race_<pid>` has its tables dropped before and after. `tests/model.rs`: 48 random sequences of up
       to 24 appends (with conditions, ids, repeated tags) and reads run on both engines, which
       must give the same answers, payload text included; its payloads include ones equal as JSON
       but written differently, and `\u0000`, which `jsonb` would rewrite or refuse (D11). Both passed first time;
