@@ -77,8 +77,12 @@ pub fn database_url(name: &str) -> String {
 /// Returns a test application whose default connection is the server's `postgres` database,
 /// without `refresh_database`, so that what tests write commits (D22).
 pub fn committing() -> laravel::Application {
+    committing_config().create()
+}
+
+/// Returns the builder of [`committing`], for a test that adds to it.
+pub fn committing_config() -> laravel::foundation::ApplicationBuilder {
     laravel::Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("DATABASE_URL", database_url("postgres"))
-        .create()
 }

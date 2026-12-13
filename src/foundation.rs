@@ -1,0 +1,166 @@
+//! The service provider that installs Lamport in an application.
+
+use lamport_core::{Error, Result};
+use lamport_store::Store;
+use laravel::config::{Config, Env};
+use laravel::container::{Container, Registrar};
+use laravel::foundation::ServiceProvider;
+
+use crate::config::{Lamport, StoreKind};
+
+/// The name `schedule:list` shows for the daily pruning of append receipts.
+const PRUNE_TASK: &str = "lamport:prune-receipts";
+
+/// Installs Lamport: its config section, the [`Store`], and the daily pruning of receipts.
+///
+/// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
+/// the application, chosen by [`Lamport::store`], and schedules [`prune_receipts`] daily. Boot
+/// fails if the config is not usable: a context or table name that breaks its rule, a table
+/// claimed twice on one connection, a default context that is not declared, or the `postgres`
+/// store without the `database-postgres` feature.
+///
+/// # Examples
+///
+/// ```
+/// use lamport::LamportServiceProvider;
+///
+/// laravel::Application::configure().with_providers(|providers| {
+///     providers.add(LamportServiceProvider);
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LamportServiceProvider;
+
+impl ServiceProvider for LamportServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set(Lamport::from_env(env));
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
+        app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+    }
+
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        // Building the store checks the config, so a config it refuses stops the boot.
+        app.resolve::<Store>().await?;
+        Ok(())
+    }
+}
+
+/// Removes the append receipts older than the configured receipt window, from every context.
+///
+/// The provider schedules it daily. An append retried with the identifier of a pruned receipt
+/// is made again.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be built or fails to prune.
+///
+/// # Panics
+///
+/// Panics outside an application context, or when the [`Lamport`] section is not set, as it is
+/// once [`LamportServiceProvider`] is installed.
+pub async fn prune_receipts() -> laravel::Result<()> {
+    let window = laravel::config().section::<Lamport>().receipt_window;
+    let store = laravel::container::resolve::<Store>().await?;
+    let pruned = store.prune_receipts(window).await?;
+    tracing::info!(pruned, "pruned append receipts");
+    Ok(())
+}
+
+/// Returns the store `config` chooses, after checking every declared context.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] for a config the store refuses, as [`LamportServiceProvider`]
+/// lists.
+fn build_store(config: &Lamport) -> Result<Store> {
+    if !config.contexts.contains_key(&config.default_context) {
+        return Err(Error::Invalid(format!(
+            "the default context `{}` is not declared",
+            config.default_context
+        )));
+    }
+    #[cfg(feature = "database-postgres")]
+    {
+        // The PostgreSQL store is built whatever the engine, so a config it refuses is caught
+        // under the memory store too, before it reaches a deployment on PostgreSQL.
+        let postgres = Store::postgres(postgres::contexts(config)?)?;
+        Ok(match config.store {
+            StoreKind::Memory => Store::memory(),
+            StoreKind::Postgres => postgres,
+        })
+    }
+    #[cfg(not(feature = "database-postgres"))]
+    match config.store {
+        StoreKind::Memory => Ok(Store::memory()),
+        StoreKind::Postgres => Err(Error::Invalid(
+            "the `postgres` store needs the `database-postgres` feature of laravel-lamport".to_owned(),
+        )),
+    }
+}
+
+#[cfg(feature = "database-postgres")]
+mod postgres {
+    use lamport_core::{ContextName, Result};
+    use lamport_store::{ContextTables, TableName};
+
+    use crate::config::{ContextConfig, Lamport};
+
+    /// Returns each declared context with its tables, every name checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a context or table name
+    /// that breaks its rule.
+    pub(super) fn contexts(config: &Lamport) -> Result<Vec<(ContextName, ContextTables)>> {
+        config
+            .contexts
+            .iter()
+            .map(|(name, context)| Ok((ContextName::new(name.as_str())?, tables(context)?)))
+            .collect()
+    }
+
+    /// Returns the tables `context` names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a table name that breaks
+    /// its rule.
+    pub(super) fn tables(context: &ContextConfig) -> Result<ContextTables> {
+        Ok(ContextTables {
+            connection: context.connection.clone(),
+            events: TableName::new(context.events_table.as_str())?,
+            tags: TableName::new(context.tags_table.as_str())?,
+            append_receipts: TableName::new(context.append_receipts_table.as_str())?,
+            head: TableName::new(context.head_table.as_str())?,
+        })
+    }
+}
+
+/// Returns the tables [`migration!`](crate::migration) creates for `context`, or for the
+/// default context: as the [`Lamport`] section names them, or under their default names in an
+/// application without the section.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] for a context the section does not declare, or a name that breaks
+/// its rule.
+#[cfg(feature = "database-postgres")]
+pub(crate) fn migration_tables(context: Option<&str>) -> Result<lamport_store::ContextTables> {
+    let config = laravel::context::Context::current().and_then(|_| laravel::config().get::<Lamport>().cloned());
+    let Some(config) = config else {
+        let name = context.map(ContextName::new).transpose()?.unwrap_or_default();
+        return lamport_store::ContextTables::new(&name);
+    };
+    let name = context.unwrap_or(&config.default_context);
+    let declared = config
+        .contexts
+        .get(name)
+        .ok_or_else(|| Error::Invalid(format!("the context `{name}` is not declared")))?;
+    postgres::tables(declared)
+}
+
+#[cfg(feature = "database-postgres")]
+use lamport_core::ContextName;

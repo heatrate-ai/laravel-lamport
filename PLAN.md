@@ -73,7 +73,7 @@ output.
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 | D27 | `Store::prune_receipts(window)` removes the receipts older than the window, by Laravel's clock, from every context; an append repeated after its receipt is gone is made again. The memory engine keeps its receipts for the life of the process. The provider schedules pruning daily with the configured window (`LAMPORT_RECEIPT_WINDOW`, default 7 days) | `laravel::now()` panics outside an application, and `crates/core` has no Laravel dependency (D15), so stamping memory receipts would tie `Store::memory()` and `Scenario` to an app; a test's memory store does not live long enough to need pruning. The schedule and the window are configuration, which the provider owns |
 | D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
-| D29 | Contexts are declared in code, as Laravel's extra cache stores are: the application's config function starts from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window) and adds each further context with `add_context(ContextTables::from_env(env, &context)?)`. `ContextTables::from_env` gives D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the configured default context's tables | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts |
+| D29 | Contexts are declared in code, as Laravel's extra cache stores are. The provider sets the `Lamport` section from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window), and the application declares each further context in its `with_config` callback: `config.section_mut::<Lamport>().add_context(env, "billing")`. A declared context starts from D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the tables the config names, and refuses a context it does not declare | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts. `#[config::section]` takes only the framework's sections, so a package section is changed with `section_mut`, as `docs/packages.md` shows |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -411,16 +411,16 @@ passes 100 times in a row; the baseline numbers are recorded.
 Goal: an application installs the provider, picks a store, runs commands from handlers, and
 tests them with the user-facing helpers.
 
-- [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
+- [x] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
       section `Lamport` (D29): `Lamport::from_env(env)` reads `LAMPORT_STORE`, `LAMPORT_CONTEXT`,
-      conflict retries, `LAMPORT_RECEIPT_WINDOW`, and the default context's tables;
-      `add_context` declares a further context, whose `ContextTables::from_env(env, &context)`
-      takes D13's defaults and the `LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE` (and so
-      on) overrides. Registers `Store` as a singleton chosen from config, built inside the
-      application so the shared-table check sees the default connection's name. A boot check
-      refuses a table name that breaks the rule, one claimed by two contexts, and `postgres`
-      selected without the feature. The provider schedules `Store::prune_receipts` daily with
-      the receipt window (D27). `migration!()` creates the configured default context's tables.
+      `LAMPORT_CONFLICT_RETRIES`, `LAMPORT_RECEIPT_WINDOW`, and the default context's tables;
+      `add_context(env, name)` declares a further context, with D13's defaults and the
+      `LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE` (and so on) overrides. Registers `Store`
+      as a singleton chosen from config, built inside the application so the shared-table check
+      sees the default connection's name. A boot check refuses a context or table name that
+      breaks its rule, a table claimed twice, an undeclared default context, and `postgres`
+      selected without the feature. The provider schedules `lamport::prune_receipts` daily with
+      the receipt window (D27). `migration!()` creates the tables the config names.
 - [ ] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
       Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
       Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the

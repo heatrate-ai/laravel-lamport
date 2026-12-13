@@ -22,9 +22,13 @@ path = "tests/suite_store.rs"
 name = "commands"
 path = "tests/suite_commands.rs"
 
+[[test]]
+name = "foundation"
+path = "tests/suite_foundation.rs"
+
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
-database-postgres = ["lamport_store/database-postgres"]
+database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = []
 
@@ -32,10 +36,12 @@ testing = []
 lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
+laravel.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 # The package's own tests use its test helpers and the PostgreSQL engine.
-laravel = { workspace = true }
+laravel = { workspace = true, features = ["database-postgres"] }
 laravel-lamport = { path = ".", features = ["database-postgres", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -62,7 +68,7 @@ readme = "README.md"
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
 # The unreleased framework, for APIs past 0.3.0 such as `Registrar::builder` (D28).
-laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false, features = ["database-postgres"] }
+laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
