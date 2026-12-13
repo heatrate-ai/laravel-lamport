@@ -35,8 +35,8 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables};
 /// Defines the migration that creates a context's tables, under their default names.
 ///
 /// Put it alone in a migration file of your application. Without an argument it creates the
-/// tables of the default context, `lamport_events` and so on; with a context's name, that
-/// context's tables. To rename a table, write the migration with [`create_context_tables`]
+/// tables of the default context ([`ContextName::default`]), `lamport_events` and so on; with a
+/// context's name, that context's tables. To rename a table, write the migration with [`create_context_tables`]
 /// instead.
 ///
 /// # Examples
@@ -54,7 +54,11 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables};
 #[macro_export]
 macro_rules! migration {
     () => {
-        $crate::migration!("lamport");
+        /// Creates the default context's tables under their default names.
+        pub async fn migrate(tx: &mut ::laravel::db::Transaction<'_>) -> ::laravel::Result<()> {
+            let context = <$crate::ContextName as ::core::default::Default>::default();
+            $crate::create_context_tables(tx, &$crate::ContextTables::new(&context)?).await
+        }
     };
     ($context:literal) => {
         /// Creates the context's tables under their default names.
