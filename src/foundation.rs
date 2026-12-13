@@ -1,5 +1,6 @@
 //! The service provider that installs Lamport in an application.
 
+use lamport_commands::{Commands, RegistersCommands};
 use lamport_core::{Error, Result};
 use lamport_store::Store;
 use laravel::config::{Config, Env};
@@ -14,10 +15,11 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// Installs Lamport: its config section, the [`Store`], and the daily pruning of receipts.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
-/// the application, chosen by [`Lamport::store`], and schedules [`prune_receipts`] daily. Boot
-/// fails if the config is not usable: a context or table name that breaks its rule, a table
-/// claimed twice on one connection, a default context that is not declared, or the `postgres`
-/// store without the `database-postgres` feature.
+/// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
+/// [`prune_receipts`] daily. Boot fails if the config is not usable: a context or table name
+/// that breaks its rule, a table claimed twice on one connection, a default context that is not
+/// declared, or the `postgres` store without the `database-postgres` feature. It also fails if
+/// two registered commands share a name.
 ///
 /// # Examples
 ///
@@ -39,11 +41,14 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        // Binds the registry even in an application that registers no commands.
+        app.lamport_commands();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         // Building the store checks the config, so a config it refuses stops the boot.
         app.resolve::<Store>().await?;
+        app.resolve::<Commands>().await?.__check()?;
         Ok(())
     }
 }

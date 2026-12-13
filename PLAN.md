@@ -429,9 +429,11 @@ tests them with the user-facing helpers.
       then fails as `CommandError::Conflict`. `.idempotency_key(..)` is used as the receipt
       (D30), looked up with the new `Store::receipt`. `From<CommandError<R>> for laravel::Error`
       returns 409 for conflicts and 422 for rejections (D17).
-- [ ] **3.3 Command registry,** as a custom registrar builder
-      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`). A boot
-      check refuses two commands with one name.
+- [x] **3.3 Command registry,** as a custom registrar builder
+      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`): the
+      `Commands` service, which the provider binds even when nothing is registered. A command
+      added twice is kept once; a boot check refuses two commands with one name, naming both
+      types. It holds names only; Phase 4 adds what the inbox needs to run a command by name.
 - [ ] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
       `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
       `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,

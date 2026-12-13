@@ -27,7 +27,7 @@ pub use execute::{Execution, execute};
 #[doc(inline)]
 pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
-pub use lamport_commands::{CommandError, Executed};
+pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands};
 
 #[doc(inline)]
 pub use lamport_core::{

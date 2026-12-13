@@ -12,5 +12,7 @@
 )]
 
 mod execute;
+mod registry;
 
 pub use execute::{CommandError, Executed, execute};
+pub use registry::{Commands, RegistersCommands};

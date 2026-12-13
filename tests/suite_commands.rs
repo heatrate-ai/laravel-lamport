@@ -7,4 +7,5 @@
 
 mod courses;
 mod execute;
+mod registry;
 mod scenario;
