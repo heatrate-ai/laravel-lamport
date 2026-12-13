@@ -386,10 +386,11 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
 
       | Append | Time per append (95% interval) | Appends per second |
       | --- | --- | --- |
-      | Unconditional | 1.216 ms (1.206 to 1.227) | 823 |
-      | Conditional on a fresh tag | 1.509 ms (1.498 to 1.522) | 663 |
+      | Unconditional | 1.193 ms (1.178 to 1.212) | 838 |
+      | Conditional on a fresh tag | 1.444 ms (1.438 to 1.451) | 693 |
 
-      The condition's `EXISTS` query is the extra round trip (about 0.3 ms). Both are bound by
+      Measured again with payloads stored as `json` (D11), which ran 2 to 6% faster than with
+      `jsonb`. The condition's `EXISTS` query is the extra round trip (about 0.25 ms). Both are bound by
       round trips and the commit's flush, not by the SQL (M-HOTPATH).
 - [x] **2.7 Receipt pruning (D27).** `Store::prune_receipts(window)` deletes, in each context,
       the receipts written before `laravel::now() - window` (`postgres/prune.rs`, one bound
