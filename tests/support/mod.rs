@@ -32,8 +32,7 @@ laravel::db::migrations!(fn migrations = "tests/database/migrations");
 /// The server is `LAMPORT_TEST_DATABASE_URL`, by default the demo's (`compose.yaml` in
 /// `../laravel-lamport-demo`). Each test borrows a copy of the database and never commits.
 pub fn configure() -> laravel::foundation::ApplicationBuilder {
-    let url = std::env::var("LAMPORT_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:password@127.0.0.1:5433/lamport_test".to_owned());
+    let url = database_url("lamport_test");
     laravel::Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("DATABASE_URL", url)
@@ -65,4 +64,21 @@ pub fn postgres() -> Store {
         (billing.clone(), ContextTables::new(&billing).unwrap()),
     ])
     .unwrap()
+}
+
+/// Returns the URL of the database `name` on the test server.
+pub fn database_url(name: &str) -> String {
+    let server = std::env::var("LAMPORT_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:password@127.0.0.1:5433/lamport_test".to_owned());
+    let (server, _) = server.rsplit_once('/').unwrap();
+    format!("{server}/{name}")
+}
+
+/// Returns a test application whose default connection is the server's `postgres` database,
+/// without `refresh_database`, so that what tests write commits (D22).
+pub fn committing() -> laravel::Application {
+    laravel::Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", database_url("postgres"))
+        .create()
 }

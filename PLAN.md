@@ -365,9 +365,15 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       `refresh_database` one connection serializes them; 2.5 runs them where they meet.
       All nine cases passed on Postgres on first run; disabling the condition check failed
       three of them.
-- [ ] **2.5 Concurrency and model tests.** 20 or more concurrent conditional appenders on one
-      tag: exactly one wins, 100 runs in a row, on a committed database (D22). A stateful property test that drives both
-      engines with the same random operations and requires identical results.
+- [x] **2.5 Concurrency and model tests.** `tests/concurrency.rs`: twenty appenders, each
+      conditional on one tag being unused, race for it 100 rounds in a row; every round exactly
+      one wins and positions stay gap-free. They run on the `lamport_commit` database, which the
+      test creates if missing and registers at run time as connection `committed` (D22); context
+      `race`'s tables are dropped before and after. `tests/model.rs`: 48 random sequences of up
+      to 24 appends (with conditions, ids, repeated tags) and reads run on both engines, which
+      must give the same answers, payloads compared as JSON values. Both passed first time;
+      without the head lock the race test fails on a duplicate position, and with an off-by-one
+      read bound the model test fails, naming the operation where the engines differ.
 - [ ] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`): appends per
       second on one context, with and without conditions. Record the numbers here (M-HOTPATH).
 - [ ] **2.7 Receipt pruning.** A scheduled task removes receipts older than the configured window.

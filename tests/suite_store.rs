@@ -7,9 +7,11 @@
 
 mod support;
 
+mod concurrency;
 mod contract;
 mod criteria;
 mod events;
+mod model;
 mod names;
 mod store;
 mod tables;
