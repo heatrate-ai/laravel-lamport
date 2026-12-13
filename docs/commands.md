@@ -1,0 +1,232 @@
+# Commands
+
+- [Introduction](#introduction)
+- [Writing commands](#writing-commands)
+    - [Criteria](#criteria)
+    - [Evolving the state](#evolving-the-state)
+    - [Deciding](#deciding)
+- [Registering commands](#registering-commands)
+- [Running commands](#running-commands)
+    - [Running in another context](#running-in-another-context)
+    - [Idempotency keys](#idempotency-keys)
+- [Errors](#errors)
+- [Concurrency](#concurrency)
+
+<a name="introduction"></a>
+## Introduction
+
+A command decides what happens next, given what has happened so far. To run one, Lamport:
+
+1. reads the events the command's criteria select,
+2. folds them, in position order, into the command's state,
+3. asks the command to decide, which returns the events to append or a rejection, and
+4. appends those events on condition that no event the criteria select was appended since the read.
+
+There are no aggregates. The criteria are the consistency boundary: two commands conflict only if one appends an event the other's criteria select.
+
+<a name="writing-commands"></a>
+## Writing commands
+
+A command is a struct that implements `lamport::Command`. Keep them in `src/commands/`. This command subscribes a student to a course that exists, has a seat left, and doesn't have the student already:
+
+```rust
+use std::fmt;
+
+use lamport::{Command, Criterion, Event, EventName, Events, StoredEvent, Tag};
+
+use crate::events::{CourseDefined, StudentSubscribed};
+
+pub struct Subscribe {
+    pub course: String,
+    pub student: String,
+}
+
+#[derive(Default)]
+pub struct Seats {
+    capacity: Option<u32>,
+    students: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum SubscriptionRefused {
+    NoCourse(String),
+    Full(String),
+    AlreadySubscribed { course: String, student: String },
+}
+
+impl fmt::Display for SubscriptionRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoCourse(course) => write!(f, "there is no course {course}"),
+            Self::Full(course) => write!(f, "the course {course} is full"),
+            Self::AlreadySubscribed { course, student } => {
+                write!(f, "{student} is already subscribed to {course}")
+            }
+        }
+    }
+}
+
+impl Command for Subscribe {
+    const NAME: &'static str = "Subscribe";
+    type State = Seats;
+    type Rejection = SubscriptionRefused;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(vec![Criterion {
+            names: vec![
+                EventName::new(CourseDefined::NAME)?,
+                EventName::new(StudentSubscribed::NAME)?,
+            ],
+            tags: vec![Tag::new("course", &self.course)?],
+        }])
+    }
+
+    fn evolve(&self, mut seats: Seats, event: &StoredEvent) -> lamport::Result<Seats> {
+        if let Some(defined) = event.decode::<CourseDefined>()? {
+            seats.capacity = Some(defined.capacity);
+        }
+        if let Some(subscribed) = event.decode::<StudentSubscribed>()? {
+            seats.students.push(subscribed.student);
+        }
+        Ok(seats)
+    }
+
+    fn decide(&self, seats: &Seats) -> Result<Events, SubscriptionRefused> {
+        let Some(capacity) = seats.capacity else {
+            return Err(SubscriptionRefused::NoCourse(self.course.clone()));
+        };
+        if seats.students.contains(&self.student) {
+            return Err(SubscriptionRefused::AlreadySubscribed {
+                course: self.course.clone(),
+                student: self.student.clone(),
+            });
+        }
+        if seats.students.len() >= capacity as usize {
+            return Err(SubscriptionRefused::Full(self.course.clone()));
+        }
+        Ok(Events::one(&StudentSubscribed {
+            course: self.course.clone(),
+            student: self.student.clone(),
+        }))
+    }
+}
+```
+
+`NAME` identifies the command in logs, and two registered commands may not share one. `Rejection` is the type `decide` refuses with. Its `Display` output is the message the client sees, so write it for them.
+
+<a name="criteria"></a>
+### Criteria
+
+`criteria` returns the events the decision depends on. A `Criterion` selects the events that carry all of its `tags` and have one of its `names`; with no names, it selects events of any name. A list of criteria selects the events any one of them selects. `Subscribe` selects the course's definition and its subscriptions, and nothing else, so subscriptions to other courses never conflict with it.
+
+Select everything the decision reads and no more. An event the criteria leave out can't influence the decision, and the append's condition doesn't guard against it. An event selected without need only makes the command conflict more often.
+
+<a name="evolving-the-state"></a>
+### Evolving the state
+
+The state starts as `State::default()`, and `evolve` is called with each selected event in position order, returning the state updated with it. Keep only what `decide` needs. A command whose decision needs one fact may use a `bool` as its state:
+
+```rust
+type State = bool;
+
+fn evolve(&self, _defined: bool, _event: &StoredEvent) -> lamport::Result<bool> {
+    Ok(true)
+}
+```
+
+<a name="deciding"></a>
+### Deciding
+
+`decide` returns the events to append, or a rejection. Build the events with `Events::one(&event)`, and add more with `.and(&event)`; they are appended together, in that order. A command may also decide that nothing needs to happen, with `Events::default()`, in which case it appends nothing and succeeds.
+
+`decide` doesn't read the database, the clock, or anything else: everything it decides on comes from the state. Give the command any outside values, such as the current time, as fields when you create it.
+
+<a name="registering-commands"></a>
+## Registering commands
+
+Register each command in `src/app.rs`, with `lamport_commands`:
+
+```rust
+use lamport::RegistersCommands;
+
+Application::configure()
+    .with_services(|app| {
+        app.lamport_commands().add::<DefineCourse>().add::<Subscribe>();
+    })
+```
+
+The application refuses to boot if two registered commands share a `NAME`.
+
+<a name="running-commands"></a>
+## Running commands
+
+Run a command with `lamport::execute`, from a handler or anywhere else inside the application's context. Awaited outside it, such as in a task spawned with `tokio::spawn`, the run fails:
+
+```rust
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+pub async fn subscribe(
+    Params(course): Params<String>,
+    Valid(input): Valid<NewSubscription>,
+) -> laravel::Result<(StatusCode, Json<Value>)> {
+    lamport::execute(Subscribe {
+        course: course.clone(),
+        student: input.student.clone(),
+    })
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+}
+```
+
+`execute` returns an `Executed`, which holds the positions of the events appended (`appended.first` up to, but not including, `appended.next`) and whether the run was [deduplicated](#idempotency-keys).
+
+<a name="running-in-another-context"></a>
+### Running in another context
+
+A command runs in the default context. To run it in another [declared context](configuration.md#declaring-contexts), name it:
+
+```rust
+lamport::execute(ChargeInvoice { invoice }).context("billing").await?;
+```
+
+A context the configuration doesn't declare fails the command.
+
+<a name="idempotency-keys"></a>
+### Idempotency keys
+
+A client that retries a request after a timeout can't tell whether the first attempt went through. Give the run an idempotency key that names the request, such as the value of an `Idempotency-Key` header:
+
+```rust
+lamport::execute(command).idempotency_key(key).await?;
+```
+
+The first run under a key leaves a receipt, even if the command decided nothing. A later run under the same key is answered from the receipt, with the same positions, without running the command again, and `executed.deduplicated` is `true`. A run that was rejected leaves no receipt, so a retry after a rejection decides again. A retry that races the original, while it is still running, is answered from the original's receipt too. Receipts are kept for at least the [receipt window](configuration.md#append-receipts), until the daily pruning after it.
+
+<a name="errors"></a>
+## Errors
+
+`execute` fails with a `lamport::CommandError`:
+
+| Variant | Meaning | HTTP status |
+| --- | --- | --- |
+| `Rejected(rejection)` | `decide` refused | `422` |
+| `Invalid(error)` | The command's criteria, its events, or its idempotency key broke the [rule for names](events.md#tags), such as a tag value with a control character | `422` |
+| `Conflict { attempts }` | Other appends changed the selected events on every run | `409` |
+| `Failed(error)` | The store failed, a stored event didn't decode, the context isn't declared, or the run was awaited outside the application | `500` |
+
+A `CommandError` converts into `laravel::Error` with that status, so `?` in a handler answers the client. In a JSON response, the message is the rejection's `Display` output, such as `{"message": "the course rust-101 is full"}`, or what broke the rule, such as `{"message": "invalid input: a tag value must not contain control characters"}`. The message never quotes the value. To handle a rejection yourself, match on the error:
+
+```rust
+match lamport::execute(command).await {
+    Ok(_) => { /* ... */ }
+    Err(CommandError::Rejected(SubscriptionRefused::Full(_))) => { /* offer the waiting list */ }
+    Err(error) => return Err(error.into()),
+}
+```
+
+<a name="concurrency"></a>
+## Concurrency
+
+When two requests run commands whose criteria select the same events, only the first to append succeeds as decided. The second's condition fails, because an event it selects was appended since it read, so Lamport runs it again on what is there now, up to `LAMPORT_CONFLICT_RETRIES` more times. With five students racing for a course's last seat, one is subscribed and the other four are refused with `Full`. Commands whose criteria select different events, such as subscriptions to different courses, never conflict. On `PostgreSQL`, appends to one context still take turns on a lock for the moment each one is written, which keeps positions gap-free.

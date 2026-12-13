@@ -1,0 +1,241 @@
+//! `LamportServiceProvider`: the store it registers, what it refuses at boot, and what it schedules.
+
+use lamport::config::Lamport;
+use lamport::{Append, ContextName, LamportServiceProvider, Position, Store};
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::prelude::*;
+
+use crate::support::event;
+
+/// Returns a test application with the provider and the environment variables `env`.
+fn configure(env: &[(&str, &str)]) -> ApplicationBuilder {
+    let builder = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        });
+    env.iter()
+        .fold(builder, |builder, (key, value)| builder.with_env(*key, *value))
+}
+
+/// Returns a test application keeping events in memory.
+fn in_memory() -> Application {
+    configure(&[("LAMPORT_STORE", "memory")]).create()
+}
+
+/// An append of one event, under `id` if given.
+fn one_event(id: Option<&str>) -> Append {
+    Append {
+        events: vec![event("A", &[])],
+        condition: None,
+        id: id.map(|id| lamport::AppendId::new(id).unwrap()),
+    }
+}
+
+/// Returns the message of the error that stops `app` from booting.
+async fn boot_error(app: Application) -> String {
+    format!("{:#}", app.boot().await.unwrap_err())
+}
+
+#[tokio::test]
+async fn the_provider_registers_one_store_for_the_application() {
+    let app = in_memory();
+    app.boot().await.unwrap();
+
+    app.resolve::<Store>()
+        .await
+        .append(&ContextName::default(), &one_event(None))
+        .await
+        .unwrap();
+
+    let read = app
+        .resolve::<Store>()
+        .await
+        .read(&ContextName::default(), &[], Position::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(read.events.len(), 1);
+}
+
+#[tokio::test]
+async fn boot_refuses_a_table_name_that_breaks_the_rule() {
+    let app = configure(&[("LAMPORT_STORE", "memory"), ("LAMPORT_EVENTS_TABLE", "Ledger")]).create();
+
+    let message = boot_error(app).await;
+
+    assert!(
+        message.contains("a table name must start with a lowercase letter or an underscore"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn boot_refuses_a_table_two_contexts_claim() {
+    let app = configure(&[("LAMPORT_STORE", "memory")])
+        .with_config(|config, env| {
+            config.section_mut::<Lamport>().add_context(env, "billing").events_table = "lamport_events".to_owned();
+        })
+        .create();
+
+    let message = boot_error(app).await;
+
+    assert!(
+        message.contains("the table `lamport_events` is used by two contexts, or twice by one"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn boot_refuses_a_default_context_that_is_not_declared() {
+    let app = configure(&[("LAMPORT_STORE", "memory")])
+        .with_config(|config, _| {
+            config.section_mut::<Lamport>().default_context = "shop".to_owned();
+        })
+        .create();
+
+    let message = boot_error(app).await;
+
+    assert!(
+        message.contains("the default context `shop` is not declared"),
+        "{message}"
+    );
+}
+
+#[laravel::test(app = in_memory)]
+async fn the_provider_prunes_receipts_every_day(app: Application) {
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("lamport:prune-receipts")
+        .assert_output_contains("0 0 * * *");
+}
+
+mod slow {
+    use lamport::{ContextName, Position, Store};
+    use laravel::db::{self, AssertSqlSafe};
+    use laravel::testing::prelude::*;
+
+    use super::one_event;
+    use crate::support::{committing_config, configure};
+    use lamport::LamportServiceProvider;
+    use lamport::config::Lamport;
+
+    fn on_postgres() -> Application {
+        configure()
+            .with_providers(|providers| {
+                providers.add(LamportServiceProvider);
+            })
+            .with_env("LAMPORT_RECEIPT_WINDOW", "1")
+            .with_config(|config, env| {
+                // The suite's migrations create the `billing` context's tables too.
+                config.section_mut::<Lamport>().add_context(env, "billing");
+            })
+            .create()
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn the_postgres_store_keeps_events_in_the_configured_tables(app: Application) {
+        app.resolve::<Store>()
+            .await
+            .append(&ContextName::default(), &one_event(None))
+            .await
+            .unwrap();
+
+        let read = crate::support::postgres()
+            .read(&ContextName::default(), &[], Position::ZERO, None)
+            .await
+            .unwrap();
+        assert_eq!(read.events.len(), 1);
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn pruning_removes_the_receipts_older_than_the_configured_window(app: Application) {
+        let store = app.resolve::<Store>().await;
+        let context = ContextName::default();
+        store.append(&context, &one_event(Some("old"))).await.unwrap();
+        app.travel(2.days());
+
+        lamport::prune_receipts().await.unwrap();
+
+        let again = store.append(&context, &one_event(Some("old"))).await.unwrap();
+        assert_eq!(
+            again.first,
+            Position::new(1),
+            "an append whose receipt is gone is made again"
+        );
+    }
+
+    mod default_tables {
+        lamport::migration!();
+    }
+
+    mod billing_tables {
+        lamport::migration!("billing");
+    }
+
+    fn renamed() -> Application {
+        committing_config()
+            .with_providers(|providers| {
+                providers.add(LamportServiceProvider);
+            })
+            .with_env("LAMPORT_CONTEXT", "shop")
+            .with_env("LAMPORT_EVENTS_TABLE", "shop_ledger")
+            .with_env("LAMPORT_BILLING_TAGS_TABLE", "billing_labels")
+            .with_config(|config, env| {
+                config.section_mut::<Lamport>().add_context(env, "billing");
+            })
+            .create()
+    }
+
+    fn on_another_connection() -> Application {
+        committing_config()
+            .with_providers(|providers| {
+                providers.add(LamportServiceProvider);
+            })
+            .with_env("LAMPORT_CONNECTION", "analytics")
+            .create()
+    }
+
+    #[laravel::test(app = on_another_connection)]
+    async fn the_migration_refuses_a_context_on_another_connection(_app: Application) {
+        let mut tx = db::begin().await.unwrap();
+
+        let refused = default_tables::migrate(&mut tx).await.unwrap_err().to_string();
+
+        assert!(
+            refused.contains("`analytics`") && refused.contains("create_context_tables"),
+            "{refused}"
+        );
+    }
+
+    #[laravel::test(app = renamed)]
+    async fn the_migration_creates_the_tables_the_config_names(_app: Application) {
+        let mut tx = db::begin().await.unwrap();
+        default_tables::migrate(&mut tx).await.unwrap();
+        billing_tables::migrate(&mut tx).await.unwrap();
+        let created = tx
+            .query(AssertSqlSafe(
+                "SELECT table_name::text FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name ~ '^(shop|billing)_' ORDER BY 1",
+            ))
+            .select_as::<(String,)>()
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+
+        let created: Vec<String> = created.into_iter().map(|(name,)| name).collect();
+        assert_eq!(
+            created,
+            [
+                "billing_append_receipts",
+                "billing_events",
+                "billing_head",
+                "billing_labels",
+                "shop_append_receipts",
+                "shop_head",
+                "shop_ledger",
+                "shop_tags",
+            ]
+        );
+    }
+}

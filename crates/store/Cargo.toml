@@ -12,7 +12,7 @@ name = "lamport"
 doc = false
 
 [features]
-database-postgres = ["dep:laravel", "dep:serde_json"]
+database-postgres = ["dep:laravel", "laravel/database-postgres", "dep:serde_json"]
 
 [dependencies]
 lamport_core.workspace = true
@@ -24,7 +24,7 @@ tracing.workspace = true
 criterion.workspace = true
 # The doc tests and benchmarks run against the facade, as applications write them (`scripts/rustdoc`).
 lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres"] }
-laravel.workspace = true
+laravel = { workspace = true, features = ["database-postgres"] }
 tokio.workspace = true
 
 [[bench]]

@@ -13,6 +13,12 @@ use std::fmt::Write as _;
 
 use lamport_core::{Command, ContextName, Criterion, Events, MemoryEngine, NewEvent, Position, StoredEvent};
 
+mod fake;
+mod run;
+
+pub use fake::{StoreFake, fake};
+pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
+
 /// A test of one command: the events that exist, the command, and what it should decide.
 ///
 /// The command sees only the given events its criteria select, as it would against the store,
@@ -258,6 +264,28 @@ fn list(events: &[NewEvent]) -> String {
         .map(|event| describe_parts(&event.name, &event.tags))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Describes stored events for a failure message, or says there are none.
+fn described(events: &[StoredEvent]) -> String {
+    if events.is_empty() {
+        return "nothing".to_owned();
+    }
+    events.iter().map(describe).collect::<Vec<_>>().join(", ")
+}
+
+/// Runs `future` on the memory engine, which never waits, and returns its output.
+///
+/// # Panics
+///
+/// Panics if the future waits.
+#[track_caller]
+fn at_once<F: Future>(future: F) -> F::Output {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(&mut context) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the memory store waited, which it never does"),
+    }
 }
 
 fn hint(unselected: &[String]) -> String {

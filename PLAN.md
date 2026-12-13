@@ -62,7 +62,7 @@ output.
 | D14 | Durable commands use their own inbox, not `laravel::queue` | The queue has no idempotency keys and can't mark a job done in the handler's transaction (`../rust-framework/crates/queue/src/queue/database.rs`) |
 | D15 | The repo root is the facade crate and the workspace. Subsystems are internal crates under `crates/`, each created by the first step that needs it | Laravel's layout. `crates/core` has no Laravel dependency, so the Phase 1 TDD loop compiles in seconds |
 | D16 | Users depend on and import only `laravel-lamport`. Internal crates are `doc = false`, say "Depend on `laravel-lamport` instead", and are pinned with an exact version (`=0.1.0`). Each item is reachable through one path; no glob re-exports; no prelude | Laravel's convention; ms-rust M-SINGLE-ITEM-PATH, M-NO-GLOB-REEXPORTS, M-NO-PRELUDE, M-DOC-INLINE |
-| D17 | One error enum for the system (in `crates/core`), with `Internal` and `Unsupported` variants and the `invariant!`, `internal!`, `unsupported!` macros. `From<lamport::Error> for laravel::Error` carries HTTP statuses | rusty-dev error handling; ms-rust M-FROM-ERROR |
+| D17 | One error enum for the system (in `crates/core`), with `Internal` and `Unsupported` variants and the `invariant!`, `internal!`, `unsupported!` macros. Commands fail with `CommandError<R>` (rejected, invalid, conflict, failed), whose `From` into `laravel::Error` carries HTTP statuses: 422 for a rejection, and for invalid input (the command's criteria, its events, or its idempotency key breaking the rule for names, as a client's input may), 409 for a conflict. A failure (the store, a stored event that does not decode, an undeclared context) is a `lamport::Error`, which converts through Laravel's own conversion, a 500 unless the application maps it | rusty-dev error handling; ms-rust M-FROM-ERROR. `From<lamport::Error> for laravel::Error` is impossible: the orphan rule forbids it, and Laravel's blanket `From` for every error would overlap it; `CommandError` is not a `std::error::Error` for the same reason, as `laravel::Error` is not |
 | D18 | Every time the library uses (`recorded_at`, leases, backoff) comes from Laravel's clock and is bound into SQL. No `now()` in SQL | Laravel's time travel then drives lease and retry tests (M-MOCKABLE-SYSCALLS) |
 | D19 | The library spawns no tasks. Pollers run as Laravel ticks and as `long_running` console commands, which own shutdown | rusty-dev: every spawned task needs a shutdown path |
 | D20 | Test helpers are the module `lamport::testing`, behind the feature `testing`, which users enable in `[dev-dependencies]` | Laravel puts its helpers at `laravel::testing` and gates workflow test support behind `testing`; production builds never compile them (rusty-dev) |
@@ -72,6 +72,9 @@ output.
 | D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 | D27 | `Store::prune_receipts(window)` removes the receipts older than the window, by Laravel's clock, from every context; an append repeated after its receipt is gone is made again. The memory engine keeps its receipts for the life of the process. The provider schedules pruning daily with the configured window (`LAMPORT_RECEIPT_WINDOW`, default 7 days) | `laravel::now()` panics outside an application, and `crates/core` has no Laravel dependency (D15), so stamping memory receipts would tie `Store::memory()` and `Scenario` to an app; a test's memory store does not live long enough to need pruning. The schedule and the window are configuration, which the provider owns |
+| D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
+| D29 | Contexts are declared in code, as Laravel's extra cache stores are. The provider sets the `Lamport` section from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window), and the application declares each further context in its `with_config` callback: `config.section_mut::<Lamport>().add_context(env, "billing")`. A declared context starts from D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the tables the config names, and refuses a context it does not declare | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts. `#[config::section]` takes only the framework's sections, so a package section is changed with `section_mut`, as `docs/packages.md` shows |
+| D30 | An idempotency key names one request. A run under a key whose receipt is kept is answered from it (`Store::receipt`) without reading or deciding, so a repeat gets the first run's positions even though the command, deciding again, would now refuse. A command deciding nothing under a key still leaves a receipt. A run racing another under its key, refused because the other appended other events under it, is answered from the other's receipt too | A repeated `Subscribe` would otherwise see its own subscription and reject. Extends D6 |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -409,37 +412,50 @@ passes 100 times in a row; the baseline numbers are recorded.
 Goal: an application installs the provider, picks a store, runs commands from handlers, and
 tests them with the user-facing helpers.
 
-- [ ] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
-      `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries) and each context's
-      connection and table names (`LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE`, and so
-      on), with the defaults of D13. The boot check
-      also refuses a table name that breaks the rule, or one claimed by two contexts. The
-      provider schedules `Store::prune_receipts` daily with `LAMPORT_RECEIPT_WINDOW` (D27). Registers `Store` as a
-      singleton chosen from config, and the migrations under `database-postgres`. A boot check
-      fails if `postgres` is selected without the feature, or on duplicate command or processor
-      names.
-- [ ] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
-      Read, fold with `evolve`, `decide`, then append with `Condition { marker: head, criteria }`.
-      Re-run on `ConditionFailed` up to N times. An optional idempotency key is used as the
-      receipt. `From<lamport::Error> for laravel::Error` returns 409 for conflicts and 422 for
-      rejections.
-- [ ] **3.3 Command registry,** as a custom registrar builder
-      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`).
-- [ ] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
-      `Store` for that app only. Assertions: `given`, `assert_appended`, `assert_appended_where`,
-      `assert_appended_tagged`, `assert_nothing_appended`. Through an extension trait,
-      `app.lamport_command(cmd)` with `assert_succeeded`, `assert_rejected::<E>`,
+- [x] **3.1 `LamportServiceProvider` (facade `src/foundation.rs`, `src/config.rs`).** A config
+      section `Lamport` (D29): `Lamport::from_env(env)` reads `LAMPORT_STORE`, `LAMPORT_CONTEXT`,
+      `LAMPORT_CONFLICT_RETRIES`, `LAMPORT_RECEIPT_WINDOW`, and the default context's tables;
+      `add_context(env, name)` declares a further context, with D13's defaults and the
+      `LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE` (and so on) overrides. Registers `Store`
+      as a singleton chosen from config, built inside the application so the shared-table check
+      sees the default connection's name. A boot check refuses a context or table name that
+      breaks its rule, a table claimed twice, an undeclared default context, and `postgres`
+      selected without the feature. The provider schedules `lamport::prune_receipts` daily with
+      the receipt window (D27). `migration!()` creates the tables the config names.
+- [x] **3.2 Executor (create `crates/commands`, re-exported at the root; deny-panics module).**
+      `lamport::execute(command)`, awaited, reads, folds with `evolve`, `decide`s, then appends
+      with `Condition { marker: head, criteria }`, in the default context or the declared one
+      `.context(..)` names. It runs again on `ConditionFailed` up to `conflict_retries` times,
+      then fails as `CommandError::Conflict`. `.idempotency_key(..)` is used as the receipt
+      (D30), looked up with the new `Store::receipt`. `From<CommandError<R>> for laravel::Error`
+      returns 409 for conflicts and 422 for rejections (D17).
+- [x] **3.3 Command registry,** as a custom registrar builder
+      (`app.lamport_commands().add::<T>()`, see `../rust-framework/docs/packages.md`): the
+      `Commands` service, which the provider binds even when nothing is registered. A command
+      added twice is kept once; a boot check refuses two commands with one name, naming both
+      types. It holds names only; Phase 4 adds what the inbox needs to run a command by name.
+- [x] **3.4 Test helpers (`lamport::testing`).** `lamport::testing::fake(&app)` swaps in a memory
+      `Store` for that app only and returns a `StoreFake` on its default context: `given`,
+      `appended`, `assert_appended::<E>`, `assert_appended_where`, `assert_appended_tagged`,
+      `assert_nothing_appended`; given events are not counted as appended. Through the extension
+      trait `RunsCommands`, `app.lamport_command(cmd)` (with `.context`, `.idempotency_key`)
+      runs in a fresh context of the app and gives `assert_succeeded`, `assert_rejected(&r)`,
       `assert_deduplicated`. And `concurrently([...])`, which joins the futures in one task
       (spike 0.3: each `db::transaction` gets its own connection).
-      *Tests:* in `tests/suite_commands.rs`.
-- [ ] **3.5 Demo app, first slice.** Add the package by path. The courses domain in the demo's
-      own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double
-      subscription) in `src/commands/`, JSON routes in `src/routes/api.rs`, and HTTP tests in
-      `tests/`.
+      *Tests:* in `tests/suite_commands.rs`, with ten students racing for one seat on Postgres.
+- [x] **3.5 Demo app, first slice.** Add the package by path, and point the demo's
+      `laravel-rust` at `../rust-framework` too (D28), so both build against one framework. The courses domain in the demo's
+      own layout: events in `src/events/courses.rs`, `DefineCourse` and `Subscribe` (capacity, no double
+      subscription) in `src/commands/`, JSON routes in `src/routes/api.rs` with handlers in
+      `src/http/handlers/courses.rs`, and HTTP tests in `tests/courses.rs`.
       *Check:* the demo's tests pass with the fake, and again with `LAMPORT_STORE=postgres`. The
-      `concurrently` test on Postgres uses a committed test database (D22).
-- [ ] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
-      `docs/testing.md`, `docs/configuration.md`.
+      `concurrently` test on Postgres uses a committed test database (D22): a connection to the
+      server's `postgres` database, from an app without `refresh_database` (`testing::committing()`),
+      since `migration!()` follows the config and would build shared test slots with the race's tables.
+- [x] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
+      `docs/testing.md`, `docs/configuration.md`, linked from the README. `docs/testing.md` warns
+      that a test app whose Lamport config names other tables must not use `refresh_database`.
+      *Check:* the guides' examples compile and pass against the demo's courses domain.
 
 **Exit:** the demo holds the capacity rule under `concurrently` on both stores.
 
@@ -486,7 +502,8 @@ Goal: read models that track their position, update exactly once, and can be rep
       exactly once only if it is on that context's connection, where the checkpoint commits with
       it; elsewhere it is at least once, and `apply` must be idempotent. The guide says so.
 - [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
-      (`name`, `criteria`, `apply`, `reset`) and a registry builder.
+      (`name`, `criteria`, `apply`, `reset`) and a registry builder. A boot check refuses two
+      processors with one name.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a
       batch after it, apply, advance. Runs as a tick.

@@ -1,0 +1,104 @@
+//! `lamport::execute`: runs a command in the application, on its store and its config.
+
+use std::pin::Pin;
+
+use lamport_commands::{CommandError, Executed};
+use lamport_core::{AppendId, Command, ContextName, Error};
+use lamport_store::Store;
+
+use crate::config::Lamport;
+
+/// Runs `command` on the application's store, in the default context, when awaited.
+///
+/// The command reads the events its criteria select, folds them into its state, decides, and
+/// appends its events on condition that nothing its criteria select was appended since the
+/// read. While the condition fails, the command runs again, up to
+/// [`Lamport::conflict_retries`] more times. Name another context with
+/// [`context`](Execution::context), and make the run idempotent with
+/// [`idempotency_key`](Execution::idempotency_key).
+///
+/// `?` turns a [`CommandError`] into a [`laravel::Error`] with an HTTP status: `422` for a
+/// rejection, with the rejection as the message, or for invalid input, such as a tag value with
+/// a control character; `409` for a conflict; and `500` otherwise. Awaited outside an
+/// application's context, such as in a task spawned with `tokio::spawn`, the run fails.
+///
+/// # Examples
+///
+/// ```ignore
+/// async fn subscribe(Params(course): Params<String>) -> laravel::Result<StatusCode> {
+///     lamport::execute(Subscribe { course, student: "s1".into() }).await?;
+///     Ok(StatusCode::CREATED)
+/// }
+/// ```
+pub fn execute<C: Command>(command: C) -> Execution<C> {
+    Execution {
+        command,
+        context: None,
+        key: None,
+    }
+}
+
+/// A command waiting to run: [`execute`] returns it, and awaiting it runs the command.
+#[derive(Debug)]
+#[must_use = "a command runs only when awaited"]
+pub struct Execution<C> {
+    command: C,
+    context: Option<String>,
+    key: Option<String>,
+}
+
+impl<C> Execution<C> {
+    /// Runs the command in the declared context `context`, not the default one. An undeclared
+    /// context fails the run as invalid.
+    pub fn context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+
+    /// Runs the command at most once under `key`, while the receipt of its append is kept.
+    ///
+    /// The key names one request: a run under a key that already ran is answered with the
+    /// positions of the first run, [`deduplicated`](Executed::deduplicated), without deciding
+    /// again. Receipts are kept for at least [`Lamport::receipt_window`], until the daily pruning
+    /// after it; then the key runs the command again. A key breaking the rule for names fails the
+    /// run as [`CommandError::Invalid`].
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+}
+
+impl<C> IntoFuture for Execution<C>
+where
+    C: Command + Send + Sync + 'static,
+{
+    type Output = Result<Executed, CommandError<C::Rejection>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if laravel::context::Context::current().is_none() {
+                return Err(CommandError::Failed(Error::Unsupported(
+                    "a command runs inside an application's context, not in a task spawned outside it".to_owned(),
+                )));
+            }
+            let Some(config) = laravel::config().get::<Lamport>().cloned() else {
+                return Err(CommandError::Failed(Error::Invalid(
+                    "Lamport's config is not set: install LamportServiceProvider".to_owned(),
+                )));
+            };
+            let context = self.context.unwrap_or(config.default_context);
+            if !config.contexts.contains_key(&context) {
+                return Err(CommandError::Failed(Error::Invalid(format!(
+                    "the context `{context}` is not declared"
+                ))));
+            }
+            let context = ContextName::new(context)?;
+            let key = self.key.map(AppendId::new).transpose().map_err(CommandError::Invalid)?;
+            let store = laravel::container::resolve::<Store>().await.map_err(|error| {
+                CommandError::Failed(Error::Internal(format!("the store could not be built: {error}")))
+            })?;
+            lamport_commands::execute(&store, &context, config.conflict_retries, &self.command, key.as_ref()).await
+        })
+    }
+}

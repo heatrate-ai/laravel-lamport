@@ -1,0 +1,210 @@
+//! Lamport's configuration: the store, the default context, and the contexts an application
+//! declares.
+//!
+//! [`LamportServiceProvider`](crate::LamportServiceProvider) sets the [`Lamport`] section from
+//! the environment. An application that keeps events in more than one context declares the
+//! others in code, in its `with_config` callback, and environment variables then set each
+//! declared context's connection and tables.
+//!
+//! # Examples
+//!
+//! ```
+//! use lamport::LamportServiceProvider;
+//! use lamport::config::Lamport;
+//!
+//! laravel::Application::configure()
+//!     .with_providers(|providers| {
+//!         providers.add(LamportServiceProvider);
+//!     })
+//!     .with_config(|config, env| {
+//!         config.section_mut::<Lamport>().add_context(env, "billing");
+//!     });
+//! ```
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+use std::time::Duration;
+
+use laravel::config::Env;
+
+/// The context commands use unless they name another.
+const DEFAULT_CONTEXT: &str = "lamport";
+
+/// How many times a command runs again when its condition fails, unless configured.
+const DEFAULT_CONFLICT_RETRIES: u32 = 3;
+
+/// How many days append receipts are kept, unless configured.
+const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
+
+/// Seconds in a day, for the receipt window.
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// The engine that keeps the events: in this process, or in `PostgreSQL`.
+///
+/// `LAMPORT_STORE` reads `memory` or `postgres`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreKind {
+    /// In this process, for tests and development. Events are gone when it exits.
+    Memory,
+    /// In `PostgreSQL`, with the `database-postgres` feature.
+    Postgres,
+}
+
+impl FromStr for StoreKind {
+    type Err = InvalidStoreKind;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "memory" => Ok(Self::Memory),
+            "postgres" => Ok(Self::Postgres),
+            _ => Err(InvalidStoreKind),
+        }
+    }
+}
+
+impl fmt::Display for StoreKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Memory => "memory",
+            Self::Postgres => "postgres",
+        })
+    }
+}
+
+/// The error of reading a [`StoreKind`] that is neither `memory` nor `postgres`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidStoreKind;
+
+impl fmt::Display for InvalidStoreKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the store must be `memory` or `postgres`")
+    }
+}
+
+impl std::error::Error for InvalidStoreKind {}
+
+/// Where a context's tables are: a connection and the name of each table.
+///
+/// The names are checked when the application boots, against the rule for table names: a
+/// lowercase letter or an underscore first, then lowercase letters, digits, and underscores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextConfig {
+    /// The connection, or `None` for the application's default connection.
+    pub connection: Option<String>,
+    /// The table of events.
+    pub events_table: String,
+    /// The table of each event's tags.
+    pub tags_table: String,
+    /// The table of append receipts.
+    pub append_receipts_table: String,
+    /// The table holding the context's head.
+    pub head_table: String,
+}
+
+impl ContextConfig {
+    /// Reads a context's settings from the variables starting with `prefix`, such as
+    /// `<prefix>EVENTS_TABLE`, over the default names `<context>_events` and so on.
+    fn from_env(env: &Env, context: &str, prefix: &str) -> Self {
+        let table = |variable: &str, suffix: &str| {
+            env.get::<String>(&format!("{prefix}{variable}"))
+                .unwrap_or_else(|| format!("{context}_{suffix}"))
+        };
+        Self {
+            connection: env.get(&format!("{prefix}CONNECTION")),
+            events_table: table("EVENTS_TABLE", "events"),
+            tags_table: table("TAGS_TABLE", "tags"),
+            append_receipts_table: table("APPEND_RECEIPTS_TABLE", "append_receipts"),
+            head_table: table("HEAD_TABLE", "head"),
+        }
+    }
+}
+
+/// Lamport's config section: the store, the default context, and every declared context.
+///
+/// [`Lamport::from_env`] reads it, and the fields are public, so an application may change any
+/// of them in code. Each context's settings come from variables named after it: the default
+/// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
+/// `LAMPORT_APPEND_RECEIPTS_TABLE`, and `LAMPORT_HEAD_TABLE`; a declared context reads the same
+/// names with its own name after `LAMPORT_`, in uppercase with each character other than a
+/// letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lamport {
+    /// The engine that keeps the events (`LAMPORT_STORE`, by default `postgres`).
+    pub store: StoreKind,
+    /// The context commands use unless they name another (`LAMPORT_CONTEXT`, by default
+    /// `lamport`). It must be one of [`contexts`](Lamport::contexts).
+    pub default_context: String,
+    /// How many times a command runs again when its condition fails
+    /// (`LAMPORT_CONFLICT_RETRIES`, by default 3).
+    pub conflict_retries: u32,
+    /// How long append receipts are kept (`LAMPORT_RECEIPT_WINDOW`, in days, by default 7).
+    pub receipt_window: Duration,
+    /// The declared contexts by name, the default context among them.
+    pub contexts: BTreeMap<String, ContextConfig>,
+}
+
+impl Lamport {
+    /// Reads the store, the default context and its tables, and the other settings from `env`.
+    ///
+    /// A variable whose value is not valid, such as `LAMPORT_STORE=mongo`, leaves its default in
+    /// place and is reported when the application starts.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let default_context = env
+            .get::<String>("LAMPORT_CONTEXT")
+            .unwrap_or_else(|| DEFAULT_CONTEXT.to_owned());
+        let tables = ContextConfig::from_env(env, &default_context, "LAMPORT_");
+        let days = env
+            .get::<u64>("LAMPORT_RECEIPT_WINDOW")
+            .unwrap_or(DEFAULT_RECEIPT_WINDOW_DAYS);
+        Self {
+            store: env.get("LAMPORT_STORE").unwrap_or(StoreKind::Postgres),
+            conflict_retries: env.get("LAMPORT_CONFLICT_RETRIES").unwrap_or(DEFAULT_CONFLICT_RETRIES),
+            receipt_window: Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY)),
+            contexts: BTreeMap::from([(default_context.clone(), tables)]),
+            default_context,
+        }
+    }
+
+    /// Declares the context `context`, and returns its settings to change in code.
+    ///
+    /// A new context starts from the default names, `<context>_events` and so on, on the
+    /// default connection, overridden by its variables in `env`. Declaring a context again,
+    /// the default one included, keeps its settings.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use laravel::config::Env;
+    /// use lamport::config::Lamport;
+    ///
+    /// let env = Env::from_iter([("LAMPORT_BILLING_CONNECTION", "billing")]);
+    /// let mut lamport = Lamport::from_env(&env);
+    ///
+    /// lamport.add_context(&env, "billing").events_table = "ledger".to_owned();
+    ///
+    /// assert_eq!(lamport.contexts["billing"].connection.as_deref(), Some("billing"));
+    /// assert_eq!(lamport.contexts["billing"].tags_table, "billing_tags");
+    /// ```
+    pub fn add_context(&mut self, env: &Env, context: &str) -> &mut ContextConfig {
+        self.contexts
+            .entry(context.to_owned())
+            .or_insert_with(|| ContextConfig::from_env(env, context, &variable_prefix(context)))
+    }
+}
+
+/// Returns the prefix of a declared context's variables: `LAMPORT_EU_SHOP_` for `eu-shop`.
+fn variable_prefix(context: &str) -> String {
+    let name: String = context
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("LAMPORT_{name}_")
+}

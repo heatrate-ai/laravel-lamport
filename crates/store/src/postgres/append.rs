@@ -99,6 +99,44 @@ async fn lock_head(tx: &mut Transaction<'_>, tables: &ContextTables) -> Result<P
     position(next)
 }
 
+/// Returns the positions the append under `id` got, while its receipt is kept.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn receipt(tables: &ContextTables, id: &AppendId) -> Result<Option<Appended>> {
+    receipt_statement(tables, id)
+        .on(&connection(tables)?)
+        .select_one_as::<(i64, i64)>()
+        .await
+        .map_err(storage)?
+        .map(|(first, next)| appended(first, next))
+        .transpose()
+}
+
+/// Builds the read of the receipt under `id`: its first and next positions.
+fn receipt_statement(tables: &ContextTables, id: &AppendId) -> Statement {
+    let mut receipt = Statement::default();
+    let placeholder = receipt.text(id.as_str());
+    receipt.sql = format!(
+        r#"SELECT first_position, next_position FROM "{}" WHERE id = {placeholder}"#,
+        tables.append_receipts
+    );
+    receipt
+}
+
+/// Returns the positions a receipt holds.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`] if a position is negative.
+fn appended(first: i64, next: i64) -> Result<Appended> {
+    Ok(Appended {
+        first: position(first)?,
+        next: position(next)?,
+    })
+}
+
 /// Returns the earlier append under `id`, if there was one, and whether it stored `events`.
 ///
 /// # Errors
@@ -110,13 +148,7 @@ async fn earlier(
     id: &AppendId,
     events: &[NewEvent],
 ) -> Result<Option<Earlier>> {
-    let mut receipt = Statement::default();
-    let placeholder = receipt.text(id.as_str());
-    receipt.sql = format!(
-        r#"SELECT first_position, next_position FROM "{}" WHERE id = {placeholder}"#,
-        tables.append_receipts
-    );
-    let Some((first, next)) = receipt
+    let Some((first, next)) = receipt_statement(tables, id)
         .within(tx)
         .select_one_as::<(i64, i64)>()
         .await
@@ -132,10 +164,7 @@ async fn earlier(
     );
     let rows = stored.within(tx).select_as::<StoredRow>().await.map_err(storage)?;
     Ok(Some(Earlier {
-        appended: Appended {
-            first: position(first)?,
-            next: position(next)?,
-        },
+        appended: appended(first, next)?,
         same_events: same_events(&rows, events),
     }))
 }

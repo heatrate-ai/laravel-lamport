@@ -7,7 +7,7 @@ use std::time::Duration;
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
-use lamport_core::{Append, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
+use lamport_core::{Append, AppendId, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
 
 #[cfg(feature = "database-postgres")]
 use crate::postgres::{self, ContextTables};
@@ -144,6 +144,25 @@ impl Store {
             Engine::Memory(engine) => engine.append(context, append),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
+        }
+    }
+
+    /// Returns the positions the append made to `context` under `id` got, while its receipt is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine fails to read.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.receipt", skip_all, fields(context = %context))]
+    pub async fn receipt(&self, context: &ContextName, id: &AppendId) -> Result<Option<Appended>> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.receipt(context, id)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, id).await,
         }
     }
 

@@ -3,7 +3,8 @@
 //! The cases follow the store contract of `../lamport` (`crates/lamport-persistence/tests/store.rs`).
 
 use lamport::{
-    Append, AppendId, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position, Store, Tag,
+    Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position,
+    Store, Tag,
 };
 
 use crate::support::{event, tagged};
@@ -41,6 +42,8 @@ on_every_engine!(
     concurrent_conditional_appends_accept_exactly_one_per_tag,
     an_append_made_again_under_its_id_is_answered_as_the_first_time,
     an_append_id_used_again_for_other_events_is_refused,
+    the_receipt_of_an_append_gives_its_positions_in_its_context_only,
+    an_empty_append_under_an_id_keeps_its_receipt_at_the_head,
     events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
     conditions_hold_on_what_was_appended_since_their_marker,
     events_matching_either_of_two_tag_pairs_are_read_page_by_page,
@@ -211,6 +214,58 @@ async fn an_append_made_again_under_its_id_is_answered_as_the_first_time(store: 
 
     assert_eq!(first, again);
     assert_eq!(head(&store).await, 3);
+}
+
+async fn the_receipt_of_an_append_gives_its_positions_in_its_context_only(store: Store) {
+    let id = AppendId::new("cmd-1").unwrap();
+    let billing = ContextName::new("billing").unwrap();
+    assert_eq!(store.receipt(&context(), &id).await, Ok(None));
+    store.append(&context(), &plain(vec![event("A", &[])])).await.unwrap();
+
+    let first = store
+        .append(
+            &context(),
+            &Append {
+                id: Some(id.clone()),
+                ..plain(vec![event("B", &[]), event("C", &[])])
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.receipt(&context(), &id).await,
+        Ok(Some(Appended {
+            first: Position::new(1),
+            next: Position::new(3)
+        }))
+    );
+    assert_eq!(store.receipt(&context(), &id).await, Ok(Some(first)));
+    assert_eq!(store.receipt(&billing, &id).await, Ok(None));
+}
+
+async fn an_empty_append_under_an_id_keeps_its_receipt_at_the_head(store: Store) {
+    let id = AppendId::new("cmd-1").unwrap();
+    store.append(&context(), &plain(vec![event("A", &[])])).await.unwrap();
+
+    let empty = store
+        .append(
+            &context(),
+            &Append {
+                id: Some(id.clone()),
+                ..plain(Vec::new())
+            },
+        )
+        .await
+        .unwrap();
+
+    let at_head = Appended {
+        first: Position::new(1),
+        next: Position::new(1),
+    };
+    assert_eq!(empty, at_head);
+    assert_eq!(store.receipt(&context(), &id).await, Ok(Some(at_head)));
+    assert_eq!(head(&store).await, 1, "an empty append appends nothing");
 }
 
 async fn an_append_id_used_again_for_other_events_is_refused(store: Store) {
