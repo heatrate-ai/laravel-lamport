@@ -85,6 +85,12 @@ pub(crate) fn storage(error: laravel::Error) -> Error {
         return Error::Storage(error.to_string());
     };
     let mut message = match database.as_server_error() {
+        // An append that waits for another under REPEATABLE READ or SERIALIZABLE fails here.
+        Some(server) if server.code.as_deref() == Some("40001") => format!(
+            "SQLSTATE 40001 ({:?}; the PostgreSQL engine needs READ COMMITTED, PostgreSQL's default \
+             isolation level)",
+            server.kind
+        ),
         Some(server) => format!(
             "SQLSTATE {} ({:?})",
             server.code.as_deref().unwrap_or("unknown"),

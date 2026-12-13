@@ -98,4 +98,76 @@ mod slow {
         assert_eq!(positions, (0..100).collect::<Vec<_>>());
         drop_tables(&tables).await;
     }
+
+    /// The database that commits, through sessions that default to `REPEATABLE READ`.
+    const STRICT: &str = "strict";
+
+    #[laravel::test(app = crate::support::committing)]
+    async fn appenders_that_wait_under_a_stricter_isolation_level_are_told_why_they_failed(app: Application) {
+        committed_database(&app).await;
+        let url = format!(
+            "{}?options=-c%20default_transaction_isolation%3Drepeatable%5C%20read",
+            database_url("lamport_commit")
+        );
+        app.resolve::<DatabaseManager>()
+            .await
+            .add_connection(STRICT, ConnectionConfig::new(url));
+        let context = ContextName::new(format!("strict_{}", std::process::id())).unwrap();
+        let tables = ContextTables::new(&context).unwrap();
+        drop_tables(&tables).await;
+        db::connection(COMMITTED)
+            .unwrap()
+            .transaction(async |tx| lamport::create_context_tables(tx, &tables).await)
+            .await
+            .unwrap();
+        let store = Store::postgres([(
+            context.clone(),
+            ContextTables {
+                connection: Some(STRICT.to_owned()),
+                ..tables.clone()
+            },
+        )])
+        .unwrap();
+
+        let mut failures = Vec::new();
+        for _ in 0..20 {
+            let appenders: Vec<_> = (0..10)
+                .map(|_| {
+                    let (store, context) = (store.clone(), context.clone());
+                    laravel::task::spawn(async move {
+                        let append = Append {
+                            events: vec![event("A", &[])],
+                            condition: None,
+                            id: None,
+                        };
+                        store.append(&context, &append).await
+                    })
+                })
+                .collect();
+            for appender in appenders {
+                if let Err(error) = appender.await.unwrap() {
+                    failures.push(error);
+                }
+            }
+            if !failures.is_empty() {
+                break;
+            }
+        }
+        drop_tables(&tables).await;
+
+        assert_ne!(
+            failures.len(),
+            0,
+            "appenders that wait should fail under REPEATABLE READ"
+        );
+        for failure in failures {
+            let Error::Storage(message) = &failure else {
+                panic!("unexpected {failure}");
+            };
+            assert!(
+                message.starts_with("SQLSTATE 40001") && message.contains("needs READ COMMITTED"),
+                "{message}"
+            );
+        }
+    }
 }

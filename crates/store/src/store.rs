@@ -47,6 +47,10 @@ impl Store {
     /// the store inside the application: there, a context on the default connection counts as
     /// on that connection's name. Two connection names for one database are not detected.
     ///
+    /// Appends to a context take turns on a lock, which needs `READ COMMITTED`, PostgreSQL's
+    /// default isolation level. Under `REPEATABLE READ` or `SERIALIZABLE`, an append that waits
+    /// for another fails with [`Error::Storage`](lamport_core::Error::Storage), SQLSTATE 40001.
+    ///
     /// # Examples
     ///
     /// ```
