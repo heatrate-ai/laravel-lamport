@@ -138,7 +138,7 @@ impl ContextTables {
     }
 }
 
-/// Creates a context's tables, as the migration [`migration!`](crate) stands for does.
+/// Creates a context's tables, as the [`migration!`] macro does under their default names.
 ///
 /// Call it from a migration of your own when you rename a context's tables. It runs on the
 /// migration's connection, whatever [`ContextTables::connection`] says.
@@ -147,6 +147,8 @@ impl ContextTables {
 ///
 /// Returns an error if two of the tables have the same name, or if the database refuses a
 /// statement, such as when a table already exists.
+///
+/// [`migration!`]: https://docs.rs/laravel-lamport/latest/lamport/macro.migration.html
 pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
     tables.check_distinct()?;
     let ContextTables {
