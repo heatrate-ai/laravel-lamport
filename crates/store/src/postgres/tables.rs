@@ -1,0 +1,203 @@
+//! The tables a context keeps its events in, and the migration that creates them.
+
+use std::fmt;
+
+use lamport_core::{ContextName, Error, Result};
+use laravel::db::{AssertSqlSafe, Transaction};
+
+/// The most bytes PostgreSQL keeps of an identifier.
+const MAX_TABLE_NAME_BYTES: usize = 63;
+
+/// The name of one of a context's tables, checked so that it is safe to put in SQL.
+///
+/// A table name starts with a lowercase letter or an underscore, holds only lowercase letters,
+/// digits, and underscores, and has at most 63 bytes, the most `PostgreSQL` keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableName(String);
+
+impl TableName {
+    /// Returns the table name `value`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if `value` breaks the rule for table names.
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        let mut bytes = value.bytes();
+        let starts_well = bytes
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase() || first == b'_');
+        let continues_well = bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if !(starts_well && continues_well) {
+            return Err(Error::Invalid(format!(
+                "a table name must start with a lowercase letter or an underscore and hold only \
+                 lowercase letters, digits, and underscores, not `{value}`"
+            )));
+        }
+        if value.len() > MAX_TABLE_NAME_BYTES {
+            return Err(Error::Invalid(format!(
+                "a table name must be at most {MAX_TABLE_NAME_BYTES} bytes, not {}",
+                value.len()
+            )));
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the table name as a string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for TableName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a context keeps its events: a database connection and the names of its tables.
+///
+/// Each context has tables of its own, and no table names a context. [`ContextTables::new`]
+/// gives the default names, `<context>_events` and so on; an application that renames a table
+/// sets its field.
+///
+/// # Examples
+///
+/// ```
+/// use lamport::{ContextName, ContextTables, TableName};
+///
+/// let billing = ContextName::new("billing")?;
+/// let tables = ContextTables {
+///     events: TableName::new("ledger")?,
+///     ..ContextTables::new(&billing)?
+/// };
+///
+/// assert_eq!(tables.events.as_str(), "ledger");
+/// assert_eq!(tables.tags.as_str(), "billing_tags");
+/// # Ok::<(), lamport::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextTables {
+    /// The database connection the tables are on. `None` is the application's default connection.
+    pub connection: Option<String>,
+    /// The events, one row per position.
+    pub events: TableName,
+    /// Each event's tags, one row per tag, which criteria are answered from.
+    pub tags: TableName,
+    /// The receipts of appends made under an identifier.
+    pub append_receipts: TableName,
+    /// One row: the position the next event gets, locked by each append.
+    pub head: TableName,
+}
+
+impl ContextTables {
+    /// Returns the default tables of `context`, on the default connection: `<context>_events`,
+    /// `<context>_tags`, `<context>_append_receipts`, and `<context>_head`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a default name breaks the rule for table names, as it does
+    /// when the context's name has an uppercase letter or is too long. Name the tables then.
+    pub fn new(context: &ContextName) -> Result<Self> {
+        let table = |suffix: &str| TableName::new(format!("{context}_{suffix}"));
+        Ok(Self {
+            connection: None,
+            events: table("events")?,
+            tags: table("tags")?,
+            append_receipts: table("append_receipts")?,
+            head: table("head")?,
+        })
+    }
+
+    /// Returns the table names, events first.
+    pub(crate) fn names(&self) -> [&TableName; 4] {
+        self.all()
+    }
+
+    /// Returns the table names, events first.
+    fn all(&self) -> [&TableName; 4] {
+        [&self.events, &self.tags, &self.append_receipts, &self.head]
+    }
+
+    /// Checks that no two tables share a name; the fields are public, so a caller can break it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] naming a table used twice.
+    fn check_distinct(&self) -> Result<()> {
+        let all = self.all();
+        for (index, table) in all.iter().enumerate() {
+            if all.iter().skip(index + 1).any(|other| other == table) {
+                return Err(Error::Invalid(format!(
+                    "a context's tables need names of their own; `{table}` is used twice"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Creates a context's tables, as the [`migration!`] macro does under their default names.
+///
+/// Call it from a migration of your own when you rename a context's tables. It runs on the
+/// migration's connection, whatever [`ContextTables::connection`] says.
+///
+/// # Errors
+///
+/// Returns an error if two of the tables have the same name, or if the database refuses a
+/// statement, such as when a table already exists.
+///
+/// [`migration!`]: https://docs.rs/laravel-lamport/latest/lamport/macro.migration.html
+pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    tables.check_distinct()?;
+    let ContextTables {
+        events,
+        tags,
+        append_receipts,
+        head,
+        ..
+    } = tables;
+    // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
+    // avoiding names other contexts' tables already use.
+    let statements = [
+        format!(
+            r#"CREATE TABLE "{head}" (
+                single boolean PRIMARY KEY DEFAULT true CHECK (single),
+                next_position bigint NOT NULL CHECK (next_position >= 0)
+            )"#
+        ),
+        format!(r#"INSERT INTO "{head}" (next_position) VALUES (0)"#),
+        format!(
+            r#"CREATE TABLE "{events}" (
+                position bigint PRIMARY KEY,
+                name text NOT NULL,
+                payload json NOT NULL,
+                tags jsonb NOT NULL,
+                recorded_at timestamptz NOT NULL
+            )"#
+        ),
+        format!(r#"CREATE INDEX ON "{events}" (name, position)"#),
+        format!(
+            r#"CREATE TABLE "{tags}" (
+                key text NOT NULL,
+                value text NOT NULL,
+                position bigint NOT NULL,
+                PRIMARY KEY (key, value, position)
+            )"#
+        ),
+        format!(
+            r#"CREATE TABLE "{append_receipts}" (
+                id text PRIMARY KEY,
+                first_position bigint NOT NULL,
+                next_position bigint NOT NULL,
+                written_at timestamptz NOT NULL
+            )"#
+        ),
+        format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
+    ];
+    for statement in statements {
+        tx.query(AssertSqlSafe(statement)).statement().await?;
+    }
+    Ok(())
+}

@@ -23,6 +23,8 @@ name = "commands"
 path = "tests/suite_commands.rs"
 
 [features]
+## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
+database-postgres = ["lamport_store/database-postgres"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = []
 
@@ -32,8 +34,9 @@ lamport_macros.workspace = true
 lamport_store.workspace = true
 
 [dev-dependencies]
-# The package's own tests use its test helpers.
-laravel-lamport = { path = ".", features = ["testing"] }
+# The package's own tests use its test helpers and the PostgreSQL engine.
+laravel = { workspace = true }
+laravel-lamport = { path = ".", features = ["database-postgres", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -58,8 +61,10 @@ readme = "README.md"
 # Internal crates, pinned exactly: they are published and versioned together.
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
+laravel = { package = "laravel-rust", version = "0.3", default-features = false, features = ["database-postgres"] }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
 serde = "1"
 serde_json = "1"

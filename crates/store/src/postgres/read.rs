@@ -1,0 +1,341 @@
+//! Reads: the events criteria select, with the head, in one statement.
+
+use std::fmt::Write as _;
+
+use lamport_core::{Criterion, Error, EventName, Payload, Position, Result, Selection, StoredEvent, Tag};
+
+use super::statement::{Statement, bigint, connection, storage};
+use super::tables::ContextTables;
+
+/// A row of a read: the head, then the event's columns, `None` when the head has no events.
+type Row = (i64, Option<i64>, Option<String>, Option<String>, Option<String>);
+
+/// Reads the events of a context that `criteria` select, from `from` on, at most `limit`.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored row
+/// does not decode.
+pub(crate) async fn read(
+    tables: &ContextTables,
+    criteria: &[Criterion],
+    from: Position,
+    limit: Option<usize>,
+) -> Result<Selection> {
+    let rows = statement(tables, criteria, from, limit)
+        .on(&connection(tables)?)
+        .select_as::<Row>()
+        .await
+        .map_err(storage)?;
+    selection(rows)
+}
+
+/// Builds the read.
+///
+/// The head row is joined to the events, so both come from one snapshot. When the criteria
+/// select something less than everything, the positions they select are found first, each
+/// criterion from an index that holds its matches in position order, and kept apart
+/// (`MATERIALIZED`), so that the events are looked up by the few positions found and never
+/// walked in search of them.
+fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, limit: Option<usize>) -> Statement {
+    let (head, events) = (&tables.head, &tables.events);
+    let mut read = Statement::default();
+    let from = read.integer(bigint(from.value()));
+    let limit = limit.map(|limit| read.integer(bigint(u64::try_from(limit).unwrap_or(u64::MAX))));
+
+    let inner = if Criterion::select_everything(criteria) {
+        let limited = match &limit {
+            Some(limit) => format!(" ORDER BY position LIMIT {limit}"),
+            None => " ORDER BY position".to_owned(),
+        };
+        format!(r#"SELECT position, name, payload, tags FROM "{events}" WHERE position >= {from}{limited}"#)
+    } else {
+        let matches: Vec<String> = criteria
+            .iter()
+            .map(|criterion| matches(&mut read, tables, criterion, &from, limit.as_deref()))
+            .collect();
+        let ordered = match &limit {
+            Some(limit) => format!(" ORDER BY u.position LIMIT {limit}"),
+            None => " ORDER BY u.position".to_owned(),
+        };
+        format!(
+            r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN "{events}" v ON v.position = m.position"#,
+            matches.join(" UNION ")
+        )
+    };
+    read.sql = format!(
+        r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
+    );
+    read
+}
+
+/// Returns a parenthesized subquery of the positions from `from` on that `criterion` selects,
+/// in position order and at most `limit` of them; `from` and `limit` are placeholders.
+///
+/// It starts from an index that holds the matches in position order: the tags of the
+/// criterion's first tag, or the events of its names. The criterion must ask for something.
+pub(super) fn matches(
+    statement: &mut Statement,
+    tables: &ContextTables,
+    criterion: &Criterion,
+    from: &str,
+    limit: Option<&str>,
+) -> String {
+    let (events, tags) = (&tables.events, &tables.tags);
+    let (mut sql, alias) = if let Some((first, others)) = criterion.tags.split_first() {
+        let (key, value) = (statement.text(first.key.as_str()), statement.text(first.value.as_str()));
+        let mut sql = format!(
+            r#"(SELECT t.position FROM "{tags}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#
+        );
+        for tag in others {
+            let (key, value) = (statement.text(tag.key.as_str()), statement.text(tag.value.as_str()));
+            let _ = write!(
+                sql,
+                r#" AND EXISTS (SELECT 1 FROM "{tags}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#
+            );
+        }
+        if !criterion.names.is_empty() {
+            let names = names(statement, &criterion.names);
+            let _ = write!(
+                sql,
+                r#" AND EXISTS (SELECT 1 FROM "{events}" n WHERE n.position = t.position AND n.name IN ({names}))"#
+            );
+        }
+        (sql, "t")
+    } else {
+        let names = names(statement, &criterion.names);
+        (
+            format!(r#"(SELECT n.position FROM "{events}" n WHERE n.name IN ({names}) AND n.position >= {from}"#),
+            "n",
+        )
+    };
+    if let Some(limit) = limit {
+        let _ = write!(sql, " ORDER BY {alias}.position LIMIT {limit}");
+    }
+    sql.push(')');
+    sql
+}
+
+/// Binds each of `names` and returns their placeholders, separated by commas.
+fn names(read: &mut Statement, names: &[EventName]) -> String {
+    names
+        .iter()
+        .map(|name| read.text(name.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Decodes the rows of a read.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`] if there is no row, as the head table always has one, or if a
+/// row does not decode.
+fn selection(rows: Vec<Row>) -> Result<Selection> {
+    let Some(&(head, ..)) = rows.first() else {
+        return Err(Error::Internal("the context's head table has no row".to_owned()));
+    };
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (_, Some(position), Some(name), Some(payload), Some(tags)) = row else {
+            continue;
+        };
+        events.push(stored(position, name, &payload, &tags)?);
+    }
+    Ok(Selection {
+        head: Position::new(
+            u64::try_from(head).map_err(|error| Error::Internal(format!("the head is negative: {error}")))?,
+        ),
+        events,
+    })
+}
+
+/// Decodes one stored event. Tags are stored as a JSON array of `[key, value]` pairs, in order.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`] if a column does not decode; the message never quotes the
+/// payload.
+fn stored(position: i64, name: String, payload: &str, tags: &str) -> Result<StoredEvent> {
+    let internal = |what: &str, error: &dyn std::fmt::Display| {
+        Error::Internal(format!(
+            "the stored {what} of position {position} do not decode: {error}"
+        ))
+    };
+    let pairs: Vec<(String, String)> = serde_json::from_str(tags).map_err(|error| internal("tags", &error))?;
+    Ok(StoredEvent {
+        position: Position::new(u64::try_from(position).map_err(|error| internal("position", &error))?),
+        name: EventName::new(name).map_err(|error| internal("name", &error))?,
+        tags: pairs
+            .into_iter()
+            .map(|(key, value)| Tag::new(key, value))
+            .collect::<Result<_>>()
+            .map_err(|error| internal("tags", &error))?,
+        payload: Payload::from_json(payload).map_err(|error| internal("payload", &error))?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use lamport_core::{ContextName, Criterion, Error, EventName, Position, Tag};
+
+    use super::{selection, statement};
+    use crate::postgres::statement::Bind;
+    use crate::postgres::tables::ContextTables;
+
+    fn tables() -> ContextTables {
+        ContextTables::new(&ContextName::new("billing").unwrap()).unwrap()
+    }
+
+    fn criterion(names: &[&str], tags: &[(&str, &str)]) -> Criterion {
+        Criterion {
+            names: names.iter().map(|name| EventName::new(*name).unwrap()).collect(),
+            tags: tags
+                .iter()
+                .map(|(key, value)| Tag::new(*key, *value).unwrap())
+                .collect(),
+        }
+    }
+
+    fn text(value: &str) -> Bind {
+        Bind::Text(value.to_owned())
+    }
+
+    const HEAD: &str = r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "billing_head" h LEFT JOIN LATERAL ("#;
+    const TAIL: &str = ") e ON true ORDER BY e.position";
+
+    #[test]
+    fn reading_everything_walks_the_events_in_order() {
+        let read = statement(&tables(), &[], Position::new(3), Some(10));
+
+        assert_eq!(
+            read.sql,
+            format!(
+                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position LIMIT $2::bigint{TAIL}"#
+            )
+        );
+        assert_eq!(read.binds, [Bind::Integer(3), Bind::Integer(10)]);
+        let unlimited = statement(&tables(), &[criterion(&[], &[])], Position::ZERO, None);
+        assert_eq!(
+            unlimited.sql,
+            format!(
+                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position{TAIL}"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_tagged_criterion_starts_from_its_first_tag_and_requires_the_rest() {
+        let read = statement(
+            &tables(),
+            &[criterion(
+                &["CourseDefined", "StudentSubscribed"],
+                &[("course", "c1"), ("student", "s1")],
+            )],
+            Position::ZERO,
+            Some(5),
+        );
+
+        assert_eq!(
+            read.sql,
+            format!(
+                "{HEAD}WITH matches AS MATERIALIZED (SELECT u.position FROM (\
+                 (SELECT t.position FROM \"billing_tags\" t WHERE t.key = $3::text AND t.value = $4::text AND t.position >= $1::bigint \
+                 AND EXISTS (SELECT 1 FROM \"billing_tags\" o WHERE o.position = t.position AND o.key = $5::text AND o.value = $6::text) \
+                 AND EXISTS (SELECT 1 FROM \"billing_events\" n WHERE n.position = t.position AND n.name IN ($7::text, $8::text)) \
+                 ORDER BY t.position LIMIT $2::bigint)\
+                 ) u ORDER BY u.position LIMIT $2::bigint) \
+                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+            )
+        );
+        assert_eq!(
+            read.binds,
+            [
+                Bind::Integer(0),
+                Bind::Integer(5),
+                text("course"),
+                text("c1"),
+                text("student"),
+                text("s1"),
+                text("CourseDefined"),
+                text("StudentSubscribed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn criteria_without_tags_start_from_the_names_and_join_with_union() {
+        let read = statement(
+            &tables(),
+            &[criterion(&["CourseDefined"], &[]), criterion(&[], &[("course", "c2")])],
+            Position::new(7),
+            None,
+        );
+
+        assert_eq!(
+            read.sql,
+            format!(
+                "{HEAD}WITH matches AS MATERIALIZED (SELECT u.position FROM (\
+                 (SELECT n.position FROM \"billing_events\" n WHERE n.name IN ($2::text) AND n.position >= $1::bigint) \
+                 UNION (SELECT t.position FROM \"billing_tags\" t WHERE t.key = $3::text AND t.value = $4::text AND t.position >= $1::bigint)\
+                 ) u ORDER BY u.position) \
+                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+            )
+        );
+        assert_eq!(
+            read.binds,
+            [Bind::Integer(7), text("CourseDefined"), text("course"), text("c2")]
+        );
+    }
+
+    #[test]
+    fn rows_decode_into_the_head_and_the_events_with_their_tags_in_order() {
+        let selected = selection(vec![
+            (
+                9,
+                Some(2),
+                Some("A".into()),
+                Some(r#"{"x": 1}"#.into()),
+                Some(r#"[["course", "c1"], ["student", "s1"]]"#.into()),
+            ),
+            (9, Some(4), Some("B".into()), Some("{}".into()), Some("[]".into())),
+        ])
+        .unwrap();
+
+        assert_eq!(selected.head, Position::new(9));
+        let event = &selected.events[0];
+        assert_eq!(
+            (event.position, event.name.as_str(), event.payload.as_json()),
+            (Position::new(2), "A", r#"{"x": 1}"#)
+        );
+        assert_eq!(
+            event.tags,
+            [Tag::new("course", "c1").unwrap(), Tag::new("student", "s1").unwrap()]
+        );
+        assert_eq!(selected.events[1].position, Position::new(4));
+
+        let nothing = selection(vec![(3, None, None, None, None)]).unwrap();
+        assert_eq!((nothing.head, nothing.events.len()), (Position::new(3), 0));
+    }
+
+    #[test]
+    fn rows_that_do_not_decode_are_internal_errors() {
+        assert_eq!(
+            selection(Vec::new()),
+            Err(Error::Internal("the context's head table has no row".to_owned()))
+        );
+        let Err(Error::Internal(message)) = selection(vec![(
+            1,
+            Some(0),
+            Some("A".into()),
+            Some("{}".into()),
+            Some("{}".into()),
+        )]) else {
+            panic!("expected an internal error");
+        };
+        assert!(
+            message.starts_with("the stored tags of position 0 do not decode"),
+            "{message}"
+        );
+    }
+}

@@ -1,13 +1,23 @@
 //! [`Store`], the handle applications read and append through.
 
+#[cfg(feature = "database-postgres")]
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
+#[cfg(feature = "database-postgres")]
+use lamport_core::Error;
 use lamport_core::{Append, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
+
+#[cfg(feature = "database-postgres")]
+use crate::postgres::{self, ContextTables};
 
 /// The engine a store runs on. Callers never see which one it is.
 #[derive(Debug, Clone)]
 enum Engine {
     Memory(Arc<MemoryEngine>),
+    #[cfg(feature = "database-postgres")]
+    Postgres(Arc<HashMap<ContextName, ContextTables>>),
 }
 
 /// The event store: reads events by criteria and appends events under conditions.
@@ -28,6 +38,60 @@ impl Store {
         }
     }
 
+    /// Returns a store on `PostgreSQL` that keeps each of `contexts` in its own tables.
+    ///
+    /// A context the store was not given is refused when it is read or appended to. The tables
+    /// must exist: [`migration!`](https://docs.rs/laravel-lamport) creates them.
+    ///
+    /// Two contexts must not share a table. Tables are told apart by connection name, so build
+    /// the store inside the application: there, a context on the default connection counts as
+    /// on that connection's name. Two connection names for one database are not detected.
+    ///
+    /// Appends to a context take turns on a lock, which needs `READ COMMITTED`, PostgreSQL's
+    /// default isolation level. Under `REPEATABLE READ` or `SERIALIZABLE`, an append that waits
+    /// for another fails with [`Error::Storage`](lamport_core::Error::Storage), SQLSTATE 40001.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lamport::{ContextName, ContextTables, Store};
+    ///
+    /// let billing = ContextName::new("billing")?;
+    /// let store = Store::postgres([
+    ///     (ContextName::default(), ContextTables::new(&ContextName::default())?),
+    ///     (billing.clone(), ContextTables::new(&billing)?),
+    /// ])?;
+    /// # Ok::<(), lamport::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a context is given twice, or if two tables, of one context or
+    /// of two, have the same name on the same connection.
+    #[cfg(feature = "database-postgres")]
+    pub fn postgres(contexts: impl IntoIterator<Item = (ContextName, ContextTables)>) -> Result<Self> {
+        let mut configured = HashMap::new();
+        let mut claimed = HashSet::new();
+        let default = default_connection_name();
+        for (context, tables) in contexts {
+            if configured.contains_key(&context) {
+                return Err(Error::Invalid(format!("the context `{context}` is given twice")));
+            }
+            for table in tables.names() {
+                let connection = tables.connection.as_ref().or(default.as_ref());
+                if !claimed.insert((connection.cloned(), table.clone())) {
+                    return Err(Error::Invalid(format!(
+                        "the table `{table}` is used by two contexts, or twice by one"
+                    )));
+                }
+            }
+            configured.insert(context, tables);
+        }
+        Ok(Self {
+            engine: Engine::Postgres(Arc::new(configured)),
+        })
+    }
+
     /// Reads the events of `context` that `criteria` select, from position `from` on, at most
     /// `limit` of them, with the context's head.
     ///
@@ -38,6 +102,11 @@ impl Store {
     /// # Errors
     ///
     /// Returns an error if the engine fails to read.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.read", skip_all, fields(context = %context, criteria = criteria.len(), from = %from))]
     pub async fn read(
         &self,
@@ -48,24 +117,94 @@ impl Store {
     ) -> Result<Selection> {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.read(context, criteria, from, limit)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::read(tables(contexts, context)?, criteria, from, limit).await,
         }
     }
 
     /// Appends events to `context`, unless the append's condition fails.
     ///
     /// The events get consecutive positions from the context's head. An append with an
-    /// identifier is made at most once: repeated, it is answered with the positions it got the
-    /// first time.
+    /// identifier is made at most once while its receipt is kept: repeated, it is answered with
+    /// the positions it got the first time. See [`Store::prune_receipts`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
     /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.append", skip_all, fields(context = %context, events = append.events.len()))]
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         match &self.engine {
             Engine::Memory(engine) => engine.append(context, append),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
         }
     }
+
+    /// Removes the append receipts older than `window` from every context, and returns how many.
+    ///
+    /// Once its receipt is gone, an append repeated under its identifier is appended again.
+    /// Keep the window longer than any append may be retried. Age is measured by Laravel's clock,
+    /// so this needs an application. The memory engine keeps its receipts for the life of the
+    /// process and removes none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time Laravel's clock holds, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.prune_receipts", skip_all)]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine prunes")
+    )]
+    pub async fn prune_receipts(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(_) => Ok(0),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the receipt window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_receipts(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
+        }
+    }
+}
+
+/// Returns the tables of `context`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the store was not given the context.
+#[cfg(feature = "database-postgres")]
+fn tables<'a>(contexts: &'a HashMap<ContextName, ContextTables>, context: &ContextName) -> Result<&'a ContextTables> {
+    contexts
+        .get(context)
+        .ok_or_else(|| Error::Invalid(format!("the context `{context}` is not configured")))
+}
+
+/// Returns the name of the default connection, inside an application whose default connection
+/// is registered.
+#[cfg(feature = "database-postgres")]
+fn default_connection_name() -> Option<String> {
+    laravel::context::Context::current()?;
+    laravel::db::default_connection()
+        .ok()
+        .map(|connection| connection.name().to_owned())
 }

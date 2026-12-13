@@ -42,7 +42,8 @@ Laravel for Rust's layout:
 2. Use `/tdd-task` for every behavior change. Rust specifics for it:
    - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.
      `slow` tests (PostgreSQL, Docker, trybuild) need `--ignore-default-filter` or `--profile ci`;
-     the gate runs them.
+     the gate runs them. PostgreSQL tests need the demo's database running
+     (`docker compose up -d` in `../laravel-lamport-demo`) or `LAMPORT_TEST_DATABASE_URL`.
    - RED means an assertion failure. Stub with a wrong value or `unsupported!(..)`; never
      `todo!()`, which the lints deny.
    - The end-to-end layer is the demo app's HTTP tests (`#[laravel::test]` in
