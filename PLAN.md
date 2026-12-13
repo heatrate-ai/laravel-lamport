@@ -452,9 +452,10 @@ tests them with the user-facing helpers.
       `concurrently` test on Postgres uses a committed test database (D22): a connection to the
       server's `postgres` database, from an app without `refresh_database` (`testing::committing()`),
       since `migration!()` follows the config and would build shared test slots with the race's tables.
-- [ ] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
-      `docs/testing.md`, `docs/configuration.md`. `docs/testing.md` warns that a test app whose
-      Lamport config names other tables must not use `refresh_database`.
+- [x] **3.6 Guides:** `docs/installation.md`, `docs/events.md`, `docs/commands.md`,
+      `docs/testing.md`, `docs/configuration.md`, linked from the README. `docs/testing.md` warns
+      that a test app whose Lamport config names other tables must not use `refresh_database`.
+      *Check:* the guides' examples compile and pass against the demo's courses domain.
 
 **Exit:** the demo holds the capacity rule under `concurrently` on both stores.
 

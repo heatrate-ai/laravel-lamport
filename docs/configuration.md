@@ -1,0 +1,111 @@
+# Configuration
+
+- [Introduction](#introduction)
+- [Environment variables](#environment-variables)
+- [The store](#the-store)
+- [Contexts](#contexts)
+    - [Declaring contexts](#declaring-contexts)
+    - [Tables and connections](#tables-and-connections)
+    - [Migrating a context](#migrating-a-context)
+- [Conflict retries](#conflict-retries)
+- [Append receipts](#append-receipts)
+- [Checks at boot](#checks-at-boot)
+
+<a name="introduction"></a>
+## Introduction
+
+`LamportServiceProvider` reads Lamport's configuration from the environment into the `lamport::config::Lamport` section. Most applications need nothing beyond the defaults: one context named `lamport`, kept in `PostgreSQL` on the default database connection.
+
+<a name="environment-variables"></a>
+## Environment variables
+
+| Variable | Default | Sets |
+| --- | --- | --- |
+| `LAMPORT_STORE` | `postgres` | Where events are kept: `postgres` or `memory` |
+| `LAMPORT_CONTEXT` | `lamport` | The default context's name |
+| `LAMPORT_CONNECTION` | the default connection | The default context's database connection |
+| `LAMPORT_EVENTS_TABLE` | `<context>_events` | The default context's events table |
+| `LAMPORT_TAGS_TABLE` | `<context>_tags` | Its tags table |
+| `LAMPORT_APPEND_RECEIPTS_TABLE` | `<context>_append_receipts` | Its append receipts table |
+| `LAMPORT_HEAD_TABLE` | `<context>_head` | Its head table |
+| `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
+| `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
+
+A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the application from starting, with every other invalid variable listed alongside it.
+
+<a name="the-store"></a>
+## The store
+
+With `LAMPORT_STORE=postgres`, the default, events are kept in `PostgreSQL`, which needs the package's `database-postgres` feature. Appends take turns on a lock that needs `READ COMMITTED`, `PostgreSQL`'s default isolation level; under `REPEATABLE READ` or `SERIALIZABLE`, an append that waits for another fails.
+
+With `LAMPORT_STORE=memory`, events are kept in the application's process and are gone when it exits. Use it for development without a database; tests [fake the store](testing.md#faking-the-store) instead.
+
+<a name="contexts"></a>
+## Contexts
+
+A context is a set of tables of its own, the way a database connection is a database of its own. Events in one context never see events in another, and each context has its own positions, starting at zero. Commands run in the default context unless they [name another](commands.md#running-in-another-context).
+
+<a name="declaring-contexts"></a>
+### Declaring contexts
+
+Contexts beyond the default one are declared in code. In `src/app.rs`, change Lamport's section in `with_config`:
+
+```rust
+use lamport::config::Lamport;
+
+Application::configure()
+    .with_providers(|providers| {
+        providers.add(LamportServiceProvider);
+    })
+    .with_config(|config, env| {
+        config.section_mut::<Lamport>().add_context(env, "billing");
+    })
+```
+
+`add_context` returns the context's settings, so you may change them in code too:
+
+```rust
+config.section_mut::<Lamport>().add_context(env, "billing").events_table = "ledger".to_owned();
+```
+
+<a name="tables-and-connections"></a>
+### Tables and connections
+
+A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, and `<context>_head`, on the default connection. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
+
+A table name starts with a lowercase letter or an underscore, holds only lowercase letters, digits, and underscores, and has at most 63 bytes. A context whose name breaks that rule, such as `eu-shop`, needs its tables named.
+
+<a name="migrating-a-context"></a>
+### Migrating a context
+
+Add a migration for each declared context, naming it:
+
+```rust
+// database/migrations/2026_12_13_000001_create_billing_tables.rs
+lamport::migration!("billing");
+```
+
+The migration creates the tables the configuration names for that context, on the migration's own connection. It fails for a context the configuration doesn't declare. For a context on another connection, write the migration with `lamport::create_context_tables`, running it on that connection.
+
+<a name="conflict-retries"></a>
+## Conflict retries
+
+A command appends on condition that nothing its criteria select was appended since it read. When another request appended first, the command runs again, reading what is there now, up to `LAMPORT_CONFLICT_RETRIES` more times. If its condition fails on every run, it fails with a [conflict](commands.md#errors).
+
+<a name="append-receipts"></a>
+## Append receipts
+
+A command run with an [idempotency key](commands.md#idempotency-keys) leaves a receipt, so a repeat of the request is answered without running the command again. The provider schedules `lamport:prune-receipts` daily, which removes the receipts older than `LAMPORT_RECEIPT_WINDOW` days; after that, a repeat runs the command again. Keep the window longer than any client retries a request. The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. The memory store keeps its receipts until the process exits.
+
+<a name="checks-at-boot"></a>
+## Checks at boot
+
+The application refuses to boot, naming the problem, when:
+
+- a context's name or a table name breaks its rule,
+- two tables on one connection have the same name, in one context or two,
+- the default context is not declared, such as after changing `default_context` in code,
+- `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
+- two registered commands have the same name.
+
+The table checks apply under the memory store too, so a configuration that would fail on `PostgreSQL` fails in development first.

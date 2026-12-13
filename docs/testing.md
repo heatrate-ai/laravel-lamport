@@ -1,0 +1,178 @@
+# Testing
+
+- [Introduction](#introduction)
+- [Testing a command](#testing-a-command)
+- [Faking the store](#faking-the-store)
+    - [Given events](#given-events)
+    - [Assertions](#assertions)
+- [Running commands in tests](#running-commands-in-tests)
+- [Racing commands](#racing-commands)
+- [Testing on PostgreSQL](#testing-on-postgresql)
+
+<a name="introduction"></a>
+## Introduction
+
+Lamport's test helpers live in `lamport::testing`, behind the `testing` feature. Enable it in your tests only:
+
+```toml
+[dev-dependencies]
+laravel-lamport = { version = "0.1", features = ["database-postgres", "testing"] }
+```
+
+The helpers panic when an expectation fails, as `assert!` does, with a message that lists what was appended instead.
+
+<a name="testing-a-command"></a>
+## Testing a command
+
+To test a command's decision on its own, without an application, describe a scenario: the events that exist, the command, and what it should decide.
+
+```rust
+use lamport::Events;
+use lamport::testing::Scenario;
+
+#[test]
+fn a_full_course_refuses_another_student() {
+    Scenario::given(
+        Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 })
+            .and(&StudentSubscribed { course: "rust-101".into(), student: "ada".into() }),
+    )
+    .when(Subscribe { course: "rust-101".into(), student: "grace".into() })
+    .then_rejected(SubscriptionRefused::Full("rust-101".into()));
+}
+
+#[test]
+fn a_student_takes_a_free_seat() {
+    Scenario::given(Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 }))
+        .when(Subscribe { course: "rust-101".into(), student: "ada".into() })
+        .then_appended(Events::one(&StudentSubscribed {
+            course: "rust-101".into(),
+            student: "ada".into(),
+        }));
+}
+```
+
+The command sees only the given events its criteria select, as it would against the store. So if a decision depends on an event the criteria miss, the test fails rather than passing on an event production would never show the command.
+
+The scenario also checks that each event the command appends is selected by the command's own criteria: otherwise the next run of the command wouldn't see it, which is usually a bug. Where it is intended, such as an event that only other parts of the application react to, call `allow_outside_boundary()` before `when`.
+
+`then_rejected` needs the rejection to implement `PartialEq`.
+
+<a name="faking-the-store"></a>
+## Faking the store
+
+In a test of the application, such as an HTTP test, call `fake` to swap the event store for an empty one in memory:
+
+```rust
+use lamport::testing::fake;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn a_student_subscribes(app: Application) {
+    let lamport = fake(&app);
+
+    app.post("/api/courses")
+        .json(json!({ "course": "rust-101", "capacity": 2 }))
+        .await
+        .assert_created();
+    app.post("/api/courses/rust-101/subscriptions")
+        .json(json!({ "student": "ada" }))
+        .await
+        .assert_created();
+
+    lamport.assert_appended_tagged("student", "ada");
+}
+```
+
+The fake keeps events for the test alone and needs no database or migrations.
+
+<a name="given-events"></a>
+### Given events
+
+To start from events that already exist, append them with `given` before the test acts:
+
+```rust
+let lamport = fake(&app);
+lamport.given(Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 }));
+```
+
+Given events are not counted as appended, so the assertions see only what the application did.
+
+<a name="assertions"></a>
+### Assertions
+
+| Method | Checks that the application appended |
+| --- | --- |
+| `assert_appended::<E>()` | an `E` |
+| `assert_appended_where::<E>(predicate)` | an `E` for which `predicate` returns `true` |
+| `assert_appended_tagged(key, value)` | an event tagged `key`=`value` |
+| `assert_nothing_appended()` | nothing |
+
+Each returns the fake, so assertions chain. `appended()` returns the appended events themselves, for any other check:
+
+```rust
+lamport
+    .assert_appended_where::<CourseDefined>(|defined| defined.capacity == 2)
+    .assert_appended_tagged("student", "ada");
+assert_eq!(lamport.appended().len(), 2);
+```
+
+<a name="running-commands-in-tests"></a>
+## Running commands in tests
+
+To run a command against the application's store without a route, use `lamport_command` from the `RunsCommands` trait:
+
+```rust
+use lamport::testing::RunsCommands;
+
+app.lamport_command(Subscribe { course: "rust-101".into(), student: "ada".into() })
+    .await
+    .assert_succeeded();
+app.lamport_command(Subscribe { course: "rust-101".into(), student: "ada".into() })
+    .await
+    .assert_rejected(&SubscriptionRefused::AlreadySubscribed {
+        course: "rust-101".into(),
+        student: "ada".into(),
+    });
+```
+
+The run takes `.context(name)` and `.idempotency_key(key)` as `lamport::execute` does, and its result offers `assert_succeeded`, `assert_rejected`, `assert_deduplicated`, and `result()` for the `Result` itself.
+
+<a name="racing-commands"></a>
+## Racing commands
+
+A rule such as a course's capacity must hold when requests race. `concurrently` awaits HTTP requests, or command runs, together and returns their responses in order:
+
+```rust
+use lamport::testing::concurrently;
+
+let responses = concurrently(["ada", "grace", "linus"].map(|student| {
+    app.post("/api/courses/rust-101/subscriptions").json(json!({ "student": student }))
+}))
+.await;
+
+let subscribed = responses.iter().filter(|response| response.status() == 201).count();
+assert_eq!(subscribed, 1);
+```
+
+On the fake, the runs interleave in one process. On `PostgreSQL`, each takes a connection of its own and they meet at the database, as requests in production do.
+
+<a name="testing-on-postgresql"></a>
+## Testing on PostgreSQL
+
+Tests that don't fake the store keep events in `PostgreSQL`, and need Lamport's [migration](installation.md#creating-the-tables) in your application's migrations. With Laravel's `refresh_database`, each test borrows a test database and runs in a transaction that rolls back, so events never outlive the test.
+
+A test that races requests on `PostgreSQL` needs its appends to commit: inside one test's transaction, the racing runs can't meet as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables`.
+
+That application must not use `refresh_database`. Lamport's migration creates the tables the configuration names, so a test application that names other tables would build a shared test database with those tables in place of the usual ones, and other tests that borrow it would miss theirs.
+
+A suite can run on both stores by faking only when asked to:
+
+```rust
+/// Fakes Lamport's store, unless the tests run with `LAMPORT_STORE=postgres`.
+fn lamport(app: &Application) -> Option<StoreFake> {
+    let on_postgres = std::env::var("LAMPORT_STORE").is_ok_and(|store| store == "postgres");
+    (!on_postgres).then(|| fake(app))
+}
+```
+
+Tests written this way check statuses and responses, which hold on both stores, and use the fake's assertions only when they have one.

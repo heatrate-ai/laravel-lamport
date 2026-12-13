@@ -10,6 +10,14 @@ PostgreSQL.
 
 Lamport is in early development and not yet published.
 
+## Documentation
+
+- [Installation](docs/installation.md)
+- [Events](docs/events.md)
+- [Commands](docs/commands.md)
+- [Testing](docs/testing.md)
+- [Configuration](docs/configuration.md)
+
 ## License
 
 Lamport for Laravel is open-sourced software licensed under the [MIT license](LICENSE.md).
