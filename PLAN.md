@@ -71,6 +71,7 @@ output.
 | D23 | All store SQL is built at run time, since a context's table names come from configuration: table names are checked and quoted, never bound; every value is bound (`connection.query(AssertSqlSafe(sql)).bind(..)`) with an explicit cast, as Postgres leaves bound strings untyped. Each context's statements are built once, when its tables are resolved | Spike 0.3 showed runtime SQL works and that `db::raw!` can't build a whole statement; `db::query!` takes its SQL at compile time, so it can't name a configured table |
 | D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
+| D27 | `Store::prune_receipts(window)` removes the receipts older than the window, by Laravel's clock, from every context; an append repeated after its receipt is gone is made again. The memory engine keeps its receipts for the life of the process. The provider schedules pruning daily with the configured window (`LAMPORT_RECEIPT_WINDOW`, default 7 days) | `laravel::now()` panics outside an application, and `crates/core` has no Laravel dependency (D15), so stamping memory receipts would tie `Store::memory()` and `Scenario` to an app; a test's memory store does not live long enough to need pruning. The schedule and the window are configuration, which the provider owns |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -376,8 +377,14 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       read bound the model test fails, naming the operation where the engines differ.
 - [ ] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`): appends per
       second on one context, with and without conditions. Record the numbers here (M-HOTPATH).
-- [ ] **2.7 Receipt pruning.** A scheduled task removes receipts older than the configured window.
-      *Test (time travel):* a receipt inside the window still deduplicates; one outside it is gone.
+- [x] **2.7 Receipt pruning (D27).** `Store::prune_receipts(window)` deletes, in each context,
+      the receipts written before `laravel::now() - window` (`postgres/prune.rs`, one bound
+      `DELETE` on the `written_at` index) and returns how many; on memory it removes none.
+      `// ponytail: one DELETE per context; batch by written_at ranges if it grows too large`.
+      Scheduling it moves to 3.1, with the window's configuration.
+      *Tests:* with time travel, a receipt inside the window still deduplicates, one outside it
+      is gone and its append is made again, across two contexts; the memory engine keeps its
+      receipts.
 
 **Exit:** the contract suite and the model test pass on both engines; the concurrency test
 passes 100 times in a row; the baseline numbers are recorded.
@@ -391,7 +398,8 @@ tests them with the user-facing helpers.
       `Section` (`LAMPORT_STORE`, `LAMPORT_CONTEXT`, conflict retries) and each context's
       connection and table names (`LAMPORT_<CONTEXT>_CONNECTION`, `..._EVENTS_TABLE`, and so
       on), with the defaults of D13. The boot check
-      also refuses a table name that breaks the rule, or one claimed by two contexts. Registers `Store` as a
+      also refuses a table name that breaks the rule, or one claimed by two contexts. The
+      provider schedules `Store::prune_receipts` daily with `LAMPORT_RECEIPT_WINDOW` (D27). Registers `Store` as a
       singleton chosen from config, and the migrations under `database-postgres`. A boot check
       fails if `postgres` is selected without the feature, or on duplicate command or processor
       names.

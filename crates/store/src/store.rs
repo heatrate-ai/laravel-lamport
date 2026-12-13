@@ -3,6 +3,7 @@
 #[cfg(feature = "database-postgres")]
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
@@ -109,8 +110,8 @@ impl Store {
     /// Appends events to `context`, unless the append's condition fails.
     ///
     /// The events get consecutive positions from the context's head. An append with an
-    /// identifier is made at most once: repeated, it is answered with the positions it got the
-    /// first time.
+    /// identifier is made at most once while its receipt is kept: repeated, it is answered with
+    /// the positions it got the first time. See [`Store::prune_receipts`].
     ///
     /// # Errors
     ///
@@ -123,6 +124,40 @@ impl Store {
             Engine::Memory(engine) => engine.append(context, append),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
+        }
+    }
+
+    /// Removes the append receipts older than `window` from every context, and returns how many.
+    ///
+    /// Once its receipt is gone, an append repeated under its identifier is appended again.
+    /// Keep the window longer than any append may be retried. Age is measured by Laravel's clock,
+    /// so this needs an application. The memory engine keeps its receipts for the life of the
+    /// process and removes none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time Laravel's clock holds, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    #[tracing::instrument(name = "lamport.prune_receipts", skip_all)]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine prunes")
+    )]
+    pub async fn prune_receipts(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(_) => Ok(0),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the receipt window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_receipts(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
         }
     }
 }
