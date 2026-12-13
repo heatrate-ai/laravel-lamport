@@ -375,8 +375,20 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       must give the same answers, payloads compared as JSON values. Both passed first time;
       without the head lock the race test fails on a duplicate position, and with an off-by-one
       read bound the model test fails, naming the operation where the engines differ.
-- [ ] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`): appends per
-      second on one context, with and without conditions. Record the numbers here (M-HOTPATH).
+- [x] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`; run with
+      `cargo bench -p laravel-lamport-store`). One appender appends one tagged event per append
+      to context `bench` in database `lamport_bench` (created if missing, its tables dropped
+      before and after), each append its own committed transaction.
+      Baseline, 2026-12-13, Apple M4 Pro, PostgreSQL 19 in Docker (`postgres:19-alpine`,
+      `synchronous_commit = on`) on 127.0.0.1:5433:
+
+      | Append | Time per append (95% interval) | Appends per second |
+      | --- | --- | --- |
+      | Unconditional | 1.216 ms (1.206 to 1.227) | 823 |
+      | Conditional on a fresh tag | 1.509 ms (1.498 to 1.522) | 663 |
+
+      The condition's `EXISTS` query is the extra round trip (about 0.3 ms). Both are bound by
+      round trips and the commit's flush, not by the SQL (M-HOTPATH).
 - [x] **2.7 Receipt pruning (D27).** `Store::prune_receipts(window)` deletes, in each context,
       the receipts written before `laravel::now() - window` (`postgres/prune.rs`, one bound
       `DELETE` on the `written_at` index) and returns how many; on memory it removes none.

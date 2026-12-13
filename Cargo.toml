@@ -64,6 +64,7 @@ lamport_store = { package = "laravel-lamport-store", path = "crates/store", vers
 laravel = { package = "laravel-rust", version = "0.3", default-features = false, features = ["database-postgres"] }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
 serde = "1"
 serde_json = "1"

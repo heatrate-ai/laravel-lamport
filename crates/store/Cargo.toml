@@ -21,8 +21,15 @@ serde_json = { workspace = true, optional = true }
 tracing.workspace = true
 
 [dev-dependencies]
-# The doc tests run against the facade, as applications write them (`scripts/rustdoc`).
+criterion.workspace = true
+# The doc tests and benchmarks run against the facade, as applications write them (`scripts/rustdoc`).
 lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres"] }
+laravel.workspace = true
+tokio.workspace = true
+
+[[bench]]
+name = "append"
+harness = false
 
 [lints]
 workspace = true
