@@ -1666,6 +1666,7 @@ name = "laravel-lamport"
 version = "0.1.0"
 dependencies = [
  "laravel-lamport",
+ "laravel-lamport-commands",
  "laravel-lamport-core",
  "laravel-lamport-macros",
  "laravel-lamport-store",
@@ -1676,6 +1677,16 @@ dependencies = [
  "tokio",
  "tracing",
  "trybuild",
+]
+
+[[package]]
+name = "laravel-lamport-commands"
+version = "0.1.0"
+dependencies = [
+ "laravel-lamport-core",
+ "laravel-lamport-store",
+ "laravel-rust",
+ "tracing",
 ]
 
 [[package]]

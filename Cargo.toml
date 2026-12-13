@@ -33,6 +33,7 @@ database-postgres = ["lamport_store/database-postgres", "laravel/database-postgr
 testing = []
 
 [dependencies]
+lamport_commands.workspace = true
 lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
@@ -65,6 +66,7 @@ readme = "README.md"
 
 [workspace.dependencies]
 # Internal crates, pinned exactly: they are published and versioned together.
+lamport_commands = { package = "laravel-lamport-commands", path = "crates/commands", version = "=0.1.0" }
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
 # The unreleased framework, for APIs past 0.3.0 such as `Registrar::builder` (D28).

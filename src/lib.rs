@@ -17,12 +17,17 @@
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 
 pub mod config;
+mod execute;
 mod foundation;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 #[doc(inline)]
+pub use execute::{Execution, execute};
+#[doc(inline)]
 pub use foundation::{LamportServiceProvider, prune_receipts};
+#[doc(inline)]
+pub use lamport_commands::{CommandError, Executed};
 
 #[doc(inline)]
 pub use lamport_core::{

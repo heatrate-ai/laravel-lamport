@@ -91,6 +91,13 @@ impl MemoryEngine {
         }
     }
 
+    /// Returns the positions the append made to `context` under `id` got, if there was one.
+    #[must_use]
+    pub fn receipt(&self, context: &ContextName, id: &AppendId) -> Option<Appended> {
+        let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        contexts.get(context)?.receipts.get(id).copied()
+    }
+
     /// Appends to `context`, as [`decide`] decides.
     ///
     /// # Errors

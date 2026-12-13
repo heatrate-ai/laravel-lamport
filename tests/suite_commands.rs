@@ -5,4 +5,6 @@
     reason = "tests and their helpers panic on failure by design"
 )]
 
+mod courses;
+mod execute;
 mod scenario;
