@@ -26,6 +26,10 @@ path = "tests/suite_commands.rs"
 name = "foundation"
 path = "tests/suite_foundation.rs"
 
+[[bench]]
+name = "execute"
+harness = false
+
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
 database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
@@ -43,6 +47,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 # The package's own tests use its test helpers and the PostgreSQL engine.
+criterion.workspace = true
 laravel = { workspace = true, features = ["database-postgres"] }
 laravel-lamport = { path = ".", features = ["database-postgres", "testing"] }
 proptest.workspace = true

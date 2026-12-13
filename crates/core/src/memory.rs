@@ -71,6 +71,9 @@ impl MemoryEngine {
             };
         };
         let everything = Criterion::select_everything(criteria);
+        // ponytail: scans every event from `from`, as the condition check does, so a read costs
+        // more as the context grows (about 0.6 ms at tens of thousands of events); index events
+        // by tag if a test or development store ever holds enough for that to matter.
         let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
         let events = stored
             .events

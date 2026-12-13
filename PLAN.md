@@ -456,6 +456,28 @@ tests them with the user-facing helpers.
       `docs/testing.md`, `docs/configuration.md`, linked from the README. `docs/testing.md` warns
       that a test app whose Lamport config names other tables must not use `refresh_database`.
       *Check:* the guides' examples compile and pass against the demo's courses domain.
+- [x] **3.7 Command benchmark** (criterion, `benches/execute.rs`; run with
+      `cargo bench -p laravel-lamport --bench execute`). `lamport::execute` through
+      `LamportServiceProvider`, one command at a time, each registering an entity of its own (it
+      reads no events, decides one, and appends it on condition), in context `bench` of database
+      `lamport_bench` on a connection that commits.
+      Baseline, 2026-12-13, Apple M4 Pro, PostgreSQL 19 in Docker, as the append baseline (2.6):
+
+      | Run | Time per command (95% interval) | Commands per second |
+      | --- | --- | --- |
+      | No key | 2.032 ms (2.017 to 2.049) | 492 |
+      | A new idempotency key | 2.675 ms (2.647 to 2.701) | 374 |
+      | A repeated key, answered from its receipt | 0.310 ms (0.308 to 0.312) | 3,227 |
+      | No key, memory store, fresh each sample | 9 µs (8.5 to 9.5) | about 110,000 |
+
+      A command is the read plus the conditional append: about 0.4 ms over the append alone
+      (1.61 ms conditional, rerun the same day; the 2.6 baseline measured 1.44 ms, and the Phase 2
+      code measured 1.68 ms that day, so the difference is the environment). A new key adds the
+      receipt check before deciding, one more round trip (about 0.3 ms), and the receipt's
+      write. The executor itself costs 9 µs: the rest is round trips and the commit's flush. The
+      memory store scans every event of a context on each read, so its time grows with the
+      context (0.6 ms per command at tens of thousands of events); it is for tests and
+      development (D8), and the scan is marked as a deliberate limit.
 
 **Exit:** the demo holds the capacity rule under `concurrently` on both stores.
 
@@ -522,8 +544,8 @@ Goal: read models that track their position, update exactly once, and can be rep
 
 ## Phase 6: Hardening and the first release
 
-- [ ] Benchmarks again, compared with the Phase 2 baseline. Decide on group commit from the
-      numbers, not before.
+- [ ] Benchmarks again, compared with the Phase 2 append baseline (2.6) and the Phase 3
+      command baseline (3.7). Decide on group commit from the numbers, not before.
 - [ ] Metrics (append latency, conflicts, inbox depth, processor lag) alongside the existing spans.
 - [ ] CI (`.github/workflows/ci.yml`, with the `github-actions` skill) as soon as the repo has a
       remote: the full gate, nextest `ci` profile with Postgres, doctests, `cargo deny`,
