@@ -15,7 +15,17 @@ mod slow {
         const NAMES: [&str; 3] = ["A", "B", "C"];
         const KEYS: [&str; 2] = ["k", "j"];
         const VALUES: [&str; 2] = ["1", "2"];
-        const PAYLOADS: [&str; 3] = ["{}", r#"{"a":1}"#, r#"{"b":[1,2],"a":"x"}"#];
+        /// Payloads that are equal as JSON values but written differently, so the engines must
+        /// keep their text (D11).
+        const PAYLOADS: [&str; 7] = [
+            "{}",
+            r#"{"a":1}"#,
+            r#"{ "a": 1 }"#,
+            r#"{"a":1e0}"#,
+            r#"{"b":[1,2],"a":"x"}"#,
+            r#"{"a":"x","b":[1,2]}"#,
+            r#"{"s":"\u0000"}"#,
+        ];
         const IDS: [&str; 2] = ["i1", "i2"];
 
         /// A tag as indexes into `KEYS` and `VALUES`.
@@ -50,7 +60,7 @@ mod slow {
         fn op() -> impl Strategy<Value = Op> {
             prop_oneof![
                 3 => (
-                    prop::collection::vec((0..3_usize, prop::collection::vec((0..2_usize, 0..2_usize), 0..3), 0..3_usize), 0..4),
+                    prop::collection::vec((0..3_usize, prop::collection::vec((0..2_usize, 0..2_usize), 0..3), 0..7_usize), 0..4),
                     prop::option::of((0..5_u64, prop::collection::vec(criterion(), 0..3))),
                     prop::option::of(0..2_usize),
                 )
@@ -91,8 +101,8 @@ mod slow {
             }
         }
 
-        /// A selection with payloads as JSON values: `jsonb` keeps the value, not the text.
-        type Comparable = (Position, Vec<(Position, String, Vec<Tag>, serde_json::Value)>);
+        /// A selection's head and events, with each payload's text.
+        type Comparable = (Position, Vec<(Position, String, Vec<Tag>, String)>);
 
         fn comparable(selection: lamport::Result<Selection>) -> lamport::Result<Comparable> {
             selection.map(|selection| {
@@ -100,7 +110,7 @@ mod slow {
                     .events
                     .into_iter()
                     .map(|event| {
-                        let payload = serde_json::from_str(event.payload.as_json()).unwrap();
+                        let payload = event.payload.as_json().to_owned();
                         (event.position, event.name.as_str().to_owned(), event.tags, payload)
                     })
                     .collect();

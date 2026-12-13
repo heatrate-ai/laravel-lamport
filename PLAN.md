@@ -372,7 +372,8 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       test creates if missing and registers at run time as connection `committed` (D22); context
       `race`'s tables are dropped before and after. `tests/model.rs`: 48 random sequences of up
       to 24 appends (with conditions, ids, repeated tags) and reads run on both engines, which
-      must give the same answers, payloads compared as JSON values. Both passed first time;
+      must give the same answers, payload text included; its payloads include ones equal as JSON
+      but written differently, and `\u0000`, which `jsonb` would rewrite or refuse (D11). Both passed first time;
       without the head lock the race test fails on a duplicate position, and with an off-by-one
       read bound the model test fails, naming the operation where the engines differ.
 - [x] **2.6 Baseline benchmark** (criterion, `crates/store/benches/append.rs`; run with
