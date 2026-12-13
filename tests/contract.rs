@@ -45,6 +45,8 @@ on_every_engine!(
     conditions_hold_on_what_was_appended_since_their_marker,
     events_matching_either_of_two_tag_pairs_are_read_page_by_page,
     contexts_are_apart_and_a_new_one_is_empty,
+    payloads_are_read_back_as_written,
+    a_repeat_is_the_same_only_if_its_payloads_are_written_the_same,
 );
 
 fn context() -> ContextName {
@@ -413,4 +415,52 @@ async fn contexts_are_apart_and_a_new_one_is_empty(store: Store) {
         store.read(&billing, &[], Position::ZERO, None).await.unwrap().events[0].tags,
         [tag]
     );
+}
+
+/// Returns an event named `A` with `payload`.
+fn with_payload(payload: &str) -> NewEvent {
+    NewEvent {
+        payload: Payload::from_json(payload).unwrap(),
+        ..event("A", &[])
+    }
+}
+
+/// A payload is kept as its text: spacing, key order, number notation, and escapes, `\u0000`
+/// included.
+async fn payloads_are_read_back_as_written(store: Store) {
+    let written = [r#"{"b": 1,  "a":1e2}"#, r#"{"s":"a\u0000b","n":-0,"x":1.50}"#, "[ ]"];
+    store
+        .append(
+            &context(),
+            &plain(written.iter().map(|payload| with_payload(payload)).collect()),
+        )
+        .await
+        .unwrap();
+
+    let read = store.read(&context(), &[], Position::ZERO, None).await.unwrap();
+    let payloads: Vec<&str> = read.events.iter().map(|event| event.payload.as_json()).collect();
+    assert_eq!(payloads, written);
+}
+
+/// A repeat compares payloads as text, so a payload written differently is another event.
+async fn a_repeat_is_the_same_only_if_its_payloads_are_written_the_same(store: Store) {
+    let under_id = |payload: &str| Append {
+        id: Some(AppendId::new("cmd-1").unwrap()),
+        ..plain(vec![with_payload(payload)])
+    };
+    let first = store.append(&context(), &under_id(r#"{"n":1e2,"a":1}"#)).await.unwrap();
+
+    assert_eq!(
+        store.append(&context(), &under_id(r#"{"n":1e2,"a":1}"#)).await,
+        Ok(first)
+    );
+    for other in [r#"{"a":1,"n":1e2}"#, r#"{"n":100,"a":1}"#, r#"{"n": 1e2, "a": 1}"#] {
+        assert_eq!(
+            store.append(&context(), &under_id(other)).await,
+            Err(Error::Invalid(
+                "the append id cmd-1 was used before for other events".to_owned()
+            )),
+            "{other}"
+        );
+    }
 }

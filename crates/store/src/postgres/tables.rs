@@ -170,7 +170,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             r#"CREATE TABLE "{events}" (
                 position bigint PRIMARY KEY,
                 name text NOT NULL,
-                payload jsonb NOT NULL,
+                payload json NOT NULL,
                 tags jsonb NOT NULL,
                 recorded_at timestamptz NOT NULL
             )"#

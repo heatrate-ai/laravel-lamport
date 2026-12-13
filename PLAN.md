@@ -56,7 +56,7 @@ output.
 | D8 | Users get a concrete `Store` (cheap `Clone`, `Arc` inside) over a private `enum Engine { Memory, Postgres }`, not `dyn Trait` | ms-rust M-DI-HIERARCHY and M-SERVICES-CLONE; the memory engine is the testing implementation (M-MOCKABLE-SYSCALLS) |
 | D9 | Config picks the engine (`LAMPORT_STORE=memory\|postgres`). The feature `database-postgres` only adds that engine | Additive features (M-FEATURES-ADDITIVE); memory works out of the box (M-OOBE); the feature name matches Laravel's |
 | D10 | The Postgres engine goes through `laravel::db`, not raw sqlx | Queries join the caller's `db::transaction`, so an append commits together with an inbox or checkpoint update |
-| D11 | Payloads are stored as `jsonb`. In Rust, events are typed through serde; the untyped escape hatch carries JSON as `Box<str>` | No `serde_json::Value` in the public API (M-DONT-LEAK-TYPES); serde itself is a deliberate, ecosystem-wide exception |
+| D11 | Payloads are stored as `json`, which keeps their text, so every engine stores, returns, and compares the same bytes: a repeated append is the same only if its payloads are written the same. In Rust, events are typed through serde; the untyped escape hatch carries JSON as `Box<str>` | No `serde_json::Value` in the public API (M-DONT-LEAK-TYPES); serde itself is a deliberate, ecosystem-wide exception. `jsonb` reorders keys, rewrites numbers (`1e2` becomes `100`), and refuses `\u0000`, so the engines disagreed on what a repeat is and on which payloads they accept; nothing queries inside a payload |
 | D12 | Events get `#[derive(Event)]` in Phase 1, from `macros/core` (package `laravel-lamport-macros`, re-exported as `lamport::Event`). It only implements the `Event` trait, which can still be written by hand. Rules: exact version pin (M-MACRO-VERSION-PIN), no hidden items (M-PROC-IMPLIED-ITEMS), generated paths go through `::lamport::` (M-MACRO-MAIN-CRATE), and the expansion is documented (M-MACROS-DONT-LIE) | Your choice: a derive keeps event definitions short and declarative. It overrides ms-rust's M-MACRO-LAST-RESORT and ponytail on purpose, so it's held to the macro rules above |
 | D13 | A context is a set of tables of its own, as a database connection is a database of its own: events, tags, append receipts, head, inbox, dead letters, and checkpoints. No table names a context; there is no context column. Each context is configured like Laravel's database cache store: a connection (the default connection unless set) and table names, each defaulting to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, `<context>_dead_letters`, `<context>_checkpoints`. The default context is named `lamport` (`LAMPORT_CONTEXT` overrides), so a one-context application gets `lamport_events` and so on. Table names are checked at boot (`[a-z_][a-z0-9_]*`, at most 63 bytes) and quoted in SQL | The owner's decision: contexts are isolated by tables, named by the application with defaults, on the default database unless moved. The memory engine keeps one independent store per context name |
 | D14 | Durable commands use their own inbox, not `laravel::queue` | The queue has no idempotency keys and can't mark a job done in the handler's transaction (`../rust-framework/crates/queue/src/queue/database.rs`) |
@@ -243,7 +243,7 @@ later phase relies on.
 - [x] **1.2 Types (`crates/core`).** Newtypes that guard their invariants: `Position` (a `u64`
       from zero), and `ContextName`, `EventName`, `TagKey`, `TagValue`, which share one rule (not
       empty, at most 255 bytes, no control characters; `Error::Invalid` otherwise). `Payload` is
-      one JSON value kept as text, checked when built so the memory engine refuses what `jsonb`
+      one JSON value kept as text, checked when built so the memory engine refuses what `json`
       would. Plus `Tag`, `Criterion { names, tags }`, `Condition { marker, criteria }`,
       `NewEvent`, `StoredEvent`, `Appended { first, next }`. `Debug` never shows a payload.
       *Tests:* invalid names, tags, and payloads are refused at construction; `matches` requires
@@ -276,7 +276,7 @@ later phase relies on.
       hold against what was appended since the marker; 32 concurrent appenders never share a
       position; one winner per tag among 48 concurrent conditional appends, six rounds; an id
       answers a repeat; reads by name, by tags, and by either of two criteria, page by page;
-      separate contexts. Payloads compare as JSON values, since `jsonb` changes their layout.
+      separate contexts. Payloads read back as written (D11).
       The cases passed on first run, as they describe what 1.3 and 1.4 built test-first; two
       mutations of the memory engine (conditions never fail, ids never kept) each failed them.
 - [x] **1.7 `Event` and `Command` traits (`crates/core`).** `Event: Serialize + DeserializeOwned`
@@ -324,7 +324,7 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
       `lamport::migration!("billing")` are whole migration files, as `laravel::cache::tables!()`
       is; they call `lamport::create_context_tables`, which refuses two tables with one name and
       lets Postgres name the indexes and keys. Tables: head `(single, next_position)`, one row at
-      zero; events `(position PK, name, payload jsonb, tags jsonb, recorded_at)` and an index
+      zero; events `(position PK, name, payload json, tags jsonb, recorded_at)` and an index
       on `(name, position)`; tags `(key, value, position)` as the key; append receipts
       `(id PK, first_position, next_position, written_at)` and an index on `written_at`.
       `scripts/rustdoc` points internal crates' doctests at the facade, as Laravel's does.
@@ -346,7 +346,7 @@ Goal: the same contract suite green on PostgreSQL, under concurrency, with a per
 - [x] **2.3 Append (`crates/store/src/postgres/append.rs`, deny-panics module).** In one
       transaction on the context's connection: lock the head row (`FOR NO KEY UPDATE`), read the
       receipt of the append's id and compare the events stored at its positions (names, tags in
-      order, payloads as JSON values, since `jsonb` reformats them), check the condition with one
+      order, payloads as text, which `json` keeps, D11), check the condition with one
       `SELECT EXISTS … OR EXISTS …` built from the read's per-criterion SQL (skipped when `decide`
       would not look, or the head answers it), run `decide`, then one CTE statement that moves
       `next_position` and inserts the events, their tags (`ON CONFLICT DO NOTHING` for a tag an

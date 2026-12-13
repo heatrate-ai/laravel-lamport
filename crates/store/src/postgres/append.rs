@@ -182,7 +182,7 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
         let payload = statement.text(event.payload.as_json());
         let tags = statement.text(tags_json(&event.tags)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
-        events.push(format!("({position}, {name}, {payload}::jsonb, {tags}::jsonb, {at})"));
+        events.push(format!("({position}, {name}, {payload}::json, {tags}::jsonb, {at})"));
         positions.push(position);
     }
     if !events.is_empty() {
@@ -237,9 +237,8 @@ fn tags_json(tags: &[Tag]) -> Result<String> {
 }
 
 /// Returns whether the events an earlier append stored are `events`: the same names, tags in
-/// the same order, and payloads equal as JSON values, as `jsonb` keeps them.
+/// the same order, and payloads written the same, as `json` keeps their text.
 fn same_events(stored: &[StoredRow], events: &[NewEvent]) -> bool {
-    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
     stored.len() == events.len()
         && stored.iter().zip(events).all(|((name, tags, payload), event)| {
             let tags_match = serde_json::from_str::<Vec<(String, String)>>(tags).is_ok_and(|tags| {
@@ -249,9 +248,7 @@ fn same_events(stored: &[StoredRow], events: &[NewEvent]) -> bool {
                         .zip(&event.tags)
                         .all(|((key, value), tag)| key == tag.key.as_str() && value == tag.value.as_str())
             });
-            name == event.name.as_str()
-                && tags_match
-                && json(payload).is_some_and(|stored| json(event.payload.as_json()) == Some(stored))
+            name == event.name.as_str() && tags_match && payload == event.payload.as_json()
         })
 }
 
@@ -331,8 +328,8 @@ mod tests {
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
              e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::jsonb, $5::text::jsonb, $6::timestamptz), \
-             ($7::bigint, $8::text, $9::text::jsonb, $10::text::jsonb, $6::timestamptz)), \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $6::timestamptz), \
+             ($7::bigint, $8::text, $9::text::json, $10::text::jsonb, $6::timestamptz)), \
              t AS (INSERT INTO \"billing_tags\" (key, value, position) VALUES \
              ($11::text, $12::text, $2::bigint), ($13::text, $14::text, $2::bigint) ON CONFLICT DO NOTHING), \
              r AS (INSERT INTO \"billing_append_receipts\" (id, first_position, next_position, written_at) VALUES \
@@ -380,7 +377,7 @@ mod tests {
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
              e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::jsonb, $5::text::jsonb, $6::timestamptz)) \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $6::timestamptz)) \
              SELECT 1"
         );
     }
@@ -415,12 +412,12 @@ mod tests {
     }
 
     #[test]
-    fn stored_events_are_the_same_if_names_tags_and_json_payloads_match() {
+    fn stored_events_are_the_same_if_names_tags_and_payload_text_match() {
         let events = [
             event("A", &[("course", "c1")], r#"{"b":1,"a":2}"#),
             event("B", &[], "{}"),
         ];
-        // `jsonb` reorders keys and spacing.
+        // `json` keeps a payload's text; `jsonb` keeps tags with its own spacing.
         let stored = |payload: &str, tags: &str| {
             vec![
                 ("A".to_owned(), tags.to_owned(), payload.to_owned()),
@@ -429,19 +426,19 @@ mod tests {
         };
 
         assert!(same_events(
+            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#),
+            &events
+        ));
+        assert!(!same_events(
             &stored(r#"{"a": 2, "b": 1}"#, r#"[["course", "c1"]]"#),
             &events
         ));
         assert!(!same_events(
-            &stored(r#"{"a": 2, "b": 3}"#, r#"[["course", "c1"]]"#),
+            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c2"]]"#),
             &events
         ));
         assert!(!same_events(
-            &stored(r#"{"a": 2, "b": 1}"#, r#"[["course", "c2"]]"#),
-            &events
-        ));
-        assert!(!same_events(
-            &stored(r#"{"a": 2, "b": 1}"#, r#"[["course", "c1"]]"#)
+            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#)
                 .into_iter()
                 .take(1)
                 .collect::<Vec<_>>(),
