@@ -11,7 +11,7 @@ decision in code; change the log first.
 
 | Path | Use it for |
 | --- | --- |
-| `../rust-framework` | Laravel for Rust itself: the layout this repo copies, `docs/packages.md` for the package API, `crates/queue/src/queue/database.rs` for the claim-and-fence pattern |
+| `../rust-framework` | Laravel for Rust itself, and the version this package builds against (a path dependency, D28): the layout this repo copies, `docs/packages.md` for the package API, `crates/queue/src/queue/database.rs` for the claim-and-fence pattern. Check APIs there, not in the crates.io 0.3.0 sources |
 | `../lamport` | The storage design: `crates/lamport-persistence/src/{dcb,append}.rs`, `postgres/{dcb,append}.rs`, `migrations/0001_schema.sql`, and the contract tests in `tests/store.rs` |
 | `../laravel-lamport-demo` | The demo app, a standard Laravel for Rust application that installs this package by path |
 

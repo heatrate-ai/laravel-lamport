@@ -72,6 +72,7 @@ output.
 | D24 | A condition's criteria mean what they mean in a read: none, or one asking for nothing, select every event. "No condition" is `condition: None` | Lamport treats empty criteria in a condition as no condition, so a command that read the whole context would not be guarded. Here it is, decided from the head without a query |
 | D25 | An append repeated under its id is answered with the first positions only if it carries the same events (names, tags, payloads, in order); otherwise it is refused as `Invalid`. Engines compare against the events stored at the receipt's positions, so no digest is kept | Silently answering a different append with an old receipt drops its events while reporting success; the stored events already hold what to compare |
 | D27 | `Store::prune_receipts(window)` removes the receipts older than the window, by Laravel's clock, from every context; an append repeated after its receipt is gone is made again. The memory engine keeps its receipts for the life of the process. The provider schedules pruning daily with the configured window (`LAMPORT_RECEIPT_WINDOW`, default 7 days) | `laravel::now()` panics outside an application, and `crates/core` has no Laravel dependency (D15), so stamping memory receipts would tie `Store::memory()` and `Scenario` to an app; a test's memory store does not live long enough to need pruning. The schedule and the window are configuration, which the provider owns |
+| D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -432,7 +433,8 @@ tests them with the user-facing helpers.
       `assert_deduplicated`. And `concurrently([...])`, which joins the futures in one task
       (spike 0.3: each `db::transaction` gets its own connection).
       *Tests:* in `tests/suite_commands.rs`.
-- [ ] **3.5 Demo app, first slice.** Add the package by path. The courses domain in the demo's
+- [ ] **3.5 Demo app, first slice.** Add the package by path, and point the demo's
+      `laravel-rust` at `../rust-framework` too (D28), so both build against one framework. The courses domain in the demo's
       own layout: events in `src/events/`, `DefineCourse` and `Subscribe` (capacity, no double
       subscription) in `src/commands/`, JSON routes in `src/routes/api.rs`, and HTTP tests in
       `tests/`.
