@@ -1,7 +1,9 @@
 //! SQL built at run time, with every value bound and cast.
 
 use lamport_core::{Error, Result};
-use laravel::db::{AssertSqlSafe, Connection, Query, Transaction};
+use std::fmt::Write as _;
+
+use laravel::db::{AssertSqlSafe, Connection, DatabaseError, Query, QueryError, Transaction};
 use laravel::time::ZonedDateTime;
 
 use super::tables::ContextTables;
@@ -74,10 +76,30 @@ pub(crate) fn connection(tables: &ContextTables) -> Result<Connection> {
     .map_err(storage)
 }
 
-/// Returns a database error as the store reports it.
+/// Returns a database error as the store reports it: the server's code and the query, never
+/// the server's message, which can quote a bound value such as a payload.
 #[expect(clippy::needless_pass_by_value, reason = "used as `map_err(storage)`")]
 pub(crate) fn storage(error: laravel::Error) -> Error {
-    Error::Storage(error.to_string())
+    let Some(database) = error.downcast_ref::<DatabaseError>() else {
+        // Not from the database: a connection that is not configured, for example.
+        return Error::Storage(error.to_string());
+    };
+    let mut message = match database.as_server_error() {
+        Some(server) => format!(
+            "SQLSTATE {} ({:?})",
+            server.code.as_deref().unwrap_or("unknown"),
+            server.kind
+        ),
+        None => database.to_string(),
+    };
+    if let Some(failed) = error.downcast_ref::<QueryError>() {
+        let _ = write!(
+            message,
+            " (Connection: {}, SQL: {})",
+            failed.query.connection, failed.query.sql
+        );
+    }
+    Error::Storage(message)
 }
 
 /// Returns `value` as a Postgres `bigint`. Positions and limits past `i64::MAX` cannot exist

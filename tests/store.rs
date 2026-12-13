@@ -106,3 +106,51 @@ async fn in_an_application_a_table_on_the_default_connection_named_outright_is_r
         ))
     );
 }
+
+mod slow {
+    use lamport::{Append, ContextName, Error, NewEvent, Payload};
+    use laravel::db;
+    use laravel::testing::prelude::*;
+
+    use crate::support::event;
+
+    #[laravel::test(app = crate::support::create)]
+    async fn a_database_error_names_its_code_and_query_but_never_a_payload(_app: Application) {
+        // A database message can quote a bound value; this trigger's does.
+        db::query!(
+            "CREATE FUNCTION refuse_payload() RETURNS trigger AS $$ \
+             BEGIN RAISE EXCEPTION 'refused %', NEW.payload; END $$ LANGUAGE plpgsql"
+        )
+        .statement()
+        .await
+        .unwrap();
+        db::query!(
+            "CREATE TRIGGER refuse_payload BEFORE INSERT ON lamport_events \
+             FOR EACH ROW EXECUTE FUNCTION refuse_payload()"
+        )
+        .statement()
+        .await
+        .unwrap();
+        let append = Append {
+            events: vec![NewEvent {
+                payload: Payload::from_json(r#"{"card":"4111-secret"}"#).unwrap(),
+                ..event("A", &[])
+            }],
+            condition: None,
+            id: None,
+        };
+
+        let Err(Error::Storage(message)) = crate::support::postgres()
+            .append(&ContextName::default(), &append)
+            .await
+        else {
+            panic!("the append should fail in the database");
+        };
+        assert!(!message.contains("secret"), "{message}");
+        assert!(message.starts_with("SQLSTATE P0001"), "{message}");
+        assert!(
+            message.contains("Connection: ") && message.contains("INSERT INTO \"lamport_events\""),
+            "{message}"
+        );
+    }
+}

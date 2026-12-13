@@ -20,7 +20,8 @@ pub enum Error {
     #[error("internal invariant violated: {0}")]
     Internal(String),
 
-    /// The database failed or could not be reached. The message is the database's.
+    /// The database failed or could not be reached. The message names the database's error code
+    /// and the query, never the database's own message, which can quote a payload.
     #[error("the database failed: {0}")]
     Storage(String),
 
