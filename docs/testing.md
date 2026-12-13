@@ -161,7 +161,7 @@ The runs interleave at each await, so a run's condition fails when another appen
 
 Tests that don't fake the store keep events in `PostgreSQL`, and need Lamport's [migration](installation.md#creating-the-tables) in your application's migrations. With Laravel's `refresh_database`, each test borrows a test database and runs in a transaction that rolls back, so events never outlive the test.
 
-A test that races requests at the database needs its appends to commit: inside one test's transaction, the racing runs share one connection and can't contend for `PostgreSQL`'s locks as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables`.
+A test that races requests at the database needs its appends to commit: inside one test's transaction, the racing runs share one connection and can't contend for `PostgreSQL`'s locks as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables` and `lamport::drop_context_tables`.
 
 That application must not use `refresh_database`. Lamport's migration creates the tables the configuration names, so a test application that names other tables would build a shared test database with those tables in place of the usual ones, and other tests that borrow it would miss theirs.
 

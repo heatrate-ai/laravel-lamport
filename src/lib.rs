@@ -40,7 +40,7 @@ pub use lamport_macros::Event;
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]
 #[doc(inline)]
-pub use lamport_store::{ContextTables, TableName, create_context_tables};
+pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_context_tables};
 
 /// Defines the migration that creates a context's tables, as Lamport's config names them.
 ///

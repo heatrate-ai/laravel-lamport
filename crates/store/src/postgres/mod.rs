@@ -9,4 +9,4 @@ mod tables;
 pub(crate) use append::{append, receipt};
 pub(crate) use prune::prune_receipts;
 pub(crate) use read::read;
-pub use tables::{ContextTables, TableName, create_context_tables};
+pub use tables::{ContextTables, TableName, create_context_tables, drop_context_tables};

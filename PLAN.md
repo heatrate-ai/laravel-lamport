@@ -486,10 +486,16 @@ tests them with the user-facing helpers.
 Goal: commands accepted into a Postgres inbox are carried out exactly once, survive crashes,
 and end in a dead-letter table when they keep failing.
 
-- [ ] **4.1 Migration,** for each context's commands and dead-letter tables, on the context's
+- [x] **4.1 Migration,** for each context's commands and dead-letter tables, on the context's
       connection, so a command's append and its inbox update commit in one transaction (D10,
-      D13); `lamport::migration!` gains them. Commands `(idempotency key UNIQUE, name, payload, status,
-      attempts, available_at, locked_until, last_error, result, timestamps)` and dead letters.
+      D13); `create_context_tables`, and so `lamport::migration!`, creates them, named by
+      `LAMPORT_COMMANDS_TABLE` and `LAMPORT_DEAD_LETTERS_TABLE`. Commands `(id, idempotency_key
+      UNIQUE, name, payload json, status ∈ pending|done|rejected|dead, attempts, available_at,
+      locked_until, last_error, result json, created_at, updated_at)`, with a partial index on
+      `(available_at, id)` of the pending ones; dead letters `(id, command_id UNIQUE → commands,
+      attempts, error, failed_at)`, the command row keeping its name and payload.
+      `drop_context_tables` drops every table of a context, for tests and benchmarks that create
+      their own.
 - [ ] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
 - [ ] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
       fenced on `(id, attempts)`, the trick Laravel's database queue driver uses. Lease times come

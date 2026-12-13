@@ -26,7 +26,7 @@ use lamport::{
 };
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, AssertSqlSafe};
+use laravel::db;
 use serde::{Deserialize, Serialize};
 
 /// The context, and the connection to the benchmark's database.
@@ -133,14 +133,9 @@ async fn prepare() {
 
 /// Drops the context's tables if they exist.
 async fn drop_tables() {
-    let tables = tables();
-    let names = [&tables.events, &tables.tags, &tables.append_receipts, &tables.head]
-        .map(|table| format!(r#""{table}""#))
-        .join(", ");
     db::connection(BENCH)
         .expect("the bench connection is registered")
-        .query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {names}")))
-        .statement()
+        .transaction(async |tx| lamport::drop_context_tables(tx, &tables()).await)
         .await
         .expect("the tables are dropped");
 }

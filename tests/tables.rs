@@ -6,12 +6,14 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 4] {
+fn names(tables: &ContextTables) -> [&str; 6] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
         tables.append_receipts.as_str(),
         tables.head.as_str(),
+        tables.commands.as_str(),
+        tables.dead_letters.as_str(),
     ]
 }
 
@@ -25,7 +27,9 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "billing_events",
             "billing_tags",
             "billing_append_receipts",
-            "billing_head"
+            "billing_head",
+            "billing_commands",
+            "billing_dead_letters"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -35,7 +39,9 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "lamport_events",
             "lamport_tags",
             "lamport_append_receipts",
-            "lamport_head"
+            "lamport_head",
+            "lamport_commands",
+            "lamport_dead_letters"
         ]
     );
 }
@@ -109,6 +115,8 @@ mod slow {
             tables_like("lamport\\_%").await,
             [
                 "lamport_append_receipts",
+                "lamport_commands",
+                "lamport_dead_letters",
                 "lamport_events",
                 "lamport_head",
                 "lamport_tags"
@@ -118,6 +126,8 @@ mod slow {
             tables_like("billing\\_%").await,
             [
                 "billing_append_receipts",
+                "billing_commands",
+                "billing_dead_letters",
                 "billing_events",
                 "billing_head",
                 "billing_tags"
@@ -125,6 +135,84 @@ mod slow {
         );
         assert_eq!(head("lamport_head").await, [0]);
         assert_eq!(head("billing_head").await, [0]);
+    }
+
+    async fn columns(table: &str) -> Vec<String> {
+        db::query!(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = {table} ORDER BY ordinal_position"
+        )
+        .select_as::<String>()
+        .await
+        .unwrap()
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn the_inbox_holds_each_command_by_its_key_with_its_status_and_lease(_app: Application) {
+        assert_eq!(
+            columns("lamport_commands").await,
+            [
+                "id",
+                "idempotency_key",
+                "name",
+                "payload",
+                "status",
+                "attempts",
+                "available_at",
+                "locked_until",
+                "last_error",
+                "result",
+                "created_at",
+                "updated_at"
+            ]
+        );
+        assert_eq!(
+            columns("lamport_dead_letters").await,
+            ["id", "command_id", "attempts", "error", "failed_at"]
+        );
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn the_inbox_takes_each_idempotency_key_once_and_known_statuses_only(_app: Application) {
+        let insert = |key: &str, status: &str| {
+            format!(
+                "INSERT INTO lamport_commands (idempotency_key, name, payload, status, available_at, \
+                 created_at, updated_at) VALUES ('{key}', 'Subscribe', '{{}}', '{status}', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z')"
+            )
+        };
+        let run =
+            async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
+
+        run(insert("req-1", "pending")).await.unwrap();
+        let repeated = run(insert("req-1", "pending")).await.unwrap_err().to_string();
+        let unknown = run(insert("req-2", "running")).await.unwrap_err().to_string();
+
+        assert!(
+            repeated.contains("violates unique constraint"),
+            "a repeated key is a unique violation: {repeated}"
+        );
+        assert!(
+            unknown.contains("violates check constraint"),
+            "an unknown status is a check violation: {unknown}"
+        );
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn dropping_a_contexts_tables_removes_every_one_that_exists(_app: Application) {
+        let courses = ContextTables::new(&ContextName::new("courses").unwrap()).unwrap();
+        db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        assert_eq!(tables_like("courses\\_%").await.len(), 6);
+
+        db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+
+        assert_eq!(tables_like("courses\\_%").await, Vec::<String>::new());
     }
 
     #[laravel::test(app = crate::support::create)]

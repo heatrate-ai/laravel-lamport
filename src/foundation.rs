@@ -140,6 +140,8 @@ mod postgres {
             tags: TableName::new(context.tags_table.as_str())?,
             append_receipts: TableName::new(context.append_receipts_table.as_str())?,
             head: TableName::new(context.head_table.as_str())?,
+            commands: TableName::new(context.commands_table.as_str())?,
+            dead_letters: TableName::new(context.dead_letters_table.as_str())?,
         })
     }
 }

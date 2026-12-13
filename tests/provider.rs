@@ -181,6 +181,7 @@ mod slow {
             .with_env("LAMPORT_CONTEXT", "shop")
             .with_env("LAMPORT_EVENTS_TABLE", "shop_ledger")
             .with_env("LAMPORT_BILLING_TAGS_TABLE", "billing_labels")
+            .with_env("LAMPORT_COMMANDS_TABLE", "shop_inbox")
             .with_config(|config, env| {
                 config.section_mut::<Lamport>().add_context(env, "billing");
             })
@@ -228,11 +229,15 @@ mod slow {
             created,
             [
                 "billing_append_receipts",
+                "billing_commands",
+                "billing_dead_letters",
                 "billing_events",
                 "billing_head",
                 "billing_labels",
                 "shop_append_receipts",
+                "shop_dead_letters",
                 "shop_head",
+                "shop_inbox",
                 "shop_ledger",
                 "shop_tags",
             ]
