@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::http::client::{self, Request};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 
 use crate::workbench;
 
@@ -116,4 +117,18 @@ async fn a_race_of_conflicts_alone_ends_and_fails(app: Application) {
     // The course, then three tries a student: each conflict takes another student's subscription,
     // and a course of two seats has two.
     http.assert_sent_count(16);
+}
+
+/// Each race has a course of its own, named after the application's time.
+#[laravel::test(app = in_memory)]
+async fn a_race_can_follow_another(app: Application) {
+    let http = workbench_admitting(2, 422);
+
+    for microsecond in [1_000_001, 1_000_002] {
+        app.travel_to(Timestamp::from_microsecond(microsecond).unwrap());
+        app.command("race --students 1 --seats 1").await.assert_successful();
+
+        let course = format!("/api/courses/race-{microsecond}/subscriptions");
+        http.assert_sent(|request| request.url().ends_with(&course));
+    }
 }

@@ -1,16 +1,19 @@
 //! `start`: everything the workbench needs, from one command.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
 use lamport::config::{Lamport, StoreKind};
-use laravel::console::{Console, command};
+use laravel::console::{Console, Signal, command};
 use laravel::prelude::*;
 use laravel::process::{Output, Process, RunningProcess};
 use laravel::task;
+use testcontainers::bollard::models::PortBinding;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use tokio::sync::watch;
 
 /// Start a PostgreSQL in Docker, migrate it, then serve and work the queue until Ctrl+C.
 ///
@@ -34,23 +37,40 @@ pub async fn start(
         );
         return Ok(1);
     }
-    let shutdown = console.trap_shutdown()?;
+    let mut stop = trap_stop(console)?;
 
     console.step("Starting PostgreSQL in Docker; the first time, this downloads its image...");
     let container = task::select! {
         started = postgres() => started?,
-        () = shutdown.wait() => return Ok(0),
+        _ = stop.wait_for(|stop| *stop) => return Ok(0),
     };
     let ended = task::select! {
         ended = run(&container, port, console) => ended,
         // This drops `run`, which ends its processes.
-        () = shutdown.wait() => Ok(0),
+        _ = stop.wait_for(|stop| *stop) => Ok(0),
     };
-    container
-        .rm()
-        .await
-        .context("failed to remove the PostgreSQL container")?;
+    let id = container.id().to_owned();
+    if let Err(error) = container.rm().await {
+        console.error(format!("failed to remove the PostgreSQL container {id}: {error}"));
+    }
     ended
+}
+
+/// Traps Ctrl+C, `SIGTERM`, and the hang-up of a closed terminal, which `trap_shutdown` leaves out:
+/// it would end `start` alone, and leave its container and processes running.
+fn trap_stop(console: &Console) -> io::Result<watch::Receiver<bool>> {
+    let signals = vec![
+        Signal::Interrupt,
+        #[cfg(unix)]
+        Signal::Terminate,
+        #[cfg(unix)]
+        Signal::Hangup,
+    ];
+    let (stop, stopping) = watch::channel(false);
+    console.trap(signals, move |_| {
+        stop.send_replace(true);
+    })?;
+    Ok(stopping)
 }
 
 /// Starts a PostgreSQL server, the version of `compose.yaml`, and waits until it is ready.
@@ -64,6 +84,15 @@ async fn postgres() -> laravel::Result<ContainerAsync<GenericImage>> {
         .with_env_var("POSTGRES_PASSWORD", "password")
         .with_env_var("POSTGRES_DB", "lamport_workbench")
         .with_startup_timeout(Duration::from_secs(60))
+        // On a free port of this machine only: by default, the whole network could reach it.
+        .with_host_config_modifier(|host| {
+            let local = PortBinding {
+                host_ip: Some("127.0.0.1".to_owned()),
+                host_port: None,
+            };
+            host.publish_all_ports = Some(false);
+            host.port_bindings = Some(HashMap::from([("5432/tcp".to_owned(), Some(vec![local]))]));
+        })
         .start()
         .await
         .context("failed to start PostgreSQL; is Docker running?")
@@ -75,9 +104,8 @@ async fn run(
     port: Option<u16>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let host = container.get_host().await?;
     let database = container.get_host_port_ipv4(5432).await?;
-    let url = format!("postgres://postgres:password@{host}:{database}/lamport_workbench");
+    let url = format!("postgres://postgres:password@127.0.0.1:{database}/lamport_workbench");
     console.info(format!("For the other commands: export DATABASE_URL={url}"));
 
     workbench(&url, ["migrate", "--force"])?

@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use laravel::console::{Console, command};
 use laravel::http::client::{self, Error};
 use laravel::stream::{self, StreamExt};
-use laravel::time::Timestamp;
 use serde_json::json;
+
+/// How many students ask at once: each takes an open file, and macOS gives a terminal 256.
+const AT_ONCE: usize = 200;
 
 /// Send students after a course's last seats, all at once, and check that exactly as many get in.
 #[command("race")]
 pub async fn race(
-    /// How many students subscribe, each on a connection of its own.
+    /// How many students subscribe; past 200, each waits for another's answer.
     #[arg(long, default_value_t = 200, value_parser = laravel::console::clap::value_parser!(u32).range(1..))]
     students: u32,
     /// How many seats the course has.
@@ -23,7 +25,7 @@ pub async fn race(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     // A course of its own, so a race can follow another.
-    let course = format!("race-{}", Timestamp::now().as_microsecond());
+    let course = format!("race-{}", laravel::now().timestamp().as_microsecond());
     let defined = client::post(format!("{url}/api/courses"))
         .json(json!({ "course": course, "capacity": seats }))
         .await;
@@ -40,10 +42,9 @@ pub async fn race(
 
     console.info(format!("{students} students race for {seats} seats of `{course}`..."));
     let subscriptions = format!("{url}/api/courses/{course}/subscriptions");
-    let at_once = usize::try_from(students)?;
     let answers: Vec<_> = stream::iter(0..students)
         .map(|student| subscribe(&subscriptions, student, seats))
-        .buffer_unordered(at_once)
+        .buffer_unordered(AT_ONCE)
         .collect()
         .await;
 
