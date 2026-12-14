@@ -113,3 +113,8 @@ macro_rules! migration {
 pub fn __migration_tables(context: Option<&str>) -> Result<ContextTables> {
     foundation::migration_tables(context)
 }
+
+/// Compiles the README's example with the doctests, so it keeps up with the API.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

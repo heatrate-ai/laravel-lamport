@@ -802,7 +802,7 @@ phase decode; each refusal has a compile-fail test.
 - [x] CI (`.github/workflows/ci.yml`, with the `github-actions` skill) as soon as the repo has a
       remote: the full gate, nextest `ci` profile with Postgres, doctests, `cargo deny`,
       `cargo hack`, every cargo command `--locked`. The demo app's tests stay local (D47).
-- [ ] `README.md` in the style of `../rust-framework/README.md`, linking the guides in `docs/`,
+- [x] `README.md` in the style of `../rust-framework/README.md`, linking the guides in `docs/`,
       edited with `stop-slop`; `UPGRADE.md` started.
 - [ ] `cargo package --list` for each crate; settle the open questions; publish `0.1.0`.
 
