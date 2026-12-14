@@ -1683,6 +1683,7 @@ dependencies = [
  "laravel-lamport-commands",
  "laravel-lamport-core",
  "laravel-lamport-macros",
+ "laravel-lamport-processors",
  "laravel-lamport-store",
  "laravel-rust",
  "proptest",
@@ -1724,6 +1725,14 @@ dependencies = [
  "quote",
  "serde",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-lamport-processors"
+version = "0.1.0"
+dependencies = [
+ "laravel-lamport-core",
+ "laravel-rust",
 ]
 
 [[package]]

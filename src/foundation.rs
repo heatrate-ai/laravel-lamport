@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use lamport_commands::{Commands, RegistersCommands};
 use lamport_core::{Error, Result};
+use lamport_processors::{Processors, RegistersProcessors};
 use lamport_store::Store;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
@@ -27,7 +28,8 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
 /// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
 /// without the `database-postgres` feature. It also fails if two registered commands share a
-/// name.
+/// name, or if a registered processor's name is used twice, breaks the rule for names, or names
+/// a context that is not declared.
 ///
 /// # Examples
 ///
@@ -58,14 +60,20 @@ impl ServiceProvider for LamportServiceProvider {
                 .jitter(1.second())
                 .when(Host::is_worker);
         }
-        // Binds the registry even in an application that registers no commands.
+        // Binds the registries even in an application that registers no commands or processors.
         app.lamport_commands();
+        app.lamport_processors();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         // Building the store checks the config, so a config it refuses stops the boot.
         app.resolve::<Store>().await?;
         app.resolve::<Commands>().await?.__check()?;
+        let config = app.config();
+        let lamport = config.section::<Lamport>();
+        app.resolve::<Processors>()
+            .await?
+            .__check(|context| lamport.contexts.contains_key(context))?;
         Ok(())
     }
 }

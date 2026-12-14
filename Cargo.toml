@@ -27,6 +27,10 @@ name = "foundation"
 path = "tests/suite_foundation.rs"
 
 [[test]]
+name = "processors"
+path = "tests/suite_processors.rs"
+
+[[test]]
 name = "durable"
 path = "tests/suite_durable.rs"
 required-features = ["database-postgres"]
@@ -47,6 +51,7 @@ failure_injection = ["lamport_commands/failure_injection", "lamport_store/failur
 lamport_commands.workspace = true
 lamport_core.workspace = true
 lamport_macros.workspace = true
+lamport_processors.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
 serde.workspace = true
@@ -83,6 +88,7 @@ readme = "README.md"
 # Internal crates, pinned exactly: they are published and versioned together.
 lamport_commands = { package = "laravel-lamport-commands", path = "crates/commands", version = "=0.1.0" }
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
+lamport_processors = { package = "laravel-lamport-processors", path = "crates/processors", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
 # The unreleased framework, for APIs past 0.3.0 such as `Registrar::builder` (D28).
 laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false }

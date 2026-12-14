@@ -84,6 +84,7 @@ output.
 | D37 | A claim is fenced on `claims`, a count of every claim of the command that nothing resets, not on `attempts`, which `lamport:retry` resets to give the command all its attempts again (D33) | Fenced on `attempts`, a worker that stalled past its lease before a retry could complete its stale attempt once the retried command reached the same attempt number |
 | D38 | A worker works each context on its own: a context whose inbox fails is reported and skipped for the round, and the others go on. The tick fails after trying every context, with the first error; `lamport:work` prints the error and exits with status 1 when every context failed in a round, or, with `--stop-when-empty`, when a context failed in its last round | One context on a connection that is down, or not migrated, would otherwise stop every other context's commands, in every queue worker and `lamport:work` process |
 | D39 | Boot refuses a zero `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS`. A repeated submission is the same command when its name matches and its payload is the same JSON value (`jsonb` equality; parsed values in memory), not the same text | A zero lease fails every claim and zero attempts makes every command dead unrun, so both are mistakes to stop at boot, as D29's checks do. serde writes a `HashMap` in a per-process order, so comparing text refused a client's retry handled by another process |
+| D40 | A processor implements `lamport::Processor`, in `crates/processors`: `const NAME`, `const CONTEXT: Option<&str>` (`None` reads the default context), `criteria`, and async `apply(&self, &StoredEvent)` and `reset(&self)`, both returning `laravel::Result<()>`. An instance is registered with `app.lamport_processors().add(processor)`; adding a type again keeps the first. Names are one namespace across contexts and follow the rule for names (`ProcessorName`). Boot refuses a name used twice, a name breaking the rule, and an undeclared context | As `Command` has `const NAME`. A read model is written through Laravel's database layer, whose queries join the runner's transaction (D10), so `apply` returns Laravel's error, and the trait stays out of `crates/core`, which has no Laravel (D15). An instance, unlike a command type, can hold what its read model needs. The context is fixed per processor because its checkpoint lives in that context's tables, and one namespace lets `lamport:replay {processor}` name a processor alone |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -605,9 +606,16 @@ Goal: read models that track their position, update exactly once, and can be rep
       model updates exactly once; `docs/processors.md` (5.8) will repeat it. *Tests:* the
       migration creates the table in each context and under a configured name, one checkpoint
       per processor and no negative position, the config reads the variables.
-- [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
+- [x] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder. A boot check refuses two
       processors with one name.
+      As D40 has it: `const NAME`, `const CONTEXT`, `criteria`, async `apply` and `reset`;
+      `app.lamport_processors().add(processor)` fills `Processors` (`Registrar::builder`), which
+      holds each processor type-erased for the runner, and the provider binds it. Boot also
+      refuses a name breaking the rule (`ProcessorName`, in `crates/core`) and an undeclared
+      context. *Tests* (`tests/suite_processors.rs`, `tests/registry.rs`): the registry lists
+      processors in order, each type once, and is empty without any; boot refuses a name used
+      twice (naming both types), an empty name, and an undeclared context.
 - [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a
       batch after it, apply, advance. Runs as a tick.
