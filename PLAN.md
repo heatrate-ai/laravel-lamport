@@ -594,10 +594,17 @@ and end in a dead-letter table when they keep failing.
 
 Goal: read models that track their position, update exactly once, and can be replayed.
 
-- [ ] **5.1 Migration:** each context's checkpoints table `(processor, position)`;
+- [x] **5.1 Migration:** each context's checkpoints table `(processor, position)`;
       `lamport::migration!` gains it. A processor reads one context. Its read model updates
       exactly once only if it is on that context's connection, where the checkpoint commits with
       it; elsewhere it is at least once, and `apply` must be idempotent. The guide says so.
+      `create_context_tables` creates `<context>_checkpoints` (`processor text PRIMARY KEY`,
+      `position bigint NOT NULL CHECK (position >= 0)`, the first event not yet applied), and
+      `drop_context_tables` drops it; `LAMPORT_CHECKPOINTS_TABLE` and
+      `LAMPORT_<CONTEXT>_CHECKPOINTS_TABLE` rename it. docs/configuration.md says where a read
+      model updates exactly once; `docs/processors.md` (5.8) will repeat it. *Tests:* the
+      migration creates the table in each context and under a configured name, one checkpoint
+      per processor and no negative position, the config reads the variables.
 - [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder. A boot check refuses two
       processors with one name.

@@ -18,6 +18,7 @@ fn defaults(context: &str) -> ContextConfig {
         head_table: format!("{context}_head"),
         commands_table: format!("{context}_commands"),
         dead_letters_table: format!("{context}_dead_letters"),
+        checkpoints_table: format!("{context}_checkpoints"),
     }
 }
 
@@ -48,6 +49,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_CONNECTION", "reporting"),
         ("LAMPORT_EVENTS_TABLE", "shop_ledger"),
         ("LAMPORT_COMMANDS_TABLE", "shop_inbox"),
+        ("LAMPORT_CHECKPOINTS_TABLE", "shop_positions"),
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
         ("LAMPORT_COMMAND_LEASE", "300"),
@@ -73,6 +75,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
                     connection: Some("reporting".to_owned()),
                     events_table: "shop_ledger".to_owned(),
                     commands_table: "shop_inbox".to_owned(),
+                    checkpoints_table: "shop_positions".to_owned(),
                     ..defaults("shop")
                 },
             )]),

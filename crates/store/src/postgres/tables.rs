@@ -93,12 +93,15 @@ pub struct ContextTables {
     pub commands: TableName,
     /// The durable commands that kept failing, one row per command.
     pub dead_letters: TableName,
+    /// Each event processor's position in the context, one row per processor. A read model on
+    /// this connection commits with its checkpoint, so it updates exactly once.
+    pub checkpoints: TableName,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
     /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
-    /// and `<context>_dead_letters`.
+    /// `<context>_dead_letters`, and `<context>_checkpoints`.
     ///
     /// # Errors
     ///
@@ -114,16 +117,17 @@ impl ContextTables {
             head: table("head")?,
             commands: table("commands")?,
             dead_letters: table("dead_letters")?,
+            checkpoints: table("checkpoints")?,
         })
     }
 
     /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 6] {
+    pub(crate) fn names(&self) -> [&TableName; 7] {
         self.all()
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 6] {
+    fn all(&self) -> [&TableName; 7] {
         [
             &self.events,
             &self.tags,
@@ -131,6 +135,7 @@ impl ContextTables {
             &self.head,
             &self.commands,
             &self.dead_letters,
+            &self.checkpoints,
         ]
     }
 
@@ -172,6 +177,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         head,
         commands,
         dead_letters,
+        checkpoints,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -239,6 +245,13 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 attempts integer NOT NULL CHECK (attempts >= 0),
                 error text NOT NULL,
                 failed_at timestamptz NOT NULL
+            )"#
+        ),
+        // Each processor's position: the first event it has not applied yet.
+        format!(
+            r#"CREATE TABLE "{checkpoints}" (
+                processor text PRIMARY KEY,
+                position bigint NOT NULL CHECK (position >= 0)
             )"#
         ),
     ];

@@ -114,6 +114,8 @@ pub struct ContextConfig {
     pub commands_table: String,
     /// The table of durable commands that kept failing.
     pub dead_letters_table: String,
+    /// The table of event processors' positions.
+    pub checkpoints_table: String,
 }
 
 impl ContextConfig {
@@ -132,6 +134,7 @@ impl ContextConfig {
             head_table: table("HEAD_TABLE", "head"),
             commands_table: table("COMMANDS_TABLE", "commands"),
             dead_letters_table: table("DEAD_LETTERS_TABLE", "dead_letters"),
+            checkpoints_table: table("CHECKPOINTS_TABLE", "checkpoints"),
         }
     }
 }
@@ -141,9 +144,9 @@ impl ContextConfig {
 /// [`Lamport::from_env`] reads it, and the fields are public, so an application may change any
 /// of them in code. Each context's settings come from variables named after it: the default
 /// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
-/// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`, and
-/// `LAMPORT_DEAD_LETTERS_TABLE`; a declared context reads the same
-/// names with its own name after `LAMPORT_`, in uppercase with each character other than a
+/// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`,
+/// `LAMPORT_DEAD_LETTERS_TABLE`, and `LAMPORT_CHECKPOINTS_TABLE`; a declared context reads the
+/// same names with its own name after `LAMPORT_`, in uppercase with each character other than a
 /// letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lamport {

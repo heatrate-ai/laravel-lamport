@@ -179,6 +179,7 @@ mod postgres {
             head: TableName::new(context.head_table.as_str())?,
             commands: TableName::new(context.commands_table.as_str())?,
             dead_letters: TableName::new(context.dead_letters_table.as_str())?,
+            checkpoints: TableName::new(context.checkpoints_table.as_str())?,
         })
     }
 }
