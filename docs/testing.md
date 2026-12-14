@@ -5,6 +5,7 @@
 - [Faking the store](#faking-the-store)
     - [Given events](#given-events)
     - [Assertions](#assertions)
+    - [Durable commands](#durable-commands)
 - [Running commands in tests](#running-commands-in-tests)
 - [Racing commands](#racing-commands)
 - [Testing on PostgreSQL](#testing-on-postgresql)
@@ -115,6 +116,38 @@ lamport
     .assert_appended_tagged("student", "ada");
 assert_eq!(lamport.appended().len(), 2);
 ```
+
+<a name="durable-commands"></a>
+### Durable commands
+
+The fake has an inbox too, so a route that submits a [durable command](commands.md#registering-commands) with `lamport::submit` works without a database. Check what was submitted, then work the inbox as a worker would and check what the commands did:
+
+```rust
+#[laravel::test]
+async fn a_subscription_is_accepted_then_carried_out(app: Application) {
+    let lamport = fake(&app);
+    lamport.given(Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 }));
+
+    app.post("/api/courses/rust-101/subscriptions")
+        .header("Idempotency-Key", "req-1")
+        .json(json!({ "student": "ada" }))
+        .await
+        .assert_accepted();
+    lamport.assert_submitted_with_key::<Subscribe>("req-1");
+
+    lamport.work().await;
+
+    lamport.assert_appended_tagged("student", "ada");
+}
+```
+
+| Method | Checks that, in the default context |
+| --- | --- |
+| `assert_submitted::<C>()` | the application submitted a `C` |
+| `assert_submitted_with_key::<C>(key)` | the application submitted a `C` under the idempotency key `key` |
+| `assert_dead_lettered::<C>()` | a `C` is dead, with a dead letter |
+
+`work()` runs the default context's available commands until none is left, and returns each attempt as a `Worked`; `submitted()` returns every submitted command with its status and attempts. A command whose attempt fails waits its backoff before it is available again, by Laravel's clock, as on PostgreSQL. To see one reach the dead letters, travel in time between calls to `work()`, or give the test application `LAMPORT_COMMAND_MAX_ATTEMPTS=1`, so its first failure makes it dead.
 
 <a name="running-commands-in-tests"></a>
 ## Running commands in tests

@@ -1,33 +1,16 @@
 //! Running durable commands from the console: `lamport:work`, the tick in queue workers, and the
 //! dead letters' commands `lamport:dead-letters` and `lamport:retry`.
 
-use lamport::{CommandId, ContextName, Error, Store};
 use laravel::testing::prelude::*;
 
 use crate::submit::in_memory;
 
-#[tokio::test]
-async fn the_memory_store_has_no_dead_letters_to_list_or_retry() {
-    let store = Store::memory();
-    let unsupported = Err(Error::Unsupported(
-        "durable commands need the PostgreSQL store".to_owned(),
-    ));
-
-    assert_eq!(store.dead_letters(&ContextName::default()).await, unsupported);
-    assert_eq!(
-        store.retry(&ContextName::default(), CommandId::new(1)).await,
-        Err(Error::Unsupported(
-            "durable commands need the PostgreSQL store".to_owned()
-        ))
-    );
-}
-
 #[laravel::test(app = in_memory)]
-async fn lamport_dead_letters_fails_on_the_memory_store(app: Application) {
+async fn lamport_dead_letters_lists_the_memory_stores_too(app: Application) {
     app.command("lamport:dead-letters")
         .await
-        .assert_failed()
-        .assert_error_output_contains("durable commands need the PostgreSQL store");
+        .assert_successful()
+        .assert_error_output_contains("The context `lamport` has no dead letters.");
 }
 
 mod slow {

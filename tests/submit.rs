@@ -147,18 +147,6 @@ pub fn in_memory() -> Application {
 }
 
 #[laravel::test(app = in_memory)]
-async fn the_memory_store_has_no_inbox(_app: Application) {
-    let submitted = lamport::submit(enroll("ada"), "req-1").await;
-
-    assert_eq!(
-        submitted,
-        Err(SubmitError::Failed(Error::Unsupported(
-            "durable commands need the PostgreSQL store".to_owned()
-        )))
-    );
-}
-
-#[laravel::test(app = in_memory)]
 async fn a_command_not_registered_as_durable_is_refused(_app: Application) {
     let submitted = lamport::submit(Forgotten, "req-1").await;
 

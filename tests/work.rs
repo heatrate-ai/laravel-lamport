@@ -1,22 +1,5 @@
 //! `lamport::work`: a claimed durable command run, and marked done, in one transaction.
 
-use lamport::Error;
-use laravel::testing::prelude::*;
-
-use crate::submit::in_memory;
-
-#[laravel::test(app = in_memory)]
-async fn the_memory_store_has_no_inbox_to_work(_app: Application) {
-    let worked = lamport::work().await;
-
-    assert_eq!(
-        worked,
-        Err(Error::Unsupported(
-            "durable commands need the PostgreSQL store".to_owned()
-        ))
-    );
-}
-
 mod slow {
     use std::time::Duration;
 

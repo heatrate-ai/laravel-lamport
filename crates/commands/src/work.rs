@@ -74,8 +74,7 @@ pub struct Worked {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unsupported`] on the memory store, which has no inbox, [`Error::Invalid`] for
-/// a lease of zero or a backoff too long for Laravel's clock, and [`Error::Storage`] if the
+/// Returns [`Error::Invalid`] for a lease of zero or a backoff too long for Laravel's clock, and [`Error::Storage`] if the
 /// database fails while claiming or recording the attempt. How the command itself fared is the
 /// returned [`Worked::outcome`].
 pub async fn work(

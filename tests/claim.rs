@@ -2,26 +2,7 @@
 
 use std::time::Duration;
 
-use lamport::{ContextName, Error, Store};
-use laravel::testing::prelude::*;
-
-use crate::submit::in_memory;
-
 const LEASE: Duration = Duration::from_secs(30);
-
-#[laravel::test(app = in_memory)]
-async fn the_memory_store_has_no_inbox_to_claim_from(app: Application) {
-    let store = app.resolve::<Store>().await;
-
-    let claimed = store.claim(&ContextName::default(), LEASE).await;
-
-    assert_eq!(
-        claimed,
-        Err(Error::Unsupported(
-            "durable commands need the PostgreSQL store".to_owned()
-        ))
-    );
-}
 
 mod slow {
     use std::collections::BTreeSet;

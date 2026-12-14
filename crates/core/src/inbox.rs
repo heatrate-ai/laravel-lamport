@@ -162,6 +162,23 @@ pub struct DeadLetter {
     pub failed_at: SystemTime,
 }
 
+/// A command in an inbox, as a test sees it: what was submitted and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedCommand {
+    /// The inbox's identifier for the command.
+    pub id: CommandId,
+    /// The idempotency key it was submitted under.
+    pub key: AppendId,
+    /// The command's name.
+    pub name: CommandName,
+    /// The command's fields.
+    pub payload: Payload,
+    /// Where the command stands.
+    pub status: CommandStatus,
+    /// The attempts it had.
+    pub attempts: u32,
+}
+
 /// How one attempt at a claimed command ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attempted<T, E> {

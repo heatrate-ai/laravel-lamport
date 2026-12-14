@@ -2,11 +2,14 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use crate::Result;
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
 use crate::event::{Appended, NewEvent, StoredEvent};
+use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
+use crate::memory_inbox::Inbox;
 use crate::names::{AppendId, ContextName, Position};
 
 /// The events a read selected, with the head of the context when it was read.
@@ -50,6 +53,7 @@ impl Context {
 pub struct MemoryEngine {
     // ponytail: one lock for every context; a lock per context if tests ever contend on it.
     contexts: Mutex<HashMap<ContextName, Context>>,
+    inboxes: Mutex<HashMap<ContextName, Inbox>>,
 }
 
 impl MemoryEngine {
@@ -145,6 +149,67 @@ impl MemoryEngine {
             }
         }
         Ok(decision.appended())
+    }
+
+    /// Submits `command` to the inbox of `context`, once per idempotency key, available at
+    /// `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the key was submitted before for
+    /// another command.
+    pub fn submit(&self, context: &ContextName, command: &NewCommand, now: SystemTime) -> Result<Submitted> {
+        self.inbox(context, |inbox| inbox.submit(command, now))
+    }
+
+    /// Claims the pending command of `context` available longest at `now` whose lease is unset
+    /// or over, and holds it for `lease`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) for a lease of zero, or one too long.
+    pub fn claim(&self, context: &ContextName, lease: Duration, now: SystemTime) -> Result<Option<Claimed>> {
+        self.inbox(context, |inbox| inbox.claim(lease, now))
+    }
+
+    /// Marks the command `claimed` of `context` done, and returns whether the claim still held.
+    #[must_use]
+    pub fn mark_done(&self, context: &ContextName, claimed: &Claimed) -> bool {
+        self.inbox(context, |inbox| inbox.done(claimed))
+    }
+
+    /// Records how a failed attempt at `claimed` of `context` leaves it, at `now`, and returns
+    /// whether the claim still held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if a retry's delay is too long.
+    pub fn fail(&self, context: &ContextName, claimed: &Claimed, failure: &Failure, now: SystemTime) -> Result<bool> {
+        self.inbox(context, |inbox| inbox.fail(claimed, failure, now))
+    }
+
+    /// Returns the dead letters of `context`, the earliest failure first.
+    #[must_use]
+    pub fn dead_letters(&self, context: &ContextName) -> Vec<DeadLetter> {
+        self.inbox(context, |inbox| inbox.dead_letters())
+    }
+
+    /// Makes the dead command `id` of `context` pending at `now` with all its attempts, and
+    /// returns whether it was dead.
+    #[must_use]
+    pub fn retry(&self, context: &ContextName, id: CommandId, now: SystemTime) -> bool {
+        self.inbox(context, |inbox| inbox.retry(id, now))
+    }
+
+    /// Returns every command submitted to `context`, in the order submitted.
+    #[must_use]
+    pub fn submitted(&self, context: &ContextName) -> Vec<SubmittedCommand> {
+        self.inbox(context, |inbox| inbox.submitted())
+    }
+
+    fn inbox<T>(&self, context: &ContextName, act: impl FnOnce(&mut Inbox) -> T) -> T {
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        act(inboxes.entry(context.clone()).or_default())
     }
 }
 

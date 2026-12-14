@@ -20,6 +20,7 @@ mod event;
 pub mod failpoints;
 mod inbox;
 mod memory;
+mod memory_inbox;
 mod names;
 
 pub use command::{Command, Events};
@@ -27,6 +28,8 @@ pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
-pub use inbox::{Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted};
+pub use inbox::{
+    Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
+};
 pub use memory::{MemoryEngine, Selection};
 pub use names::{AppendId, CommandName, ContextName, EventName, Position, Tag, TagKey, TagValue};

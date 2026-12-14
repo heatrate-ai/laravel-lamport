@@ -10,6 +10,8 @@ mod claim;
 mod console;
 mod crashes;
 mod failures;
+mod fake_inbox;
+mod memory_inbox;
 mod submit;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;

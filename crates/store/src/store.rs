@@ -3,13 +3,13 @@
 #[cfg(feature = "database-postgres")]
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
     Append, AppendId, Appended, Attempted, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
-    MemoryEngine, NewCommand, Position, Result, Selection, Submitted,
+    MemoryEngine, NewCommand, Position, Result, Selection, Submitted, SubmittedCommand,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -30,6 +30,8 @@ enum Engine {
 #[derive(Debug, Clone)]
 pub struct Store {
     engine: Engine,
+    /// The clock the memory engine's inbox reads; the PostgreSQL engine reads Laravel's.
+    clock: fn() -> SystemTime,
 }
 
 impl Store {
@@ -38,6 +40,31 @@ impl Store {
     pub fn memory() -> Self {
         Self {
             engine: Engine::Memory(Arc::default()),
+            clock: SystemTime::now,
+        }
+    }
+
+    /// Returns the store with the memory engine's inbox reading its times from `clock`.
+    ///
+    /// Lamport's provider gives the memory store Laravel's clock, so leases and backoffs follow
+    /// the application's time, travel in tests included. The `PostgreSQL` engine always reads
+    /// Laravel's clock.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __with_clock(mut self, clock: fn() -> SystemTime) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Returns the commands submitted to `context` of a memory store, for the test helpers;
+    /// `None` on `PostgreSQL`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __memory_submitted(&self, context: &ContextName) -> Option<Vec<SubmittedCommand>> {
+        match &self.engine {
+            Engine::Memory(engine) => Some(engine.submitted(context)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(_) => None,
         }
     }
 
@@ -92,6 +119,7 @@ impl Store {
         }
         Ok(Self {
             engine: Engine::Postgres(Arc::new(configured)),
+            clock: SystemTime::now,
         })
     }
 
@@ -179,23 +207,16 @@ impl Store {
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the key was submitted before
     /// for another command (another name or payload),
-    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
-    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.submit", skip_all, fields(context = %context, command = %command.name))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn submit(&self, context: &ContextName, command: &NewCommand) -> Result<Submitted> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::submit(tables(contexts, context)?, command).await,
         }
@@ -214,23 +235,16 @@ impl Store {
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `lease` is zero or reaches past
     /// the latest time Laravel's clock holds,
-    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
-    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.claim", skip_all, fields(context = %context))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn claim(&self, context: &ContextName, lease: Duration) -> Result<Option<Claimed>> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            Engine::Memory(engine) => engine.claim(context, lease, (self.clock)()),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::claim(tables(contexts, context)?, lease).await,
         }
@@ -247,8 +261,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
-    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
     /// fails.
     ///
     /// # Panics
@@ -256,10 +269,6 @@ impl Store {
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.complete", skip_all, fields(context = %context, command = %claimed.id))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn complete<T, E>(
         &self,
         context: &ContextName,
@@ -267,9 +276,14 @@ impl Store {
         attempt: impl AsyncFnOnce() -> std::result::Result<T, E>,
     ) -> Result<Attempted<T, E>> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            // ponytail: the memory engine has no transactions, so an attempt whose lease ran out
+            // and was claimed again meanwhile keeps what it appended; leases run out only when
+            // a test moves the clock mid-attempt.
+            Engine::Memory(engine) => Ok(match attempt().await {
+                Err(error) => Attempted::Failed(error),
+                Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
+                Ok(_) => Attempted::LeaseLost,
+            }),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
         }
@@ -289,23 +303,16 @@ impl Store {
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if a retry's delay reaches past
     /// the latest time Laravel's clock holds,
-    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
-    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.fail", skip_all, fields(context = %context, command = %claimed.id))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn fail(&self, context: &ContextName, claimed: &Claimed, failure: &Failure) -> Result<bool> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            Engine::Memory(engine) => engine.fail(context, claimed, failure, (self.clock)()),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::fail(tables(contexts, context)?, claimed, failure).await,
         }
@@ -318,8 +325,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
-    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
     /// fails.
     ///
     /// # Panics
@@ -327,15 +333,9 @@ impl Store {
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.dead_letters", skip_all, fields(context = %context))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn dead_letters(&self, context: &ContextName) -> Result<Vec<DeadLetter>> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            Engine::Memory(engine) => Ok(engine.dead_letters(context)),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::dead_letters(tables(contexts, context)?).await,
         }
@@ -350,8 +350,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
-    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
     /// fails.
     ///
     /// # Panics
@@ -359,15 +358,9 @@ impl Store {
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.retry", skip_all, fields(context = %context, command = %id))]
-    #[cfg_attr(
-        not(feature = "database-postgres"),
-        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
-    )]
     pub async fn retry(&self, context: &ContextName, id: CommandId) -> Result<bool> {
         match &self.engine {
-            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
-                "durable commands need the PostgreSQL store".to_owned(),
-            )),
+            Engine::Memory(engine) => Ok(engine.retry(context, id, (self.clock)())),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::retry(tables(contexts, context)?, id).await,
         }

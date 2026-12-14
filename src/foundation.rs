@@ -1,5 +1,7 @@
 //! The service provider that installs Lamport in an application.
 
+use std::time::SystemTime;
+
 use lamport_commands::{Commands, RegistersCommands};
 use lamport_core::{Error, Result};
 use lamport_store::Store;
@@ -88,6 +90,15 @@ pub async fn prune_receipts() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Returns the time by Laravel's clock inside an application, travel included, and by the
+/// system's outside one, for the memory store's inbox.
+pub(crate) fn laravel_clock() -> SystemTime {
+    if laravel::context::Context::current().is_none() {
+        return SystemTime::now();
+    }
+    SystemTime::try_from(laravel::now().timestamp()).unwrap_or_else(|_| SystemTime::now())
+}
+
 /// Returns the store `config` chooses, after checking every declared context.
 ///
 /// # Errors
@@ -107,13 +118,13 @@ fn build_store(config: &Lamport) -> Result<Store> {
         // under the memory store too, before it reaches a deployment on PostgreSQL.
         let postgres = Store::postgres(postgres::contexts(config)?)?;
         Ok(match config.store {
-            StoreKind::Memory => Store::memory(),
+            StoreKind::Memory => Store::memory().__with_clock(laravel_clock),
             StoreKind::Postgres => postgres,
         })
     }
     #[cfg(not(feature = "database-postgres"))]
     match config.store {
-        StoreKind::Memory => Ok(Store::memory()),
+        StoreKind::Memory => Ok(Store::memory().__with_clock(laravel_clock)),
         StoreKind::Postgres => Err(Error::Invalid(
             "the `postgres` store needs the `database-postgres` feature of laravel-lamport".to_owned(),
         )),
