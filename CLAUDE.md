@@ -63,7 +63,7 @@ cargo deny --locked check
 ## Commits and branches
 
 - Conventional Commits, with these scopes: `core`, `macros`, `store`, `postgres`, `commands`,
-  `durable`, `processors`, `testing`, `build`, `ci`, `docs`.
+  `durable`, `processors`, `testing`, `workbench`, `build`, `ci`, `docs`.
 - Work happens on a branch that merges into `main` with `--no-ff` once reviewed.
 
 ## Rules

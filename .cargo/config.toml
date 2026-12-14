@@ -1,5 +1,6 @@
 [alias]
 lint = "clippy --workspace --all-targets --all-features -- -D warnings"
+workbench = "run --example workbench --"
 
 [build]
 # Points internal crates' doc tests at the facade; see the script.

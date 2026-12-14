@@ -41,9 +41,20 @@ name = "durable"
 path = "tests/suite_durable.rs"
 required-features = ["database-postgres"]
 
+[[test]]
+name = "workbench"
+path = "tests/suite_workbench.rs"
+required-features = ["database-postgres"]
+
 [[bench]]
 name = "execute"
 harness = false
+
+# The application of the suite `workbench`, as a binary: `cargo workbench serve`.
+[[example]]
+name = "workbench"
+path = "workbench/main.rs"
+required-features = ["database-postgres"]
 
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
