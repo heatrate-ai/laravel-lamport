@@ -1,6 +1,6 @@
 # Lamport for Laravel
 
-A Laravel for Rust package: an event store built on dynamic consistency boundaries (DCB),
+An event sourcing library for Laravel for Rust, built on dynamic consistency boundaries (DCB):
 commands, durable commands, and event processors, on an in-memory or PostgreSQL engine.
 
 ## Layout

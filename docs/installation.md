@@ -9,7 +9,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Lamport for Laravel is an event store built on dynamic consistency boundaries (DCB). Your application records what happened as tagged events. A command reads the events its criteria select, decides what happens next, and appends new events only if nothing those criteria select was appended in the meantime. There are no aggregates: the criteria are the consistency boundary.
+Lamport for Laravel is an event sourcing library built on dynamic consistency boundaries (DCB). Your application records what happened as tagged events. A command reads the events its criteria select, decides what happens next, and appends new events only if nothing those criteria select was appended in the meantime. There are no aggregates: the criteria are the consistency boundary.
 
 Events are kept in `PostgreSQL`, or in memory for tests and development.
 

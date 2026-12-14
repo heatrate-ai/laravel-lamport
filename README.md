@@ -2,7 +2,7 @@
 
 ## About Lamport
 
-Lamport is an event store for [Laravel for Rust](https://laravel.com/rust), built on dynamic consistency boundaries (DCB). Your application records what happened as tagged events. A command reads the events its criteria select, decides what happens next, and appends new events only if nothing those criteria select was appended in the meantime. There are no aggregates to design up front: each command's criteria are its consistency boundary.
+Lamport is an event sourcing library for [Laravel for Rust](https://laravel.com/rust), built on dynamic consistency boundaries (DCB). Your application records what happened as tagged events. A command reads the events its criteria select, decides what happens next, and appends new events only if nothing those criteria select was appended in the meantime. There are no aggregates to design up front: each command's criteria are its consistency boundary.
 
 Lamport gives you:
 
