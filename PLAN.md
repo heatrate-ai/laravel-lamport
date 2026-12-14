@@ -675,11 +675,17 @@ Goal: read models that track their position, update exactly once, and can be rep
 Goal: events and commands declared with one attribute, stored by Lamport field by field rather
 than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows still readable.
 
-- [ ] **6.1 The `Event` trait without serde.** `Event: Sized` with `NAME`, `tags`, `encode`
+- [x] **6.1 The `Event` trait without serde.** `Event: Sized` with `NAME`, `tags`, `encode`
       (to a `Payload`), and `decode` (from one). `Events::one`, `StoredEvent::decode`, `Scenario`,
       the fake, and the processors use them. A hand-written impl stays possible; the trait's docs
       show one. *Tests:* a hand-written event round-trips; `StoredEvent::decode` returns `None`
       for another event's name.
+      `NewEvent::from_event` stores what `encode` writes, and `StoredEvent::decode` calls
+      `decode`, prefixing its error with the event's position. Until 6.2 the derive's `encode`
+      and `decode` go through serde, via the hidden `lamport::__private::{encode_json,
+      decode_json}`. *Tests* (`tests/events.rs`): an event without serde, whose `encode` writes
+      keys of its own, is stored as written and read back; a payload that does not fit a
+      derived event fails with its position and where, without its content.
 - [ ] **6.2 `#[derive(Event)]` writes the payload.** One JSON key per field, as serde wrote it,
       through `::lamport::` paths only (no serde dependency in the application for the struct);
       `#[lamport(rename = "...")]`, `#[lamport(default)]`, and a missing `Option` reading `None`.

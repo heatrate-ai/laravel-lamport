@@ -30,6 +30,12 @@ pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
+
+/// What the derives of `lamport` expand to. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::event::{decode_json, encode_json};
+}
 pub use inbox::{
     Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };

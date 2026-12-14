@@ -20,6 +20,16 @@ impl Event for StudentSubscribed {
             Tag::new("student", &self.student)?,
         ])
     }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::to_string(self).unwrap())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        serde_json::from_str(payload.as_json()).map_err(|_quotes_the_payload| {
+            Error::Invalid("the payload of `StudentSubscribed` does not fit its type".to_owned())
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +43,54 @@ impl Event for CourseDefined {
     fn tags(&self) -> lamport::Result<Vec<Tag>> {
         Ok(vec![Tag::new("course", &self.course)?])
     }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::to_string(self).unwrap())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        serde_json::from_str(payload.as_json()).map_err(|_quotes_the_payload| {
+            Error::Invalid("the payload of `CourseDefined` does not fit its type".to_owned())
+        })
+    }
+}
+
+/// An event that writes its payload itself, with keys of its own and no serde.
+#[derive(Debug, PartialEq)]
+struct SeatReleased {
+    course: String,
+}
+
+impl Event for SeatReleased {
+    const NAME: &'static str = "SeatReleased";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![Tag::new("course", &self.course)?])
+    }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::json!({ "c": self.course }).to_string())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(payload.as_json()).unwrap();
+        let course = value["c"]
+            .as_str()
+            .ok_or_else(|| Error::Invalid("a released seat names its course as `c`".to_owned()))?;
+        Ok(Self {
+            course: course.to_owned(),
+        })
+    }
+}
+
+#[test]
+fn an_event_is_stored_as_its_encode_writes_it_and_read_back_by_its_decode() {
+    let released = SeatReleased { course: "c1".into() };
+
+    let new = NewEvent::from_event(&released).unwrap();
+
+    assert_eq!(new.payload.as_json(), r#"{"c":"c1"}"#);
+    assert_eq!(stored(new).decode::<SeatReleased>().unwrap(), Some(released));
 }
 
 pub fn subscribed() -> StudentSubscribed {
@@ -98,11 +156,14 @@ fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
     let mut new = NewEvent::from_event(&subscribed()).unwrap();
     new.payload = Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
 
-    let Err(Error::Invalid(message)) = stored(new).decode::<StudentSubscribed>() else {
+    let Err(Error::Invalid(message)) = stored(new).decode::<DerivedSubscribed>() else {
         panic!("expected an invalid-input error");
     };
     assert!(
-        message.starts_with("the payload of `StudentSubscribed` at position 7 does not fit its type"),
+        message.starts_with(
+            "the event at position 7 does not decode: the payload of `StudentSubscribed` does not fit its type \
+             (data error at line 1, column"
+        ),
         "{message}"
     );
     assert!(!message.contains("many") && !message.contains("secret"), "{message}");

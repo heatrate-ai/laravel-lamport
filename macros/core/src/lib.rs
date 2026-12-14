@@ -7,13 +7,14 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
 
-/// Implements [`Event`](trait@lamport::Event) for a struct: its stored name and its tags.
+/// Implements [`Event`](trait@lamport::Event) for a struct: its stored name, its tags, and its
+/// payload.
 ///
 /// The name is the type's name unless `#[lamport(name = "...")]` sets another; keep it fixed
 /// once events are stored, since stored events are found by it. Each field marked `#[tag]`
 /// becomes a tag whose key is the field's name, or the key `#[tag(key = "...")]` gives, and
-/// whose value is the field's `Display` output. Serialization is serde's: derive `Serialize` and
-/// `Deserialize` too.
+/// whose value is the field's `Display` output. The payload is serde's: derive `Serialize` and
+/// `Deserialize` too, which `encode` and `decode` write and read the JSON through.
 ///
 /// The derive generates the `Event` impl and nothing else.
 ///
@@ -47,6 +48,14 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
 ///             ::lamport::Tag::new("course", ::std::string::ToString::to_string(&self.course))?,
 ///             ::lamport::Tag::new("student", ::std::string::ToString::to_string(&self.student_id))?,
 ///         ])
+///     }
+///
+///     fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+///         ::lamport::__private::encode_json("StudentSubscribed", self)
+///     }
+///
+///     fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+///         ::lamport::__private::decode_json("StudentSubscribed", payload)
 ///     }
 /// }
 /// ```
@@ -144,6 +153,14 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
                 ::core::result::Result::Ok(::std::vec![#(#tags),*])
+            }
+
+            fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+                ::lamport::__private::encode_json(#name, self)
+            }
+
+            fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+                ::lamport::__private::decode_json(#name, payload)
             }
         }
     })

@@ -40,6 +40,8 @@ pub use submit::{Submission, submit};
 pub use work::{Work, work};
 
 #[doc(hidden)]
+pub use lamport_core::__private;
+#[doc(hidden)]
 pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{

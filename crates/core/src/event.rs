@@ -10,10 +10,14 @@ use crate::{Error, Result};
 
 /// An event type of the application, stored as JSON under its name with its tags.
 ///
+/// The event writes its own payload with [`encode`](Event::encode) and reads it back with
+/// [`decode`](Event::decode). `#[derive(Event)]` writes both; by hand, any JSON will do, as
+/// below with serde.
+///
 /// # Examples
 ///
 /// ```
-/// use lamport::{Event, Tag};
+/// use lamport::{Error, Event, Payload, Tag};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -28,9 +32,17 @@ use crate::{Error, Result};
 ///     fn tags(&self) -> lamport::Result<Vec<Tag>> {
 ///         Ok(vec![Tag::new("course", &self.course)?, Tag::new("student", &self.student)?])
 ///     }
+///
+///     fn encode(&self) -> lamport::Result<Payload> {
+///         Payload::from_json(serde_json::to_string(self).map_err(|_| Error::Invalid("unwritable".into()))?)
+///     }
+///
+///     fn decode(payload: &Payload) -> lamport::Result<Self> {
+///         serde_json::from_str(payload.as_json()).map_err(|_| Error::Invalid("a bad payload".into()))
+///     }
 /// }
 /// ```
-pub trait Event: Serialize + DeserializeOwned {
+pub trait Event: Sized {
     /// The name the event is stored under. Renaming an event type keeps it if this stays.
     const NAME: &'static str;
 
@@ -40,6 +52,57 @@ pub trait Event: Serialize + DeserializeOwned {
     ///
     /// Returns [`Error::Invalid`] if a tag breaks the rule for names.
     fn tags(&self) -> Result<Vec<Tag>>;
+
+    /// Returns the event's payload: the JSON the store keeps for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the event cannot be written as JSON. The message never
+    /// quotes the event's data.
+    fn encode(&self) -> Result<Payload>;
+
+    /// Returns the event that `payload` holds, as [`encode`](Event::encode) wrote it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the payload does not fit the event. The message gives where
+    /// in the payload, never what it holds.
+    fn decode(payload: &Payload) -> Result<Self>;
+}
+
+/// Returns `value`, the event named `name`, as a payload, through its serde `Serialize`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if `value` does not serialize to JSON, without the error's text,
+/// which may quote the event's data.
+#[doc(hidden)]
+pub fn encode_json<T: Serialize>(name: &str, value: &T) -> Result<Payload> {
+    let json = serde_json::to_string(value).map_err(|error| {
+        Error::Invalid(format!(
+            "the event `{name}` does not serialize to JSON ({})",
+            category(&error)
+        ))
+    })?;
+    Ok(Payload(json.into_boxed_str()))
+}
+
+/// Returns the event named `name` that `payload` holds, through its serde `Deserialize`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the payload does not fit, naming where, without the error's
+/// text, which may quote the payload.
+#[doc(hidden)]
+pub fn decode_json<T: DeserializeOwned>(name: &str, payload: &Payload) -> Result<T> {
+    serde_json::from_str(payload.as_json()).map_err(|error| {
+        Error::Invalid(format!(
+            "the payload of `{name}` does not fit its type ({} error at line {}, column {})",
+            category(&error),
+            error.line(),
+            error.column()
+        ))
+    })
 }
 
 /// An event's body: one JSON value, kept as its text.
@@ -91,21 +154,12 @@ impl NewEvent {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if the name or a tag breaks the rule for names, or if the
-    /// event does not serialize to JSON.
+    /// event's [`encode`](Event::encode) fails.
     pub fn from_event<E: Event>(event: &E) -> Result<Self> {
-        let name = EventName::new(E::NAME)?;
-        let tags = event.tags()?;
-        // The error's text is left out: it may quote the event's data.
-        let json = serde_json::to_string(event).map_err(|error| {
-            Error::Invalid(format!(
-                "the event `{name}` does not serialize to JSON ({})",
-                category(&error)
-            ))
-        })?;
         Ok(Self {
-            name,
-            tags,
-            payload: Payload(json.into_boxed_str()),
+            name: EventName::new(E::NAME)?,
+            tags: event.tags()?,
+            payload: event.encode()?,
         })
     }
 }
@@ -129,22 +183,18 @@ impl StoredEvent {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] if the payload does not fit `E`. The message gives where in
-    /// the payload, never what it holds.
+    /// Returns [`Error::Invalid`] if the payload does not fit `E`, with the event's position.
+    /// The message gives where in the payload, never what it holds.
     pub fn decode<E: Event>(&self) -> Result<Option<E>> {
         if self.name.as_str() != E::NAME {
             return Ok(None);
         }
-        // The error's text is left out: it may quote the payload.
-        serde_json::from_str(self.payload.as_json()).map(Some).map_err(|error| {
-            Error::Invalid(format!(
-                "the payload of `{}` at position {} does not fit its type ({} error at line {}, column {})",
-                self.name,
-                self.position,
-                category(&error),
-                error.line(),
-                error.column()
-            ))
+        E::decode(&self.payload).map(Some).map_err(|error| match error {
+            Error::Invalid(message) => Error::Invalid(format!(
+                "the event at position {} does not decode: {message}",
+                self.position
+            )),
+            other => other,
         })
     }
 }
