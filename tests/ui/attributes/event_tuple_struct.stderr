@@ -1,0 +1,5 @@
+error: `#[lamport::event]` needs named fields: payload keys and tag keys come from field names
+ --> tests/ui/attributes/event_tuple_struct.rs:2:21
+  |
+2 | struct CourseDefined(String);
+  |                     ^^^^^^^^

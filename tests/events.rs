@@ -20,6 +20,16 @@ impl Event for StudentSubscribed {
             Tag::new("student", &self.student)?,
         ])
     }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::to_string(self).unwrap())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        serde_json::from_str(payload.as_json()).map_err(|_quotes_the_payload| {
+            Error::Invalid("the payload of `StudentSubscribed` does not fit its type".to_owned())
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +43,54 @@ impl Event for CourseDefined {
     fn tags(&self) -> lamport::Result<Vec<Tag>> {
         Ok(vec![Tag::new("course", &self.course)?])
     }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::to_string(self).unwrap())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        serde_json::from_str(payload.as_json()).map_err(|_quotes_the_payload| {
+            Error::Invalid("the payload of `CourseDefined` does not fit its type".to_owned())
+        })
+    }
+}
+
+/// An event that writes its payload itself, with keys of its own and no serde.
+#[derive(Debug, PartialEq)]
+struct SeatReleased {
+    course: String,
+}
+
+impl Event for SeatReleased {
+    const NAME: &'static str = "SeatReleased";
+
+    fn tags(&self) -> lamport::Result<Vec<Tag>> {
+        Ok(vec![Tag::new("course", &self.course)?])
+    }
+
+    fn encode(&self) -> lamport::Result<Payload> {
+        Payload::from_json(serde_json::json!({ "c": self.course }).to_string())
+    }
+
+    fn decode(payload: &Payload) -> lamport::Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(payload.as_json()).unwrap();
+        let course = value["c"]
+            .as_str()
+            .ok_or_else(|| Error::Invalid("a released seat names its course as `c`".to_owned()))?;
+        Ok(Self {
+            course: course.to_owned(),
+        })
+    }
+}
+
+#[test]
+fn an_event_is_stored_as_its_encode_writes_it_and_read_back_by_its_decode() {
+    let released = SeatReleased { course: "c1".into() };
+
+    let new = NewEvent::from_event(&released).unwrap();
+
+    assert_eq!(new.payload.as_json(), r#"{"c":"c1"}"#);
+    assert_eq!(stored(new).decode::<SeatReleased>().unwrap(), Some(released));
 }
 
 pub fn subscribed() -> StudentSubscribed {
@@ -98,11 +156,14 @@ fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
     let mut new = NewEvent::from_event(&subscribed()).unwrap();
     new.payload = Payload::from_json(r#"{"course":"c1","student":"secret-s1","seats_left":"many"}"#).unwrap();
 
-    let Err(Error::Invalid(message)) = stored(new).decode::<StudentSubscribed>() else {
+    let Err(Error::Invalid(message)) = stored(new).decode::<DerivedSubscribed>() else {
         panic!("expected an invalid-input error");
     };
     assert!(
-        message.starts_with("the payload of `StudentSubscribed` at position 7 does not fit its type"),
+        message.starts_with(
+            "the event at position 7 does not decode: the field `seats_left` of `StudentSubscribed` does not fit \
+             its type (data error)"
+        ),
         "{message}"
     );
     assert!(!message.contains("many") && !message.contains("secret"), "{message}");
@@ -143,19 +204,19 @@ fn a_commands_events_are_converted_in_order_and_fail_on_the_first_bad_one() {
 }
 
 /// The derived twin of [`StudentSubscribed`], under the same stored name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, lamport::Event)]
+#[derive(Debug, Clone, PartialEq, lamport::Event)]
 #[lamport(name = "StudentSubscribed")]
 struct DerivedSubscribed {
     #[tag]
     course: String,
-    #[tag(key = "student")]
-    #[serde(rename = "student")]
+    #[tag]
+    #[lamport(rename = "student")]
     student_id: String,
-    #[serde(rename = "seats_left")]
+    #[lamport(rename = "seats_left")]
     seats: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize, lamport::Event)]
+#[derive(Debug, lamport::Event)]
 struct CourseRenamed {
     #[tag]
     course: u32,
@@ -189,5 +250,13 @@ mod slow {
     #[test]
     fn the_derive_refuses_what_it_cannot_express() {
         trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
+    }
+
+    /// Compiles each case with cargo, so it runs with the slow tests.
+    #[test]
+    fn the_attributes_derive_debug_and_clone_and_refuse_what_they_derive_themselves() {
+        let cases = trybuild::TestCases::new();
+        cases.pass("tests/ui/attributes/pass/*.rs");
+        cases.compile_fail("tests/ui/attributes/*.rs");
     }
 }

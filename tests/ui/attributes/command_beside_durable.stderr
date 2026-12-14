@@ -1,0 +1,5 @@
+error: `#[lamport::command]` derives `Command` itself; remove it
+ --> tests/ui/attributes/command_beside_durable.rs:2:19
+  |
+2 | #[derive(lamport::Command)]
+  |                   ^^^^^^^

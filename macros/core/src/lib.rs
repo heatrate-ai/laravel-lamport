@@ -1,34 +1,49 @@
-//! The `Event` derive of Lamport for Laravel. Applications use it as `lamport::Event`.
+//! The derives and attributes of Lamport for Laravel. Applications use them as `lamport::Event`,
+//! `lamport::Command`, `#[lamport::event]`, and `#[lamport::command]`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
+use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_input};
 
-/// Implements [`Event`](trait@lamport::Event) for a struct: its stored name and its tags.
+/// Implements [`Event`](trait@lamport::Event) for a struct: its stored name, its tags, and its
+/// payload.
 ///
 /// The name is the type's name unless `#[lamport(name = "...")]` sets another; keep it fixed
-/// once events are stored, since stored events are found by it. Each field marked `#[tag]`
-/// becomes a tag whose key is the field's name, or the key `#[tag(key = "...")]` gives, and
-/// whose value is the field's `Display` output. Serialization is serde's: derive `Serialize` and
-/// `Deserialize` too.
+/// once events are stored, since stored events are found by it.
 ///
-/// The derive generates the `Event` impl and nothing else.
+/// The payload is a JSON object with one key per field, in field order, each value written by
+/// the field type's serde `Serialize` and read by its `Deserialize`. The struct itself derives
+/// neither. A field's key is its name unless `#[lamport(rename = "...")]` gives another, which
+/// keeps a renamed field reading the key events were stored under. A field missing from a stored
+/// payload reads as `None` if it is an `Option`, as `Default::default()` if it is marked
+/// `#[lamport(default)]`, and is an error otherwise; keys the struct lacks are ignored. A struct
+/// without fields is stored as `null`. `#[serde(..)]` attributes are refused, since they would not
+/// change the payload.
+///
+/// Each field marked `#[tag]` becomes a tag whose key is the field's payload key, or the key
+/// `#[tag(key = "...")]` gives, and whose value is the field's `Display` output. A tag field
+/// cannot be `#[lamport(default)]`: events stored without it have no such tag.
+///
+/// The derive generates the `Event` impl and nothing else. A generic struct's type parameters must
+/// implement `Serialize` and `DeserializeOwned`.
 ///
 /// # Examples
 ///
 /// ```
-/// use serde::{Deserialize, Serialize};
-///
-/// #[derive(Serialize, Deserialize, lamport::Event)]
+/// #[derive(lamport::Event)]
 /// #[lamport(name = "StudentSubscribed")]
 /// struct Subscribed {
 ///     #[tag]
 ///     course: String,
-///     #[tag(key = "student")]
+///     #[tag]
+///     #[lamport(rename = "student")]
 ///     student_id: u64,
+///     waitlisted: Option<u32>,
+///     #[lamport(default)]
 ///     seats_left: u32,
 /// }
 /// ```
@@ -36,9 +51,7 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
 /// expands to
 ///
 /// ```
-/// # use serde::{Deserialize, Serialize};
-/// # #[derive(Serialize, Deserialize)]
-/// # struct Subscribed { course: String, student_id: u64, seats_left: u32 }
+/// # struct Subscribed { course: String, student_id: u64, waitlisted: Option<u32>, seats_left: u32 }
 /// impl ::lamport::Event for Subscribed {
 ///     const NAME: &'static str = "StudentSubscribed";
 ///
@@ -47,6 +60,25 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
 ///             ::lamport::Tag::new("course", ::std::string::ToString::to_string(&self.course))?,
 ///             ::lamport::Tag::new("student", ::std::string::ToString::to_string(&self.student_id))?,
 ///         ])
+///     }
+///
+///     fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+///         let mut payload = ::lamport::__private::Writer::new("StudentSubscribed");
+///         payload.field("course", &self.course)?;
+///         payload.field("student", &self.student_id)?;
+///         payload.field("waitlisted", &self.waitlisted)?;
+///         payload.field("seats_left", &self.seats_left)?;
+///         ::core::result::Result::Ok(payload.finish())
+///     }
+///
+///     fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+///         let fields = ::lamport::__private::Reader::new("StudentSubscribed", payload)?;
+///         ::core::result::Result::Ok(Self {
+///             course: fields.field("course")?,
+///             student_id: fields.field("student")?,
+///             waitlisted: fields.field("waitlisted")?,
+///             seats_left: fields.field_or_default("seats_left")?,
+///         })
 ///     }
 /// }
 /// ```
@@ -64,62 +96,43 @@ pub fn derive_event(input: TokenStream) -> TokenStream {
 /// unknown or repeated attribute, or a name or tag key that breaks the rule for names.
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
-    let mut name = None;
-    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("lamport")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("name") {
-                if name.is_some() {
-                    return Err(meta.error("the event's name is set twice"));
-                }
-                name = Some(checked(meta.value()?.parse()?, "an event name")?);
-                Ok(())
-            } else {
-                Err(meta.error("unknown `lamport` attribute; expected `name = \"...\"`"))
-            }
-        })?;
-    }
-
-    let fields: Vec<&Field> = match &input.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(fields) => fields.named.iter().collect(),
-            Fields::Unit => Vec::new(),
-            Fields::Unnamed(fields) => {
-                return Err(syn::Error::new(
-                    fields.span(),
-                    "`#[derive(Event)]` needs named fields: tag keys come from field names",
-                ));
-            }
-        },
-        Data::Enum(data) => {
-            return Err(syn::Error::new(
-                data.enum_token.span,
-                "`#[derive(Event)]` works on structs; make each variant an event type of its own",
-            ));
-        }
-        Data::Union(data) => {
-            return Err(syn::Error::new(
-                data.union_token.span,
-                "`#[derive(Event)]` works on structs",
-            ));
-        }
+    refuse_serde(&input.attrs, "`#[derive(Event)]`")?;
+    let name = event_name(input)?;
+    let shape = Shape {
+        derive: "`#[derive(Event)]`",
+        tuple: "payload keys and tag keys come from field names",
+        enumeration: "make each variant an event type of its own",
     };
+    let generics = serde_bounds(input);
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+
+    let Some(fields) = shape.named_fields(input)? else {
+        let body = unit_payload();
+        return Ok(quote! {
+            impl #impl_generics ::lamport::Event for #ident #type_generics #where_clause {
+                const NAME: &'static str = #name;
+
+                fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
+                    ::core::result::Result::Ok(::std::vec::Vec::new())
+                }
+
+                #body
+            }
+        });
+    };
+    let stored = stored_fields(&fields, shape.derive)?;
 
     let mut tags = Vec::new();
-    let name = match name {
-        Some(name) => name,
-        None => checked(LitStr::new(&ident.unraw().to_string(), ident.span()), "an event name")?,
-    };
-
-    for field in fields {
-        let Some(field_ident) = &field.ident else { continue };
-        if let Some(attr) = field.attrs.iter().find(|attr| attr.path().is_ident("lamport")) {
-            return Err(syn::Error::new(
-                attr.path().span(),
-                "`#[lamport(..)]` goes on the struct; mark a field with `#[tag]` to tag events with it",
-            ));
-        }
+    for (field, stored) in &stored {
+        let field_ident = &stored.ident;
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("tag")) {
-            let mut key = LitStr::new(&field_ident.unraw().to_string(), field_ident.span());
+            if let Some(default) = stored.default {
+                return Err(syn::Error::new(
+                    default,
+                    "a `#[tag]` field cannot be `#[lamport(default)]`: events stored without it have no such tag",
+                ));
+            }
+            let mut key = stored.key.clone();
             if !matches!(attr.meta, Meta::Path(_)) {
                 attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("key") {
@@ -137,7 +150,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
+    let body = payload(&stored, &quote!(#name));
     Ok(quote! {
         impl #impl_generics ::lamport::Event for #ident #type_generics #where_clause {
             const NAME: &'static str = #name;
@@ -145,8 +158,528 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
                 ::core::result::Result::Ok(::std::vec![#(#tags),*])
             }
+
+            #body
         }
     })
+}
+
+/// Implements [`Command`](trait@lamport::Command) for a command struct: how the inbox keeps it.
+///
+/// A durable command waits in the inbox as a JSON object with one key per field, in field order,
+/// each value written by the field type's serde `Serialize` and read by its `Deserialize`, as
+/// `#[derive(Event)]` writes an event's payload. The struct itself derives neither. A field's key
+/// is its name unless `#[lamport(rename = "...")]` gives another, which keeps a renamed field
+/// reading the commands already waiting. A field missing from a waiting command reads as `None`
+/// if it is an `Option`, as `Default::default()` if it is marked `#[lamport(default)]`, and is an
+/// error otherwise; keys the struct lacks are ignored. A struct without fields is kept as `null`.
+/// `#[serde(..)]` attributes are refused, since they would not change the payload.
+///
+/// Errors name the command, from its [`Decider::NAME`](lamport::Decider::NAME), and the field,
+/// never the value. The derive generates the `Command` impl and nothing else; the command still
+/// implements `Decider` itself. A generic struct's type parameters must implement `Serialize`
+/// and `DeserializeOwned`.
+///
+/// # Examples
+///
+/// ```
+/// #[derive(lamport::Command)]
+/// struct Subscribe {
+///     course: String,
+///     #[lamport(rename = "student")]
+///     student_id: String,
+///     #[lamport(default)]
+///     notify: bool,
+/// }
+/// # impl lamport::Decider for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// ```
+///
+/// expands to
+///
+/// ```
+/// # struct Subscribe { course: String, student_id: String, notify: bool }
+/// # impl lamport::Decider for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// impl ::lamport::Command for Subscribe {
+///     fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+///         let mut payload = ::lamport::__private::Writer::new(<Self as ::lamport::Decider>::NAME);
+///         payload.field("course", &self.course)?;
+///         payload.field("student", &self.student_id)?;
+///         payload.field("notify", &self.notify)?;
+///         ::core::result::Result::Ok(payload.finish())
+///     }
+///
+///     fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+///         let fields = ::lamport::__private::Reader::new(<Self as ::lamport::Decider>::NAME, payload)?;
+///         ::core::result::Result::Ok(Self {
+///             course: fields.field("course")?,
+///             student_id: fields.field("student")?,
+///             notify: fields.field_or_default("notify")?,
+///         })
+///     }
+/// }
+/// ```
+#[proc_macro_derive(Command, attributes(lamport))]
+pub fn derive_durable(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_durable(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Returns the `Command` impl for `input`.
+///
+/// # Errors
+///
+/// Returns the error to show at the offending token: an enum, a union, a tuple struct, a
+/// `#[lamport(..)]` on the struct, or an unknown or repeated field attribute.
+fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let ident = &input.ident;
+    refuse_serde(&input.attrs, "`#[derive(Command)]`")?;
+    if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("lamport")) {
+        return Err(syn::Error::new(
+            attr.path().span(),
+            "`#[derive(Command)]` takes `#[lamport(..)]` on fields only: the command's name is its `Decider::NAME`",
+        ));
+    }
+    let shape = Shape {
+        derive: "`#[derive(Command)]`",
+        tuple: "payload keys come from field names",
+        enumeration: "make each variant a command of its own",
+    };
+    let body = match shape.named_fields(input)? {
+        Some(fields) => payload(
+            &stored_fields(&fields, shape.derive)?,
+            &quote!(<Self as ::lamport::Decider>::NAME),
+        ),
+        None => unit_payload(),
+    };
+    let generics = serde_bounds(input);
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics ::lamport::Command for #ident #type_generics #where_clause {
+            #body
+        }
+    })
+}
+
+/// Declares an event: derives `Debug`, `Clone`, and [`Event`](macro@Event) on a struct.
+///
+/// Put it first among the struct's attributes. The struct's `#[lamport(name = "...")]`, its
+/// fields' `#[tag]` and `#[lamport(..)]`, and every other derive stay as written; a `Debug`,
+/// `Clone`, or `Event` derive beside it is refused, since the attribute derives them itself. A
+/// struct whose fields cannot all derive `Debug` and `Clone` uses `#[derive(lamport::Event)]`
+/// instead.
+///
+/// The derived `Debug` shows the event's fields. Lamport itself never formats an event with it,
+/// outside the assertions of `lamport::testing`.
+///
+/// # Examples
+///
+/// ```
+/// #[lamport::event]
+/// #[derive(PartialEq)]
+/// struct CourseDefined {
+///     #[tag]
+///     course: String,
+///     capacity: u32,
+/// }
+/// ```
+///
+/// expands to
+///
+/// ```
+/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::Event)]
+/// #[derive(PartialEq)]
+/// struct CourseDefined {
+///     #[tag]
+///     course: String,
+///     capacity: u32,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
+    let declared = Declared {
+        attribute: "`#[lamport::event]`",
+        derive: quote!(::lamport::Event),
+        derived: &["Debug", "Clone", "Event"],
+        arguments: "name the event with `#[lamport(name = \"...\")]` below it",
+        shape: Shape {
+            derive: "`#[lamport::event]`",
+            tuple: "payload keys and tag keys come from field names",
+            enumeration: "make each variant an event type of its own",
+        },
+    };
+    declared
+        .expand(&args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares a command: derives `Debug`, `Clone`, and [`Command`](macro@Command) on
+/// a struct, so it can be run at once or registered with `add_command`.
+///
+/// Put it first among the struct's attributes, and implement `Decider` for the struct as usual.
+/// The fields' `#[lamport(..)]` and every other derive stay as written; a `Debug`, `Clone`, or
+/// `Command` derive beside it is refused, since the attribute derives them itself. A
+/// command whose fields cannot all be stored, such as one holding a service handle, skips the
+/// attribute and implements `Decider` alone.
+///
+/// The derived `Debug` shows the command's fields. Lamport itself never formats a command with
+/// it, outside the assertions of `lamport::testing`.
+///
+/// # Examples
+///
+/// ```
+/// #[lamport::command]
+/// struct Subscribe {
+///     course: String,
+///     student: String,
+/// }
+/// # impl lamport::Decider for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// ```
+///
+/// expands to
+///
+/// ```
+/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::Command)]
+/// struct Subscribe {
+///     course: String,
+///     student: String,
+/// }
+/// # impl lamport::Decider for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// ```
+#[proc_macro_attribute]
+pub fn command(args: TokenStream, item: TokenStream) -> TokenStream {
+    let declared = Declared {
+        attribute: "`#[lamport::command]`",
+        derive: quote!(::lamport::Command),
+        derived: &["Debug", "Clone", "Command"],
+        arguments: "the command's name is its `Decider::NAME`",
+        shape: Shape {
+            derive: "`#[lamport::command]`",
+            tuple: "payload keys come from field names",
+            enumeration: "make each variant a command of its own",
+        },
+    };
+    declared
+        .expand(&args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// What one of the attributes derives, and what it refuses.
+struct Declared {
+    attribute: &'static str,
+    derive: TokenStream2,
+    derived: &'static [&'static str],
+    arguments: &'static str,
+    shape: Shape,
+}
+
+impl Declared {
+    /// Returns `item` with the attribute's derives put first among its attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error at arguments to the attribute, at an item that is not a struct with named
+    /// fields or none, or at a derive the attribute makes itself.
+    fn expand(&self, args: &TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+        let attribute = self.attribute;
+        if !args.is_empty() {
+            return Err(syn::Error::new(
+                args.span(),
+                format!("{attribute} takes no arguments; {}", self.arguments),
+            ));
+        }
+        let input: DeriveInput = syn::parse2(item)
+            .map_err(|error| syn::Error::new(error.span(), format!("{attribute} goes on a struct")))?;
+        self.shape.named_fields(&input)?;
+        for path in derived_paths(&input.attrs)? {
+            let Some(last) = path.segments.last() else { continue };
+            if let Some(derived) = self.derived.iter().find(|derived| last.ident == **derived) {
+                return Err(syn::Error::new(
+                    last.ident.span(),
+                    format!("{attribute} derives `{derived}` itself; remove it"),
+                ));
+            }
+        }
+        let derive = &self.derive;
+        Ok(quote! {
+            #[derive(::core::fmt::Debug, ::core::clone::Clone, #derive)]
+            #input
+        })
+    }
+}
+
+/// Returns the paths every `#[derive(..)]` among `attrs` names, including those inside a
+/// `#[cfg_attr(.., derive(..))]`.
+///
+/// # Errors
+///
+/// Returns an error at a `derive` or `cfg_attr` whose arguments do not parse.
+fn derived_paths(attrs: &[syn::Attribute]) -> syn::Result<Vec<syn::Path>> {
+    let mut paths = Vec::new();
+    for attr in attrs {
+        if attr.path().is_ident("derive") {
+            paths.extend(attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?);
+        } else if attr.path().is_ident("cfg_attr") {
+            let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+            // The first is the condition; the rest are the attributes it applies.
+            for meta in metas.iter().skip(1) {
+                if let Meta::List(list) = meta
+                    && list.path.is_ident("derive")
+                {
+                    paths.extend(list.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?);
+                }
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// What a derive accepts: a struct with named fields, or none.
+struct Shape {
+    derive: &'static str,
+    tuple: &'static str,
+    enumeration: &'static str,
+}
+
+impl Shape {
+    /// Returns the struct's named fields, or `None` for a unit struct.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error at a tuple struct, an enum, or a union.
+    fn named_fields<'a>(&self, input: &'a DeriveInput) -> syn::Result<Option<Vec<&'a Field>>> {
+        let derive = self.derive;
+        match &input.data {
+            Data::Struct(data) => match &data.fields {
+                Fields::Named(fields) => Ok(Some(fields.named.iter().collect())),
+                Fields::Unit => Ok(None),
+                Fields::Unnamed(fields) => Err(syn::Error::new(
+                    fields.span(),
+                    format!("{derive} needs named fields: {}", self.tuple),
+                )),
+            },
+            Data::Enum(data) => Err(syn::Error::new(
+                data.enum_token.span,
+                format!("{derive} works on structs; {}", self.enumeration),
+            )),
+            Data::Union(data) => Err(syn::Error::new(
+                data.union_token.span,
+                format!("{derive} works on structs"),
+            )),
+        }
+    }
+}
+
+/// Returns each field with how it is stored.
+///
+/// # Errors
+///
+/// Returns an error at a `#[serde(..)]`, an unknown or repeated `#[lamport(..)]` key, or a key
+/// two fields are stored under.
+fn stored_fields<'a>(fields: &[&'a Field], derive: &str) -> syn::Result<Vec<(&'a Field, Stored)>> {
+    let mut stored: Vec<(&Field, Stored)> = Vec::new();
+    for field in fields {
+        let Some(ident) = &field.ident else { continue };
+        refuse_serde(&field.attrs, derive)?;
+        let this = Stored::parse(field, ident)?;
+        if stored.iter().any(|(_, other)| other.key.value() == this.key.value()) {
+            return Err(syn::Error::new(
+                this.key.span(),
+                format!("two fields are stored under the key `{}`", this.key.value()),
+            ));
+        }
+        stored.push((field, this));
+    }
+    Ok(stored)
+}
+
+/// Returns `encode` and `decode` for `stored`, a payload of the event or command `name`.
+fn payload(stored: &[(&Field, Stored)], name: &TokenStream2) -> TokenStream2 {
+    let mut writes = Vec::new();
+    let mut reads = Vec::new();
+    for (field, stored) in stored {
+        let (ident, key) = (&stored.ident, &stored.key);
+        // Spanned on the field's type, so a type without serde's traits is reported there.
+        writes.push(quote_spanned! {field.ty.span()=>
+            payload.field(#key, &self.#ident)?;
+        });
+        reads.push(if stored.default.is_some() {
+            quote_spanned! {field.ty.span()=> #ident: fields.field_or_default(#key)? }
+        } else {
+            quote_spanned! {field.ty.span()=> #ident: fields.field(#key)? }
+        });
+    }
+    quote! {
+        fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+            let mut payload = ::lamport::__private::Writer::new(#name);
+            #(#writes)*
+            ::core::result::Result::Ok(payload.finish())
+        }
+
+        fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+            let fields = ::lamport::__private::Reader::new(#name, payload)?;
+            ::core::result::Result::Ok(Self { #(#reads),* })
+        }
+    }
+}
+
+/// Returns `encode` and `decode` for a unit struct, which is kept as `null`.
+fn unit_payload() -> TokenStream2 {
+    quote! {
+        fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
+            ::lamport::Payload::from_json("null")
+        }
+
+        fn decode(_payload: &::lamport::Payload) -> ::lamport::Result<Self> {
+            ::core::result::Result::Ok(Self)
+        }
+    }
+}
+
+/// Returns the name the event is stored under: `#[lamport(name = "...")]`, or the type's name.
+///
+/// # Errors
+///
+/// Returns an error if the struct's `#[lamport(..)]` is not one `name` that follows the rule for
+/// names.
+fn event_name(input: &DeriveInput) -> syn::Result<LitStr> {
+    let mut name = None;
+    for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("lamport")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("name") {
+                if name.is_some() {
+                    return Err(meta.error("the event's name is set twice"));
+                }
+                name = Some(checked(meta.value()?.parse()?, "an event name")?);
+                Ok(())
+            } else {
+                Err(meta.error("unknown `lamport` attribute; expected `name = \"...\"`"))
+            }
+        })?;
+    }
+    match name {
+        Some(name) => Ok(name),
+        None => checked(
+            LitStr::new(&input.ident.unraw().to_string(), input.ident.span()),
+            "an event name",
+        ),
+    }
+}
+
+/// How one field is stored: its key in the payload, and whether older payloads may lack it.
+struct Stored {
+    ident: syn::Ident,
+    key: LitStr,
+    default: Option<proc_macro2::Span>,
+}
+
+impl Stored {
+    /// Returns how `field`, named `ident`, is stored, from its `#[lamport(..)]` attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error at an unknown or repeated `#[lamport(..)]` key.
+    fn parse(field: &Field, ident: &syn::Ident) -> syn::Result<Self> {
+        let mut key = None;
+        let mut default = None;
+        for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("lamport")) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("rename") {
+                    if key.is_some() {
+                        return Err(meta.error("the field's key is set twice"));
+                    }
+                    key = Some(meta.value()?.parse::<LitStr>()?);
+                    Ok(())
+                } else if meta.path.is_ident("default") {
+                    if default.is_some() {
+                        return Err(meta.error("`default` is set twice"));
+                    }
+                    default = Some(meta.path.span());
+                    Ok(())
+                } else {
+                    Err(meta.error("unknown `lamport` attribute on a field; expected `rename = \"...\"` or `default`"))
+                }
+            })?;
+        }
+        Ok(Self {
+            ident: ident.clone(),
+            key: key.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span())),
+            default,
+        })
+    }
+}
+
+/// Refuses `#[serde(..)]`: the derive writes the payload itself, so serde's attributes would not
+/// change it.
+///
+/// # Errors
+///
+/// Returns an error at the first `#[serde(..)]` among `attrs`, naming `derive`.
+fn refuse_serde(attrs: &[syn::Attribute], derive: &str) -> syn::Result<()> {
+    match attrs.iter().find(|attr| attr.path().is_ident("serde")) {
+        Some(attr) => Err(syn::Error::new(
+            attr.path().span(),
+            format!(
+                "{derive} writes the payload itself, so `#[serde(..)]` would not change it; \
+                 use `#[lamport(rename = \"...\")]` or `#[lamport(default)]` on the field"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Returns the struct's generics with `Serialize` and `DeserializeOwned` required of each field's
+/// type, when the struct has type parameters.
+///
+/// The bounds go on the fields' types, not on the parameters, so a parameter only named in a
+/// field such as `PhantomData<M>` needs no serde of its own.
+fn serde_bounds(input: &DeriveInput) -> syn::Generics {
+    let mut generics = input.generics.clone();
+    if generics.type_params().next().is_none() {
+        return generics;
+    }
+    let types: Vec<&syn::Type> = match &input.data {
+        Data::Struct(data) => data.fields.iter().map(|field| &field.ty).collect(),
+        Data::Enum(_) | Data::Union(_) => Vec::new(),
+    };
+    let where_clause = generics.make_where_clause();
+    for ty in types {
+        where_clause.predicates.push(syn::parse_quote_spanned! {ty.span()=>
+            #ty: ::lamport::__private::serde::Serialize + ::lamport::__private::serde::de::DeserializeOwned
+        });
+    }
+    generics
 }
 
 /// Returns `literal` if it follows the rule every stored name follows: not empty, at most 255

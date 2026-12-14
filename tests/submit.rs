@@ -2,15 +2,14 @@
 
 use lamport::config::Lamport;
 use lamport::{
-    Command, Criterion, Error, EventName, Events, LamportServiceProvider, RegistersCommands, StoredEvent, SubmitError,
+    Criterion, Decider, Error, EventName, Events, LamportServiceProvider, RegistersCommands, StoredEvent, SubmitError,
     Tag,
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use serde::{Deserialize, Serialize};
 
 /// A student enrolled in a course.
-#[derive(Serialize, Deserialize, lamport::Event)]
+#[derive(lamport::Event)]
 struct Enrolled {
     #[tag]
     course: String,
@@ -18,8 +17,9 @@ struct Enrolled {
     student: String,
 }
 
-/// Enrolls a student, durably.
-#[derive(Debug, Serialize, Deserialize)]
+/// Enrolls a student, durably. It has no `Debug`, so every path it runs through, `submit`,
+/// `work`, and `execute`, shows that Lamport never formats a command with it.
+#[derive(lamport::Command)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -32,7 +32,7 @@ pub fn enroll(student: &str) -> Enroll {
     }
 }
 
-impl Command for Enroll {
+impl Decider for Enroll {
     const NAME: &'static str = "Enroll";
     type State = ();
     type Rejection = String;
@@ -57,10 +57,10 @@ impl Command for Enroll {
 }
 
 /// Refuses, always: the course is full.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Command)]
 pub struct Refuse;
 
-impl Command for Refuse {
+impl Decider for Refuse {
     const NAME: &'static str = "Refuse";
     type State = ();
     type Rejection = String;
@@ -79,10 +79,10 @@ impl Command for Refuse {
 }
 
 /// Fails, always, before it reads: its criteria break a rule.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Command)]
 pub struct Broken;
 
-impl Command for Broken {
+impl Decider for Broken {
     const NAME: &'static str = "Broken";
     type State = ();
     type Rejection = String;
@@ -101,10 +101,10 @@ impl Command for Broken {
 }
 
 /// A command registered, but not as durable.
-#[derive(Debug, Serialize)]
+#[derive(Debug, lamport::Command)]
 struct Forgotten;
 
-impl Command for Forgotten {
+impl Decider for Forgotten {
     const NAME: &'static str = "Forgotten";
     type State = ();
     type Rejection = String;
@@ -130,9 +130,10 @@ pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
         })
         .with_services(|app| {
             app.lamport_commands()
-                .add_durable::<Enroll>()
-                .add_durable::<Refuse>()
-                .add_durable::<Broken>()
+                .add_command::<Enroll>()
+                .add_command::<Refuse>()
+                .add_command::<Broken>()
+                .add_command::<crate::command_payloads::Remind>()
                 .add::<Forgotten>();
         })
         .with_config(|config, env| {
@@ -171,6 +172,24 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
 #[laravel::test(app = in_memory)]
 async fn a_memory_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(app: Application) {
     a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(&*app.resolve::<lamport::Store>().await).await;
+}
+
+#[test]
+fn a_waiting_command_shows_its_name_in_debug_output_never_its_fields() {
+    let executing = format!("{:?}", lamport::execute(enroll("secret-ada")).idempotency_key("req-1"));
+    let submitting = format!(
+        "{:?}",
+        lamport::submit(enroll("secret-ada"), "req-1").context("billing")
+    );
+
+    assert_eq!(
+        executing,
+        r#"Execution { command: Enroll, context: None, key: Some("req-1") }"#
+    );
+    assert_eq!(
+        submitting,
+        r#"Submission { command: Enroll, key: "req-1", context: Some("billing") }"#
+    );
 }
 
 #[laravel::test(app = in_memory)]

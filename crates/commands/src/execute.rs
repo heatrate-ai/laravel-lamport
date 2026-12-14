@@ -11,7 +11,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 
-use lamport_core::{Append, AppendId, Appended, Command, Condition, ContextName, Error, NewEvent, Position, Selection};
+use lamport_core::{Append, AppendId, Appended, Condition, ContextName, Decider, Error, NewEvent, Position, Selection};
 use lamport_store::Store;
 use laravel::http::StatusCode;
 
@@ -104,7 +104,7 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// fails.
 ///
 /// Each run reads the events the command's criteria select, folds them with
-/// [`Command::evolve`], asks [`Command::decide`], and appends the events decided on condition
+/// [`Decider::evolve`], asks [`Decider::decide`], and appends the events decided on condition
 /// that nothing the criteria select was appended since the read. A command deciding nothing
 /// appends nothing, unless it runs under a key, whose receipt is then kept.
 ///
@@ -126,7 +126,7 @@ pub async fn execute<C>(
     key: Option<&AppendId>,
 ) -> Result<Executed, CommandError<C::Rejection>>
 where
-    C: Command + Sync,
+    C: Decider + Sync,
 {
     if let Some(key) = key
         && let Some(appended) = store.receipt(context, key).await?
@@ -198,7 +198,7 @@ where
 ///
 /// Returns the command's rejection, or the error of an event it cannot decode or decided
 /// events that break a rule.
-fn decide<C: Command>(
+fn decide<C: Decider>(
     command: &C,
     events: &[lamport_core::StoredEvent],
 ) -> Result<Vec<NewEvent>, CommandError<C::Rejection>> {

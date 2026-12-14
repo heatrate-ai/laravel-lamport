@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Writing durable commands](#writing-durable-commands)
+    - [Changing a waiting command](#changing-a-waiting-command)
 - [Submitting commands](#submitting-commands)
     - [Submitting to another context](#submitting-to-another-context)
     - [Errors](#errors)
@@ -25,30 +26,52 @@ Lamport runs each durable command exactly once, even when a worker stops partway
 <a name="writing-durable-commands"></a>
 ## Writing durable commands
 
-A durable command is an ordinary [command](commands.md#writing-commands) that also derives serde's `Serialize` and `Deserialize`, because the inbox keeps its fields as JSON until a worker runs it:
+A durable command is an ordinary [command](commands.md#writing-commands) marked `#[lamport::command]`. The attribute derives `lamport::Command`, which writes the command's fields to the inbox as JSON, one key per field, and reads them back when a worker runs it. Each field's type needs serde's `Serialize` and `Deserialize`:
 
 ```rust
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize, Deserialize)]
+#[lamport::command]
 pub struct Subscribe {
     pub course: String,
     pub student: String,
 }
 ```
 
-Register it with `add_durable` instead of `add`. A durable command can still be run at once with `lamport::execute`:
+The attribute also derives `Debug` and `Clone`. To leave those out, derive `lamport::Command` alone with `#[derive(lamport::Command)]`.
+
+Register it with `add_command` instead of `add`. A durable command can still be run at once with `lamport::execute`:
 
 ```rust
 use lamport::RegistersCommands;
 
 Application::configure()
     .with_services(|app| {
-        app.lamport_commands().add::<DefineCourse>().add_durable::<Subscribe>();
+        app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
     })
 ```
 
-The worker finds the command by its `NAME` and decodes its fields, so keep both stable while commands may be waiting in the inbox. A command whose fields no longer decode fails each attempt, and ends in the [dead letters](#dead-letters).
+Registering a command without `lamport::Command` this way is a compile error that says to add the derive.
+
+<a name="changing-a-waiting-command"></a>
+### Changing a waiting command
+
+The worker finds a command by its `NAME` and decodes its fields, perhaps after a release changed the type, so keep the `NAME` while commands may be waiting in the inbox. Fields change as an [event's](events.md#changing-events) do:
+
+- **Renaming a field:** keep its stored key with `#[lamport(rename = "...")]`.
+- **Adding a field:** make it an `Option`, which reads `None` from commands submitted without it, or mark it `#[lamport(default)]`, which reads `Default::default()`.
+- **Removing a field:** waiting commands still decode, since keys the struct doesn't have are ignored.
+
+```rust
+#[lamport::command]
+pub struct Subscribe {
+    pub course: String,
+    #[lamport(rename = "student")]
+    pub student_id: String,
+    #[lamport(default)]
+    pub notify: bool,
+}
+```
+
+A command whose fields no longer decode fails each attempt, with an error that names the field but never its value, and ends in the [dead letters](#dead-letters).
 
 <a name="submitting-commands"></a>
 ## Submitting commands
@@ -84,7 +107,7 @@ pub async fn subscribe(
 
 `submit` returns a `Submitted`, with the command's `id` in the inbox, its `status`, and whether the submission was `deduplicated`. The inbox keeps one command per key: the first submission stores it as `pending`; a repeat under the same key, such as a client's retry, stores nothing and is answered with the first command's id and its status now: `pending`, `done`, `rejected`, or `dead`. So a client can poll by repeating its request.
 
-The command type must be registered with `add_durable`, so that a worker can run what is submitted.
+The command type must be registered with `add_command`, so that a worker can run what is submitted.
 
 <a name="submitting-to-another-context"></a>
 ### Submitting to another context
@@ -103,7 +126,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
 | `Invalid(error)` | The key broke the [rule for names](events.md#tags), or was submitted before for another command: another name or other field values | `422` |
-| `Failed(error)` | The store failed, the command didn't serialize or isn't registered with `add_durable`, the context isn't declared, or the submission was awaited outside the application | `500` |
+| `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_command`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.
 

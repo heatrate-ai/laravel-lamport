@@ -6,7 +6,7 @@ use std::task::{Context, Poll, Waker};
 
 use lamport::config::Lamport;
 use lamport::{
-    Append, AppendId, Appended, Command, CommandError, ContextName, Criterion, Error, Events, Executed,
+    Append, AppendId, Appended, CommandError, ContextName, Criterion, Decider, Error, Events, Executed,
     LamportServiceProvider, Position, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
@@ -73,7 +73,7 @@ struct Contended {
     times: AtomicU32,
 }
 
-impl Command for Contended {
+impl Decider for Contended {
     const NAME: &'static str = "Contended";
     type State = Seats;
     type Rejection = Refused;
@@ -114,7 +114,7 @@ async fn contended(app: &Application, times: u32) -> Contended {
 /// Decides nothing, whatever it reads.
 struct Nothing;
 
-impl Command for Nothing {
+impl Decider for Nothing {
     const NAME: &'static str = "Nothing";
     type State = ();
     type Rejection = Refused;
@@ -272,7 +272,7 @@ struct Raced {
     racing: AtomicU32,
 }
 
-impl Command for Raced {
+impl Decider for Raced {
     const NAME: &'static str = "Raced";
     type State = Seats;
     type Rejection = Refused;

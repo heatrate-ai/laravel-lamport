@@ -1,5 +1,5 @@
-error: `#[lamport(..)]` goes on the struct; mark a field with `#[tag]` to tag events with it
- --> tests/ui/derive/lamport_on_field.rs:3:7
+error: unknown `lamport` attribute on a field; expected `rename = "..."` or `default`
+ --> tests/ui/derive/lamport_on_field.rs:3:15
   |
 3 |     #[lamport(name = "course")]
-  |       ^^^^^^^
+  |               ^^^^

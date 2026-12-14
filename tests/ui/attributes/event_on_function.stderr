@@ -1,0 +1,5 @@
+error: `#[lamport::event]` goes on a struct
+ --> tests/ui/attributes/event_on_function.rs:2:1
+  |
+2 | fn course_defined() {}
+  | ^^

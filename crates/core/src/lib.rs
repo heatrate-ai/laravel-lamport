@@ -19,19 +19,28 @@ mod error;
 mod event;
 #[doc(hidden)]
 pub mod failpoints;
+mod fields;
 mod inbox;
 mod memory;
 mod memory_inbox;
 mod names;
 
 pub use checkpoint::Batch;
-pub use command::{Command, Events};
+pub use command::{Decider, Events};
 pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
+
+/// What the derives of `lamport` expand to. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use serde;
+
+    pub use crate::fields::{Reader, Writer};
+}
 pub use inbox::{
-    Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
+    Attempted, Claimed, Command, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };
 pub use memory::{MemoryEngine, Selection};
 pub use names::{AppendId, CommandName, ContextName, EventName, Position, ProcessorName, Tag, TagKey, TagValue};

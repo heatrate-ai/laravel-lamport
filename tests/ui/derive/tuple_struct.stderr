@@ -1,4 +1,4 @@
-error: `#[derive(Event)]` needs named fields: tag keys come from field names
+error: `#[derive(Event)]` needs named fields: payload keys and tag keys come from field names
  --> tests/ui/derive/tuple_struct.rs:2:21
   |
 2 | struct CourseDefined(String);

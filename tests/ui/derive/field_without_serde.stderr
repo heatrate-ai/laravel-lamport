@@ -1,0 +1,90 @@
+error[E0277]: the trait bound `Room: serde::Serialize` is not satisfied
+ --> tests/ui/derive/field_without_serde.rs:8:5
+  |
+8 |     room: Room,
+  |     ^^^^^^----
+  |     |     |
+  |     |     required by a bound introduced by this call
+  |     unsatisfied trait bound
+  |
+help: the trait `lamport::__private::serde::Serialize` is not implemented for `Room`
+ --> tests/ui/derive/field_without_serde.rs:1:1
+  |
+1 | struct Room {
+  | ^^^^^^^^^^^
+  = note: for local types consider adding `#[derive(serde::Serialize)]` to your `Room` type
+  = note: for types from other crates check whether the crate offers a `serde` feature flag
+  = help: the following other types implement trait `lamport::__private::serde::Serialize`:
+            &'a T
+            &'a mut T
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+            (T0, T1, T2, T3)
+            (T0, T1, T2, T3, T4)
+          and $N others
+note: required by a bound in `lamport::__private::Writer::field`
+ --> crates/core/src/fields.rs
+  |
+  |     pub fn field<T: Serialize + DeserializeOwned>(&mut self, key: &str, value: &T) -> Result<()> {
+  |                     ^^^^^^^^^ required by this bound in `Writer::field`
+
+error[E0277]: the trait bound `Room: serde::de::DeserializeOwned` is not satisfied
+ --> tests/ui/derive/field_without_serde.rs:8:5
+  |
+8 |     room: Room,
+  |     ^^^^^^----
+  |     |     |
+  |     |     required by a bound introduced by this call
+  |     unsatisfied trait bound
+  |
+help: the trait `for<'de> lamport::__private::serde::Deserialize<'de>` is not implemented for `Room`
+ --> tests/ui/derive/field_without_serde.rs:1:1
+  |
+1 | struct Room {
+  | ^^^^^^^^^^^
+  = help: the following other types implement trait `lamport::__private::serde::Deserialize<'de>`:
+            &'a Path
+            &'a [u8]
+            &'a serde_json::raw::RawValue
+            &'a str
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+          and $N others
+  = note: required for `Room` to implement `lamport::__private::serde::de::DeserializeOwned`
+note: required by a bound in `lamport::__private::Writer::field`
+ --> crates/core/src/fields.rs
+  |
+  |     pub fn field<T: Serialize + DeserializeOwned>(&mut self, key: &str, value: &T) -> Result<()> {
+  |                                 ^^^^^^^^^^^^^^^^ required by this bound in `Writer::field`
+
+error[E0277]: the trait bound `Room: serde::de::DeserializeOwned` is not satisfied
+ --> tests/ui/derive/field_without_serde.rs:8:11
+  |
+8 |     room: Room,
+  |           ^^^^ unsatisfied trait bound
+  |
+help: the trait `for<'de> lamport::__private::serde::Deserialize<'de>` is not implemented for `Room`
+ --> tests/ui/derive/field_without_serde.rs:1:1
+  |
+1 | struct Room {
+  | ^^^^^^^^^^^
+  = help: the following other types implement trait `lamport::__private::serde::Deserialize<'de>`:
+            &'a Path
+            &'a [u8]
+            &'a serde_json::raw::RawValue
+            &'a str
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+          and $N others
+  = note: required for `Room` to implement `lamport::__private::serde::de::DeserializeOwned`
+note: required by a bound in `lamport::__private::Reader::<'a>::field`
+ --> crates/core/src/fields.rs
+  |
+  |     pub fn field<T: DeserializeOwned>(&self, key: &str) -> Result<T> {
+  |                     ^^^^^^^^^^^^^^^^ required by this bound in `Reader::<'a>::field`

@@ -1,9 +1,10 @@
 //! `lamport::execute`: runs a command in the application, on its store and its config.
 
+use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{CommandError, Executed};
-use lamport_core::{AppendId, Command, ContextName, Error};
+use lamport_core::{AppendId, ContextName, Decider, Error};
 use lamport_store::Store;
 
 use crate::config::Lamport;
@@ -30,7 +31,7 @@ use crate::config::Lamport;
 ///     Ok(StatusCode::CREATED)
 /// }
 /// ```
-pub fn execute<C: Command>(command: C) -> Execution<C> {
+pub fn execute<C: Decider>(command: C) -> Execution<C> {
     Execution {
         command,
         context: None,
@@ -39,7 +40,6 @@ pub fn execute<C: Command>(command: C) -> Execution<C> {
 }
 
 /// A command waiting to run: [`execute`] returns it, and awaiting it runs the command.
-#[derive(Debug)]
 #[must_use = "a command runs only when awaited"]
 pub struct Execution<C> {
     command: C,
@@ -68,9 +68,20 @@ impl<C> Execution<C> {
     }
 }
 
+/// Shows the command's name, never its fields: they may hold personal data.
+impl<C: Decider> fmt::Debug for Execution<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Execution")
+            .field("command", &format_args!("{}", C::NAME))
+            .field("context", &self.context)
+            .field("key", &self.key)
+            .finish()
+    }
+}
+
 impl<C> IntoFuture for Execution<C>
 where
-    C: Command + Send + Sync + 'static,
+    C: Decider + Send + Sync + 'static,
 {
     type Output = Result<Executed, CommandError<C::Rejection>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;

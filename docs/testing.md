@@ -57,7 +57,7 @@ The command sees only the given events its criteria select, as it would against 
 
 The scenario also checks that each event the command appends is selected by the command's own criteria: otherwise the next run of the command wouldn't see it, which is usually a bug. Where it is intended, such as an event that only other parts of the application react to, call `allow_outside_boundary()` before `when`.
 
-`then_rejected` needs the rejection to implement `PartialEq`.
+`then_rejected` needs the rejection to implement `PartialEq`. Events and commands need neither `PartialEq` nor `Debug`: the scenario compares events by their stored names, tags, and payloads.
 
 <a name="faking-the-store"></a>
 ## Faking the store

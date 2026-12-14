@@ -76,7 +76,7 @@ output.
 | D29 | Contexts are declared in code, as Laravel's extra cache stores are. The provider sets the `Lamport` section from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window), and the application declares each further context in its `with_config` callback: `config.section_mut::<Lamport>().add_context(env, "billing")`. A declared context starts from D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the tables the config names, and refuses a context it does not declare | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts. `#[config::section]` takes only the framework's sections, so a package section is changed with `section_mut`, as `docs/packages.md` shows |
 | D30 | An idempotency key names one request. A run under a key whose receipt is kept is answered from it (`Store::receipt`) without reading or deciding, so a repeat gets the first run's positions even though the command, deciding again, would now refuse. A command deciding nothing under a key still leaves a receipt. A run racing another under its key, refused because the other appended other events under it, is answered from the other's receipt too | A repeated `Subscribe` would otherwise see its own subscription and reject. Extends D6 |
 | D31 | The inbox's SQL lives with the store's PostgreSQL engine and is reached through `Store` (`Store::submit`, and the claim and completion to come); `crates/commands` holds the durable worker's logic. `lamport::submit(command, key)` stores a command once per key: a repeat is answered with the first's id and current status, and a key submitted before for another command (name or payload) is refused as `Invalid` (422), as D25 refuses an append id. A command must be registered to be submitted, so no worker meets a command it cannot run. The memory engine has no inbox until the fake inbox (4.8) | All SQL stays in the PostgreSQL modules, which hold the statement builder and the contexts' connections, and the engine enum stays the one place that branches on the engine. A durable command's body must not be silently dropped for an older one under the same key |
-| D32 | A durable command is registered with `Commands::add_durable::<C>()`, which needs `Command + Durable` (D44; it needed `Serialize + DeserializeOwned` before Phase 6) and keeps a type-erased runner that decodes the payload and runs the executor without a key (D36); `add` stays for commands only run directly. A worker's attempt runs in one transaction on the context's connection (`Store::complete`): what the executor reads and appends joins it, as a savepoint, and the command is marked done where `(id, claims)` still match (D37); otherwise everything rolls back (`Attempted::LeaseLost`). A rejection is carried as its text | Commands run only by `execute` need no encoding. Laravel's nested `transaction` makes the executor's own append transaction a savepoint of the worker's, so the executor runs unchanged and its append commits with the done-update or not at all |
+| D32 | A durable command is registered with `Commands::add_command::<C>()` (named `add_durable` before Phase 6), which needs `Command` (D44, D45; it needed `Serialize + DeserializeOwned` before Phase 6) and keeps a type-erased runner that decodes the payload and runs the executor without a key (D36); `add` stays for commands only run directly. A worker's attempt runs in one transaction on the context's connection (`Store::complete`): what the executor reads and appends joins it, as a savepoint, and the command is marked done where `(id, claims)` still match (D37); otherwise everything rolls back (`Attempted::LeaseLost`). A rejection is carried as its text | Commands run only by `execute` need no encoding. Laravel's nested `transaction` makes the executor's own append transaction a savepoint of the worker's, so the executor runs unchanged and its append commits with the done-update or not at all |
 | D33 | Durable commands run in every queue worker, as a tick, on the PostgreSQL store, and in `lamport:work` processes; both work every declared context unless told otherwise. `lamport:retry {id}` gives a dead command all its attempts again and removes its dead letter, so it can die again with a new one. Dead letters are listed without payloads | Queue workers are already running, so an application gets durable commands without a new process; a dedicated `lamport:work` adds throughput, and `SKIP LOCKED` lets both share an inbox. A retried command that kept its attempts would be dead at its next claim, and a kept dead letter would block its next one (`command_id` is unique). Payloads never reach logs or output |
 | D34 | Failpoints use the `fail` crate (as rusty-dev's failure-injection pattern does), and its `FailScenario` guard in place of `serial_test`: it resets every failpoint when dropped and holds a process-wide lock, so crash tests never overlap under plain `cargo test`; nextest gives each test a process of its own anyway | The owner's decision, to add only `fail`. A second crate would only repeat the lock `FailScenario` already takes. `fail` brings `rand` 0.8 beside the `rand` 0.10 in the lock, which `cargo deny` reports as a warning, not an error |
 | D35 | The memory engine has an inbox with the PostgreSQL inbox's rules, so the fake (and `LAMPORT_STORE=memory`) runs durable commands; this replaces D31's last sentence. `crates/core` stays without a clock: `MemoryEngine`'s inbox takes the time as an argument, and `Store` holds a clock for it, the system's by default, Laravel's in stores the provider and `fake` build. The memory engine has no transactions, so an attempt that lost its lease mid-run keeps its append, which only a test moving the clock mid-attempt can cause | Laravel's fakes swap the service in the container, so the faked `Store` must answer `submit` and `work`; a test-only branch above the engine would break the one-branch rule. Reading Laravel's clock keeps leases and backoffs under the test's time travel, as D27 keeps `Store::memory()` usable without an application |
@@ -84,11 +84,12 @@ output.
 | D37 | A claim is fenced on `claims`, a count of every claim of the command that nothing resets, not on `attempts`, which `lamport:retry` resets to give the command all its attempts again (D33) | Fenced on `attempts`, a worker that stalled past its lease before a retry could complete its stale attempt once the retried command reached the same attempt number |
 | D38 | A worker works each context on its own: a context whose inbox fails is reported and skipped for the round, and the others go on. The tick fails after trying every context, with the first error; `lamport:work` prints the error and exits with status 1 when every context failed in a round, or, with `--stop-when-empty`, when a context failed in its last round | One context on a connection that is down, or not migrated, would otherwise stop every other context's commands, in every queue worker and `lamport:work` process |
 | D39 | Boot refuses a zero `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS`. A repeated submission is the same command when its name matches and its payload is the same JSON value (`jsonb` equality; parsed values in memory), not the same text | A zero lease fails every claim and zero attempts makes every command dead unrun, so both are mistakes to stop at boot, as D29's checks do. serde writes a `HashMap` in a per-process order, so comparing text refused a client's retry handled by another process |
-| D40 | A processor implements `lamport::Processor`, in `crates/processors`: `const NAME`, `const CONTEXT: Option<&str>` (`None` reads the default context), `criteria`, and async `apply(&self, &StoredEvent)` and `reset(&self)`, both returning `laravel::Result<()>`. An instance is registered with `app.lamport_processors().add(processor)`; adding a type again keeps the first. Names are one namespace across contexts and follow the rule for names (`ProcessorName`). Boot refuses a name used twice, a name breaking the rule, and an undeclared context | As `Command` has `const NAME`. A read model is written through Laravel's database layer, whose queries join the runner's transaction (D10), so `apply` returns Laravel's error, and the trait stays out of `crates/core`, which has no Laravel (D15). An instance, unlike a command type, can hold what its read model needs. The context is fixed per processor because its checkpoint lives in that context's tables, and one namespace lets `lamport:replay {processor}` name a processor alone |
+| D40 | A processor implements `lamport::Processor`, in `crates/processors`: `const NAME`, `const CONTEXT: Option<&str>` (`None` reads the default context), `criteria`, and async `apply(&self, &StoredEvent)` and `reset(&self)`, both returning `laravel::Result<()>`. An instance is registered with `app.lamport_processors().add(processor)`; adding a type again keeps the first. Names are one namespace across contexts and follow the rule for names (`ProcessorName`). Boot refuses a name used twice, a name breaking the rule, and an undeclared context | As `Decider` has `const NAME`. A read model is written through Laravel's database layer, whose queries join the runner's transaction (D10), so `apply` returns Laravel's error, and the trait stays out of `crates/core`, which has no Laravel (D15). An instance, unlike a command type, can hold what its read model needs. The context is fixed per processor because its checkpoint lives in that context's tables, and one namespace lets `lamport:replay {processor}` name a processor alone |
 | D41 | `Store::process(context, processor, criteria, limit, apply)` runs one batch. On PostgreSQL, a statement of its own creates a missing checkpoint at 0; then, in one transaction on the context's connection, it locks the checkpoint with `FOR UPDATE SKIP LOCKED` (`Batch::Busy` if another worker holds it), reads at most `limit` selected events from it with the head in one snapshot, applies them, and moves the checkpoint past the last one if the batch is full, else to the head read, so events the criteria skip are not scanned again. A failed `apply` rolls the batch back and keeps the checkpoint (`Batch::Failed`). `lamport::process()` runs every registered processor in batches of 100 until it is caught up, at most 100 batches a call, each processor on its own: a failing one is reported in its `Processed` and the others go on (as D38). The tick `lamport:process` runs it every three seconds in queue workers on PostgreSQL. The memory store's runner is D43 | Positions become visible in commit order (D3) and the head comes from the read's snapshot, so a checkpoint never passes an event it has not applied. Creating the checkpoint outside the batch keeps a worker from waiting on another's batch to find the row locked. A failing event stops its processor at that event, retried each tick, rather than skipping it and leaving the read model wrong |
 | D42 | `lamport:replay {processor}` (and `lamport::replay(name)`) rewinds, then runs. `Store::rewind` locks the processor's checkpoint with a plain `FOR UPDATE`, waiting for a worker's batch to end, calls `reset`, and sets the checkpoint to 0, in one transaction on the context's connection: a failed `reset` changes nothing. The processor then runs until it is caught up, past the 100-batch cap of one run, and stops as `Busy` if another worker takes its checkpoint between batches. The result tells a reset that failed (`Replayed::NotRewound`: nothing changed) from a rewind whose rebuild did not finish (`Replayed::Rewound` with its `Processed`: the read model is emptied and partly rebuilt), and the command says which. An unknown name fails the command with status 1 | Emptying the read model and rewinding its checkpoint together means no worker ever applies events after the checkpoint to a read model that lost those before it. Waiting, rather than skipping, makes the replay happen even while a worker is busy with the processor |
 | D43 | The memory store runs processors too, from code in the process that appended the events; the console command `lamport:replay` refuses it, since a console process's memory store holds no events and would only empty the read model. Each processor's checkpoint is an async mutex per context: `process` takes it with `try_lock` (`Busy` if a batch holds it), `rewind` waits for it. Without transactions, what a failed `apply` or `reset` wrote before failing stays; only the checkpoint is kept. `lamport::testing::project::<P>()` runs the registered processor `P` until it is caught up, past a run's cap, and `replay::<P>()` rewinds it first; both work on either store, return its `Processed`, and panic if `P` is not registered, fails, or is busy | Tests with `fake` use the memory store, and a read model is what they check. Transactions in memory would mean snapshotting whatever a processor writes, which the store cannot see; a test that needs rollback runs on PostgreSQL. The helpers panic, as the other assertions in `lamport::testing` do |
-| D44 | Events and commands are not tied to serde. `Event` and the new `Durable` trait own how an event's payload and a durable command's inbox row are written and read; `#[derive(Event)]` and `#[derive(Durable)]` generate it field by field, with the same `#[lamport(rename)]` and `#[lamport(default)]` attributes (D12). On top, the attributes `#[lamport::event]` and `#[lamport::command]` derive `Debug` and `Clone` with `Event`, or with `Durable`, so every `#[lamport::command]` can be registered as durable; they refuse a `Debug`, `Clone`, `Event`, or `Durable` derive written beside them, and other derives stay the application's. A command whose fields cannot be stored skips the attribute and implements `Command` alone. A derived `Debug` shows an event's or command's fields, so Lamport never formats one with `Debug` outside `lamport::testing` (the payload rule) | Laravel for Rust's own: a job derives `Queueable`, which stores it field by field and leaves serde to the fields, and `#[model]` derives `Clone` and `Debug` and refuses them beside it. Decoupling the stored form from serde lets Lamport own schema evolution (`rename`, `default`) with one attribute vocabulary across events and commands |
+| D44 | Events and commands are not tied to serde. `Event` and the new `Command` trait (named `Durable`, then `DurableCommand`, during Phase 6; D45) own how an event's payload and a durable command's inbox row are written and read; `#[derive(Event)]` and `#[derive(Command)]` generate it field by field, with the same `#[lamport(rename)]` and `#[lamport(default)]` attributes (D12). On top, the attributes `#[lamport::event]` and `#[lamport::command]` derive `Debug` and `Clone` with `Event`, or with `Command`, so every `#[lamport::command]` can be registered as durable; they refuse a `Debug`, `Clone`, `Event`, or `Command` derive written beside them, and other derives stay the application's. A command whose fields cannot be stored skips the attribute and implements `Decider` alone. A derived `Debug` shows an event's or command's fields, so Lamport never formats one with `Debug` outside `lamport::testing` (the payload rule) | Laravel for Rust's own: a job derives `Queueable`, which stores it field by field and leaves serde to the fields, and `#[model]` derives `Clone` and `Debug` and refuses them beside it. Decoupling the stored form from serde lets Lamport own schema evolution (`rename`, `default`) with one attribute vocabulary across events and commands |
+| D45 | The trait with `NAME`, `State`, `Rejection`, `criteria`, `evolve`, and `decide` is `Decider`; `Command` is the command as Lamport stores it (`encode` and `decode`, named `DurableCommand` until 6.6), with `Command: Decider`. `#[derive(lamport::Command)]` and `#[lamport::command]` derive it. `execute`, `Commands::add`, and the test helpers take a `Decider`; `submit` and `add_command` take a `Command`. `CommandName`, `CommandError`, `Commands`, and `NewCommand` keep their names. | Your choice: `#[lamport::command]` then derives `lamport::Command` as `#[lamport::event]` derives `lamport::Event`, and `add_command` takes a `Command`. `Decider` is the name of the pattern the trait already follows (an initial state, `evolve`, `decide`), and reads right on the command itself, where `Decider` would suggest a separate type. A type that cannot be stored, such as one holding a service handle, implements `Decider` alone |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 7): crates.io availability of the
@@ -120,7 +121,7 @@ laravel-lamport/
     commands/             laravel-lamport-commands: executor; durable worker (`database-postgres`)
     processors/           laravel-lamport-processors: processors, checkpoints, runner
   macros/
-    core/                 laravel-lamport-macros: #[derive(Event)], #[derive(Durable)], #[lamport::event],
+    core/                 laravel-lamport-macros: #[derive(Event)], #[derive(DurableCommand)], #[lamport::event],
                           #[lamport::command] (as Laravel's macros/core)
   tests/database/migrations/  the test app's migrations: `lamport::migration!` per context
   tests/
@@ -528,7 +529,7 @@ and end in a dead-letter table when they keep failing.
 - [x] **4.4 Execute.** In one transaction: run the command (append with receipt = idempotency
       key), then mark it done where `id` and `attempts` still match. If no row matches, roll back.
       `lamport::work()`, with `.context(name)`: claims for `LAMPORT_COMMAND_LEASE` (seconds,
-      default 60) and runs the command through its `add_durable` runner inside
+      default 60) and runs the command through its `add_command` runner inside
       `Store::complete` (D32), returning `Worked { id, attempts, outcome }`. A failed attempt
       rolls back and leaves the command pending, for 4.5 to handle. *Tests:*
       `tests/suite_durable.rs` (`work`), including a lost lease and a committing database.
@@ -582,7 +583,7 @@ and end in a dead-letter table when they keep failing.
 - [x] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
       the inbox.
       `POST /api/courses/{course}/subscriptions` with an `Idempotency-Key` header submits
-      `Subscribe`, now `add_durable` and serde, and answers 202 with `{ command, status }`; a
+      `Subscribe`, now `add_command` and serde, and answers 202 with `{ command, status }`; a
       repeat under the key answers with where the command stands, and a key reused for another
       student is a 422. Without the header it runs at once, as before. *Tests* (the demo's
       `tests/courses.rs`, on the fake and with `LAMPORT_STORE=postgres`): drained with
@@ -675,36 +676,95 @@ Goal: read models that track their position, update exactly once, and can be rep
 Goal: events and commands declared with one attribute, stored by Lamport field by field rather
 than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows still readable.
 
-- [ ] **6.1 The `Event` trait without serde.** `Event: Sized` with `NAME`, `tags`, `encode`
+- [x] **6.1 The `Event` trait without serde.** `Event: Sized` with `NAME`, `tags`, `encode`
       (to a `Payload`), and `decode` (from one). `Events::one`, `StoredEvent::decode`, `Scenario`,
       the fake, and the processors use them. A hand-written impl stays possible; the trait's docs
       show one. *Tests:* a hand-written event round-trips; `StoredEvent::decode` returns `None`
       for another event's name.
-- [ ] **6.2 `#[derive(Event)]` writes the payload.** One JSON key per field, as serde wrote it,
+      `NewEvent::from_event` stores what `encode` writes, and `StoredEvent::decode` calls
+      `decode`, prefixing its error with the event's position. Until 6.2 the derive's `encode`
+      and `decode` go through serde, via the hidden `lamport::__private::{encode_json,
+      decode_json}`. *Tests* (`tests/events.rs`): an event without serde, whose `encode` writes
+      keys of its own, is stored as written and read back; a payload that does not fit a
+      derived event fails with its position and where, without its content.
+- [x] **6.2 `#[derive(Event)]` writes the payload.** One JSON key per field, as serde wrote it,
       through `::lamport::` paths only (no serde dependency in the application for the struct);
       `#[lamport(rename = "...")]`, `#[lamport(default)]`, and a missing `Option` reading `None`.
       A decode error names the event and the field, never the payload. *Tests:* payloads written
       by the Phase 5 code (kept as fixtures) decode unchanged; a renamed field reads its old key;
       an added `Option` or `default` field reads older payloads; a missing required field fails
       with its name; trybuild: an unknown `#[lamport(...)]` key, `default` on a tag field.
-- [ ] **6.3 The `Durable` trait and `#[derive(Durable)]`.** `add_durable::<C>()` needs
-      `Command + Durable`, with a `diagnostic::on_unimplemented` note to add the derive; the
+      `lamport::__private::{Writer, Reader}` write and read the object; a missing `Option` reads
+      `None` through a deserializer that only answers `deserialize_option`, as serde's derive does.
+      A tag's key defaults to the field's payload key, so one `rename` keeps both. A field-less
+      struct stays `null`, as serde stored it. `#[serde(..)]` beside the derive is refused, since
+      it would no longer change the payload. *Tests* (`tests/payloads.rs`): an event with ten field
+      kinds is written byte for byte as serde wrote it and its stored payload decodes, keys in
+      any order and unknown keys too; trybuild also: `#[serde(..)]` on a field, two fields under
+      one key, a field type without serde.
+- [x] **6.3 The `DurableCommand` trait and `#[derive(DurableCommand)]`.** `add_command::<C>()` needs
+      `Command + DurableCommand`, with a `diagnostic::on_unimplemented` note to add the derive; the
       inbox stores and the worker reads the command through it, with the same `rename` and
       `default`. *Tests:* inbox rows written by the Phase 5 code decode; a command waiting in the
-      inbox reads a field added later; trybuild: `add_durable` of a command without `Durable`.
-- [ ] **6.4 `#[lamport::event]` and `#[lamport::command]`.** Each derives `Debug` and `Clone`
-      with `Event` or `Durable`, keeps `#[tag]` and `#[lamport(...)]`, and documents its
+      inbox reads a field added later; trybuild: `add_command` of a command without `DurableCommand`.
+      `DurableCommand: Command + Sized` with `encode` and `decode`; `NewCommand::from_command` stores
+      what `encode` writes, and the worker prefixes a decode error with the command's name. The
+      derive shares the Event derive's field code, names errors by `Command::NAME`, and takes no
+      struct-level `#[lamport(..)]`. `lamport::submit` needs `DurableCommand` too. *Tests*
+      (`tests/command_payloads.rs`): `Enroll` and the field-less `Refuse` are written byte for
+      byte as serde wrote them, and rows stored that way still run; a row that does not fit fails
+      naming the field, not its value; trybuild also: an enum, a tuple struct, `#[lamport(..)]`
+      on the struct, `#[serde(..)]` on a field, a `DurableCommand` type without `Command`. The demo's
+      `Subscribe` derives `DurableCommand` instead of serde, and two guides lost advice that no longer
+      compiles (`#[serde(default)]`, serde derives on a durable command).
+- [x] **6.4 `#[lamport::event]` and `#[lamport::command]`.** Each derives `Debug` and `Clone`
+      with `Event` or `DurableCommand`, keeps `#[tag]` and `#[lamport(...)]`, and documents its
       expansion. *Tests* (trybuild): the expansions compile with other derives beside them; a
-      `Debug`, `Clone`, `Event`, or `Durable` derive beside an attribute fails with "`#[lamport::event]`
+      `Debug`, `Clone`, `Event`, or `DurableCommand` derive beside an attribute fails with "`#[lamport::event]`
       derives `Clone` itself; remove it"; enums, unions, and tuple structs are refused. A check
       that Lamport formats no event or command with `Debug` outside `lamport::testing`.
-- [ ] **6.5 Guides.** `docs/events.md` (the attribute, the derive beneath it, field types that
+      Each puts `#[derive(Debug, Clone, Event)]` (or `DurableCommand`) first among the struct's
+      attributes and takes no arguments. A derive written before the attribute is not seen by
+      it, so rustc refuses the pair as conflicting impls instead; the docs say to put it first.
+      `Execution`, `Submission`, and `TestCommandRun` show a command's name in `Debug`, not its
+      fields, and no longer need `C: Debug`. *Tests:* trybuild pass (`tests/ui/attributes/pass`)
+      runs the expansions beside `PartialEq`, `Eq`, and `Hash`; compile-fail for each refused
+      derive, an enum, a union, a tuple struct, arguments, and a function; the durable suite's
+      `Enroll` has no `Debug` and runs through `submit`, `work`, and `execute`, and its `Remind`
+      and `Reminded` use the attributes; `Debug` of a waiting command shows its name only.
+- [x] **6.5 Guides.** `docs/events.md` (the attribute, the derive beneath it, field types that
       need serde, changing a stored event), `docs/commands.md`, `docs/durable-commands.md`
       (`#[lamport::command]`, changing a waiting command), `docs/testing.md`, and the README's
       example.
-- [ ] **6.6 Demo app:** its events use `#[lamport::event]` and its commands `#[lamport::command]`,
+      `docs/events.md` gains sections on field types, the derive beneath the attribute, and
+      changing events (rename, `default`, `Option`, removed fields, changed types);
+      `docs/durable-commands.md` gains "Changing a waiting command"; `docs/commands.md` declares
+      its example with `#[lamport::command]` and says when to leave it out; `docs/testing.md`
+      says the helpers need neither `PartialEq` nor `Debug` on events. The README had no example,
+      so it gains a short one: an event, a command, and how to register and run it. The
+      `Scenario` rustdoc example uses both attributes. Every new snippet was compiled once in a
+      throwaway module.
+- [x] **6.6 `Command` and `Decider` (D45).** Rename the trait `Command` to
+      `Decider`, then `DurableCommand` (trait and derive) to `Command`, so `Command:
+      Decider`; `#[lamport::command]` derives `lamport::Command`, and the compile error
+      for `add_command` says to add `#[derive(lamport::Command)]`. Bounds follow D45. Rustdoc,
+      the guides, the README, and the decision log's entries that name the traits follow; the
+      demo's `impl Command for` becomes `impl Decider for`, and `Subscribe` derives
+      `lamport::Command`. *Tests:* the suites and trybuild cases renamed, with their recorded
+      errors; a type implementing only `Decider` runs with `execute` and is refused by
+      `add_command`; the demo's tests on both stores.
+      Two passes over the code, guides, and demo: whole-word `Command` to `Decider`, then
+      `DurableCommand` to `Command`; the dead-letters table keeps its "Command" column. The two
+      traits' docs say how they relate, and `docs/commands.md` opens by saying a command decides
+      for itself. `Contended`, `Nothing`, `Raced`, and the courses suite's `Subscribe` are
+      `Decider` only and run with `execute`; `tests/ui/durable/not_durable.rs` is the refusal.
+- [x] **6.7 Demo app:** its events use `#[lamport::event]` and its commands `#[lamport::command]`,
       without serde derives; serde stays a dependency only where a field's type needs it. *Tests:*
       the demo's tests on the fake and on PostgreSQL, unchanged.
+      `CourseDefined` and `StudentSubscribed` are `#[lamport::event]` alone, since nothing
+      compared them; `DefineCourse` and `Subscribe` are `#[lamport::command]`. No field needs
+      serde of the demo's own, and the user model's `#[serde(skip)]` belongs to Laravel's
+      `#[model]`, so the demo drops its `serde` dependency.
 
 **Exit:** no event or command in the demo derives serde; events and inbox rows stored before the
 phase decode; each refusal has a compile-fail test.

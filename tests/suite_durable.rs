@@ -7,6 +7,7 @@
 )]
 
 mod claim;
+mod command_payloads;
 mod console;
 mod crashes;
 mod failures;

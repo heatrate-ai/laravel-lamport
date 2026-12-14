@@ -1,0 +1,5 @@
+error: `#[derive(Command)]` works on structs; make each variant a command of its own
+ --> tests/ui/durable/enum.rs:2:1
+  |
+2 | enum Subscribe {
+  | ^^^^

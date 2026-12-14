@@ -1,0 +1,5 @@
+error: `#[lamport::command]` works on structs; make each variant a command of its own
+ --> tests/ui/attributes/command_enum.rs:2:1
+  |
+2 | enum Subscribe {
+  | ^^^^

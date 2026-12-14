@@ -197,7 +197,8 @@ mod slow {
         assert_eq!(
             undecodable,
             Attempted::Failed(CommandError::Failed(Error::Invalid(
-                "the command `Enroll` does not decode from its payload (Data error)".to_owned()
+                "its payload does not decode: the field `course` of `Enroll` does not fit its type (data error)"
+                    .to_owned()
             )))
         );
         assert_eq!(

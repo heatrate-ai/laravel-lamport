@@ -1,0 +1,5 @@
+error: `#[derive(Event)]` writes the payload itself, so `#[serde(..)]` would not change it; use `#[lamport(rename = "...")]` or `#[lamport(default)]` on the field
+ --> tests/ui/derive/serde_attribute.rs:4:7
+  |
+4 |     #[serde(rename = "seats")]
+  |       ^^^^^

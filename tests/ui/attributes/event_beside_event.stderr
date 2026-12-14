@@ -1,0 +1,5 @@
+error: `#[lamport::event]` derives `Event` itself; remove it
+ --> tests/ui/attributes/event_beside_event.rs:2:19
+  |
+2 | #[derive(lamport::Event)]
+  |                   ^^^^^

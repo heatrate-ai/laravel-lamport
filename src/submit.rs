@@ -1,10 +1,10 @@
 //! `lamport::submit`: puts a durable command in the application's inbox, once per key.
 
+use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{Commands, SubmitError};
 use lamport_core::{AppendId, Command, Error, NewCommand, Submitted};
-use serde::Serialize;
 
 use crate::execute::{Running, running};
 
@@ -15,7 +15,7 @@ use crate::execute::{Running, running};
 /// a worker to run later; a repeat under the same key, such as a client's retry, stores nothing
 /// and is answered with the first's identifier and current status,
 /// [`deduplicated`](Submitted::deduplicated). Name another context with
-/// [`context`](Submission::context). The command type must be registered with `add_durable`, so
+/// [`context`](Submission::context). The command type must be registered with `add_command`, so
 /// that a worker can run it.
 ///
 /// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
@@ -30,7 +30,7 @@ use crate::execute::{Running, running};
 ///     Ok(StatusCode::ACCEPTED)
 /// }
 /// ```
-pub fn submit<C: Command + Serialize>(command: C, key: impl Into<String>) -> Submission<C> {
+pub fn submit<C: Command>(command: C, key: impl Into<String>) -> Submission<C> {
     Submission {
         command,
         key: key.into(),
@@ -39,7 +39,6 @@ pub fn submit<C: Command + Serialize>(command: C, key: impl Into<String>) -> Sub
 }
 
 /// A durable command waiting to be submitted: [`submit`] returns it, and awaiting it submits.
-#[derive(Debug)]
 #[must_use = "a command is submitted only when awaited"]
 pub struct Submission<C> {
     command: C,
@@ -56,9 +55,20 @@ impl<C> Submission<C> {
     }
 }
 
+/// Shows the command's name, never its fields: they may hold personal data.
+impl<C: Command> fmt::Debug for Submission<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Submission")
+            .field("command", &format_args!("{}", C::NAME))
+            .field("key", &self.key)
+            .field("context", &self.context)
+            .finish()
+    }
+}
+
 impl<C> IntoFuture for Submission<C>
 where
-    C: Command + Serialize + Send + Sync + 'static,
+    C: Command + Send + Sync + 'static,
 {
     type Output = Result<Submitted, SubmitError>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
@@ -74,7 +84,7 @@ where
             if !registered {
                 return Err(SubmitError::Failed(Error::Invalid(format!(
                     "the command `{}` is not registered as durable, so no worker could run it: add it with \
-                     `app.lamport_commands().add_durable::<{}>()`",
+                     `app.lamport_commands().add_command::<{}>()`",
                     C::NAME,
                     std::any::type_name::<C>()
                 ))));

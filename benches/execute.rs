@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use lamport::{
-    Command, ContextName, ContextTables, Criterion as Selects, EventName, Events, LamportServiceProvider, Store,
+    ContextName, ContextTables, Criterion as Selects, Decider, EventName, Events, LamportServiceProvider, Store,
     StoredEvent, Tag,
 };
 use laravel::Application;
@@ -54,7 +54,7 @@ struct Register {
     entity: u64,
 }
 
-impl Command for Register {
+impl Decider for Register {
     const NAME: &'static str = "Register";
     /// Whether the entity is registered.
     type State = bool;

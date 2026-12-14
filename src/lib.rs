@@ -40,15 +40,17 @@ pub use submit::{Submission, submit};
 pub use work::{Work, work};
 
 #[doc(hidden)]
+pub use lamport_core::__private;
+#[doc(hidden)]
 pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
-    ContextName, Criterion, DeadLetter, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload,
-    Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
+    ContextName, Criterion, DeadLetter, Decider, Error, Event, EventName, Events, Failure, NewCommand, NewEvent,
+    Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
-pub use lamport_macros::Event;
+pub use lamport_macros::{Command, Event, command, event};
 #[doc(inline)]
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]

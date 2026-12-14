@@ -1,0 +1,5 @@
+error: two fields are stored under the key `capacity`
+ --> tests/ui/derive/duplicate_key.rs:4:24
+  |
+4 |     #[lamport(rename = "capacity")]
+  |                        ^^^^^^^^^^
