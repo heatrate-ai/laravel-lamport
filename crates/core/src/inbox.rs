@@ -127,9 +127,9 @@ pub struct Submitted {
 
 /// A command claimed from the inbox under a lease, for one attempt to run it.
 ///
-/// Its `(id, attempts)` pair fences the attempt: the command is completed only where both still
+/// Its `(id, claims)` pair fences the attempt: the command is completed only where both still
 /// match, so a worker whose lease ran out and whose command another worker claimed again changes
-/// nothing.
+/// nothing, even after a retry has counted the command's attempts from zero again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claimed {
     /// The inbox's identifier for the command.
@@ -142,6 +142,8 @@ pub struct Claimed {
     pub payload: Payload,
     /// The attempt this claim is, counting from 1.
     pub attempts: u32,
+    /// The command's claims so far, this one included; unlike `attempts`, a retry never resets it.
+    pub claims: u32,
 }
 
 /// A dead command, as its dead letter records it: the command, its attempts, and its last error.

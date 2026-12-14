@@ -2,7 +2,69 @@
 
 use std::time::Duration;
 
+use lamport::{Attempted, Claimed, ContextName, Failure, Store};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+
+use crate::submit::enroll;
+
 const LEASE: Duration = Duration::from_secs(30);
+
+/// Returns a stale claim of a retried command, and its latest claim, on the same attempt.
+///
+/// The first claim's lease runs out, the next claim makes the command dead, a retry revives it,
+/// and the latest claim takes it on the stale claim's attempt number again.
+async fn stale_and_current(app: &Application, store: &Store) -> (Claimed, Claimed) {
+    let context = ContextName::default();
+    app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>().unwrap());
+    lamport::submit(enroll("ada"), "req-ada").await.unwrap();
+    let stale = store.claim(&context, LEASE).await.unwrap().unwrap();
+    app.travel_to("2026-12-14T09:01:00Z".parse::<Timestamp>().unwrap());
+    let next = store.claim(&context, LEASE).await.unwrap().unwrap();
+    assert!(
+        store
+            .fail(&context, &next, &Failure::Dead("gave up".to_owned()))
+            .await
+            .unwrap()
+    );
+    assert!(store.retry(&context, next.id).await.unwrap());
+    let current = store.claim(&context, LEASE).await.unwrap().unwrap();
+    assert_eq!(current.attempts, stale.attempts);
+    (stale, current)
+}
+
+/// Checks that a claim from before a retry neither completes nor fails the retried command,
+/// and that its latest claim does.
+pub async fn a_claim_from_before_a_retry_is_fenced_off(app: &Application, store: &Store) {
+    let context = ContextName::default();
+    let (stale, current) = stale_and_current(app, store).await;
+
+    let completed = store
+        .complete(&context, &stale, async || Ok::<_, String>(()))
+        .await
+        .unwrap();
+    let failed = store
+        .fail(&context, &stale, &Failure::Rejected("late".to_owned()))
+        .await
+        .unwrap();
+
+    assert_eq!(completed, Attempted::LeaseLost, "the stale claim completes nothing");
+    assert!(!failed, "the stale claim fails nothing");
+    assert_eq!(
+        store
+            .complete(&context, &current, async || Ok::<_, String>(()))
+            .await
+            .unwrap(),
+        Attempted::Done(()),
+        "the latest claim completes the command"
+    );
+}
+
+#[laravel::test(app = crate::submit::in_memory)]
+async fn a_memory_claim_from_before_a_retry_is_fenced_off(app: Application) {
+    let store = (*app.resolve::<Store>().await).clone();
+    a_claim_from_before_a_retry_is_fenced_off(&app, &store).await;
+}
 
 mod slow {
     use std::collections::BTreeSet;
@@ -38,6 +100,11 @@ mod slow {
     }
 
     #[laravel::test(app = on_postgres)]
+    async fn a_claim_from_before_a_retry_is_fenced_off(app: Application) {
+        super::a_claim_from_before_a_retry_is_fenced_off(&app, &store(&app).await).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
     async fn an_empty_inbox_has_nothing_to_claim(app: Application) {
         let claimed = store(&app).await.claim(&default(), LEASE).await.unwrap();
 
@@ -60,6 +127,7 @@ mod slow {
                 name: CommandName::new("Enroll").unwrap(),
                 payload: Payload::from_json(r#"{"course":"c1","student":"ada"}"#).unwrap(),
                 attempts: 1,
+                claims: 1,
             })
         );
         let (attempts, leased) = db::query!(

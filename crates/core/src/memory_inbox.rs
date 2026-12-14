@@ -23,14 +23,16 @@ struct Row {
     payload: Payload,
     status: CommandStatus,
     attempts: u32,
+    /// Every claim of the command, which a retry never resets; claims are fenced on it.
+    claims: u32,
     available_at: SystemTime,
     locked_until: Option<SystemTime>,
 }
 
 impl Row {
-    /// Returns whether the row is still the command `claimed` claimed: same attempt, pending.
+    /// Returns whether the row is still the command `claimed` claimed: same claim, pending.
     fn claimed_by(&self, claimed: &Claimed) -> bool {
-        self.id == claimed.id && self.attempts == claimed.attempts && self.status == CommandStatus::Pending
+        self.id == claimed.id && self.claims == claimed.claims && self.status == CommandStatus::Pending
     }
 }
 
@@ -70,6 +72,7 @@ impl Inbox {
             payload: command.payload.clone(),
             status: CommandStatus::Pending,
             attempts: 0,
+            claims: 0,
             available_at: now,
             locked_until: None,
         });
@@ -106,6 +109,7 @@ impl Inbox {
             return Ok(None);
         };
         row.attempts = row.attempts.saturating_add(1);
+        row.claims = row.claims.saturating_add(1);
         row.locked_until = Some(until);
         Ok(Some(Claimed {
             id: row.id,
@@ -113,6 +117,7 @@ impl Inbox {
             name: row.name.clone(),
             payload: row.payload.clone(),
             attempts: row.attempts,
+            claims: row.claims,
         }))
     }
 

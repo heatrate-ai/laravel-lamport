@@ -158,6 +158,7 @@ mod slow {
                 "payload",
                 "status",
                 "attempts",
+                "claims",
                 "available_at",
                 "locked_until",
                 "last_error",

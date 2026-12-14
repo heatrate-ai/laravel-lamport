@@ -105,7 +105,8 @@ fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
 ///
 /// One statement, committed at once: it locks the command with `SKIP LOCKED`, so workers
 /// claiming at once each take another, counts the attempt, and holds the command until the lease
-/// ends. A later statement that completes the attempt is fenced on `(id, attempts)`.
+/// ends. A later statement that completes the attempt is fenced on `(id, claims)`, a count of
+/// the command's claims that a retry, unlike its attempts, never resets.
 ///
 /// # Errors
 ///
@@ -123,7 +124,7 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
     let now = claim.timestamp(now);
     let until = claim.timestamp(until);
     claim.sql = format!(
-        r#"UPDATE "{commands}" SET attempts = attempts + 1, locked_until = {until}, updated_at = {now}
+        r#"UPDATE "{commands}" SET attempts = attempts + 1, claims = claims + 1, locked_until = {until}, updated_at = {now}
            WHERE id = (
                SELECT id FROM "{commands}"
                WHERE status = 'pending' AND available_at <= {now}
@@ -132,30 +133,33 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
                LIMIT 1
                FOR UPDATE SKIP LOCKED
            )
-           RETURNING id, idempotency_key, name, payload::text, attempts"#,
+           RETURNING id, idempotency_key, name, payload::text, attempts, claims"#,
         commands = tables.commands
     );
     let claimed = claim
         .on(&connection(tables)?)
-        .select_one_as::<(i64, String, String, String, i32)>()
+        .select_one_as::<(i64, String, String, String, i32, i32)>()
         .await
         .map_err(storage)?;
-    let Some((id, key, name, payload, attempts)) = claimed else {
+    let Some((id, key, name, payload, attempts, claims)) = claimed else {
         return Ok(None);
     };
     let attempts = u32::try_from(attempts)
         .map_err(|error| lamport_core::internal_err!("the command {id} has {attempts} attempts: {error}"))?;
+    let claims = u32::try_from(claims)
+        .map_err(|error| lamport_core::internal_err!("the command {id} has {claims} claims: {error}"))?;
     Ok(Some(Claimed {
         id: CommandId::new(id),
         key: AppendId::new(key)?,
         name: CommandName::new(name)?,
         payload: Payload::from_json(payload)?,
         attempts,
+        claims,
     }))
 }
 
 /// Runs `attempt` in one transaction on the connection of `tables`, then marks `claimed` done in
-/// it where its id and attempts still match.
+/// it where its id and claims still match.
 ///
 /// What the attempt writes on the connection joins the transaction, so it commits with the
 /// command marked done, or not at all: a failed attempt rolls back, and so does one whose lease
@@ -199,21 +203,21 @@ pub(crate) async fn complete<T, E>(
     }
 }
 
-/// Builds the update that marks `claimed` done, where its id and attempts still match.
+/// Builds the update that marks `claimed` done, where its id and claims still match.
 fn done(tables: &ContextTables, claimed: &Claimed) -> Statement {
     let mut done = Statement::default();
     let now = done.timestamp(laravel::now());
     let id = done.integer(claimed.id.value());
-    let attempts = done.integer(i64::from(claimed.attempts));
+    let claims = done.integer(i64::from(claimed.claims));
     done.sql = format!(
         r#"UPDATE "{}" SET status = 'done', locked_until = NULL, updated_at = {now}
-           WHERE id = {id} AND attempts = {attempts} AND status = 'pending'"#,
+           WHERE id = {id} AND claims = {claims} AND status = 'pending'"#,
         tables.commands
     );
     done
 }
 
-/// Records how an attempt at `claimed` that did not succeed leaves it, where its id and attempts
+/// Records how an attempt at `claimed` that did not succeed leaves it, where its id and claims
 /// still match, and returns whether they did.
 ///
 /// # Errors
@@ -225,8 +229,8 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
     let mut fail = Statement::default();
     let updated_at = fail.timestamp(now.clone());
     let id = fail.integer(claimed.id.value());
-    let attempts = fail.integer(i64::from(claimed.attempts));
-    let claim = format!("id = {id} AND attempts = {attempts} AND status = 'pending'");
+    let claims = fail.integer(i64::from(claimed.claims));
+    let claim = format!("id = {id} AND claims = {claims} AND status = 'pending'");
     let commands = &tables.commands;
     fail.sql = match failure {
         Failure::Rejected(reason) => {

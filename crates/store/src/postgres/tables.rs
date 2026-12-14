@@ -212,7 +212,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
         // The inbox of durable commands: one row per idempotency key, claimed by a lease
-        // (`locked_until`) and fenced on `attempts`.
+        // (`locked_until`) and fenced on `claims`, which a retry never resets.
         format!(
             r#"CREATE TABLE "{commands}" (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -221,6 +221,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 payload json NOT NULL,
                 status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
                 attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
                 available_at timestamptz NOT NULL,
                 locked_until timestamptz,
                 last_error text,

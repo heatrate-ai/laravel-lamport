@@ -255,7 +255,7 @@ impl Store {
     ///
     /// The transaction is on the context's connection, and what `attempt` writes through this
     /// store joins it, so the command's events and its completion commit together or not at
-    /// all. The command is marked done only where its id and attempts still match the claim: if
+    /// all. The command is marked done only where its id and claims still match the claim: if
     /// its lease ran out and another worker claimed it again, everything rolls back, and that
     /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending.
     ///
@@ -296,7 +296,7 @@ impl Store {
     /// its delay by Laravel's clock. A dead command is marked `dead` and gets a dead letter in the
     /// same statement; its row stays, so its idempotency key stays taken. Each releases the
     /// lease and keeps the error as the command's last. Nothing changes, and this returns `false`,
-    /// if the command's id and attempts no longer match the claim, because its lease ran out and
+    /// if the command's id and claims no longer match the claim, because its lease ran out and
     /// another worker claimed it again.
     ///
     /// # Errors
