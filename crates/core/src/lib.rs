@@ -25,6 +25,6 @@ pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};
 pub use error::{Error, Result};
 pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
-pub use inbox::{CommandId, CommandStatus, NewCommand, Submitted};
+pub use inbox::{Claimed, CommandId, CommandStatus, NewCommand, Submitted};
 pub use memory::{MemoryEngine, Selection};
 pub use names::{AppendId, CommandName, ContextName, EventName, Position, Tag, TagKey, TagValue};

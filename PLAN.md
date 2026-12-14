@@ -502,9 +502,14 @@ and end in a dead-letter table when they keep failing.
       pending, available at Laravel's now. A repeat reads the row in a statement of its own,
       which sees a racing submission's commit. *Tests:* `tests/suite_durable.rs` (`submit`), with
       twenty submissions racing on one key a hundred times on a committed database.
-- [ ] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
+- [x] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
       fenced on `(id, attempts)`, the trick Laravel's database queue driver uses. Lease times come
       from Laravel's clock.
+      `Store::claim(context, lease)`: one statement takes the pending command available longest
+      (`available_at`, then `id`) whose lease is unset or over, counts the attempt, and sets
+      `locked_until`; it returns `Claimed { id, name, payload, attempts }`. *Tests:*
+      `tests/suite_durable.rs` (`claim`), with lease expiry by time travel and twenty workers
+      claiming ten commands at once, fifty times, on a committed database.
 - [ ] **4.4 Execute.** In one transaction: run the command (append with receipt = idempotency
       key), then mark it done where `id` and `attempts` still match. If no row matches, roll back.
 - [ ] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated

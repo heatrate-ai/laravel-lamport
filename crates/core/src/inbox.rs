@@ -123,3 +123,20 @@ pub struct Submitted {
     /// Whether the key was submitted before, so this answer is the earlier submission's.
     pub deduplicated: bool,
 }
+
+/// A command claimed from the inbox under a lease, for one attempt to run it.
+///
+/// Its `(id, attempts)` pair fences the attempt: the command is completed only where both still
+/// match, so a worker whose lease ran out and whose command another worker claimed again changes
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    /// The inbox's identifier for the command.
+    pub id: CommandId,
+    /// The command's name, which it is run by.
+    pub name: CommandName,
+    /// The command's fields.
+    pub payload: Payload,
+    /// The attempt this claim is, counting from 1.
+    pub attempts: u32,
+}

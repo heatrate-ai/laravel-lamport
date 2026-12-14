@@ -20,12 +20,12 @@ struct Enrolled {
 
 /// Enrolls a student, durably.
 #[derive(Debug, Serialize)]
-struct Enroll {
+pub struct Enroll {
     course: String,
     student: String,
 }
 
-fn enroll(student: &str) -> Enroll {
+pub fn enroll(student: &str) -> Enroll {
     Enroll {
         course: "c1".to_owned(),
         student: student.to_owned(),
@@ -79,7 +79,7 @@ impl Command for Forgotten {
 }
 
 /// Installs Lamport in `builder`, with `Enroll` registered and the context `billing` declared.
-fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
+pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
     builder
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
@@ -92,7 +92,7 @@ fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
         })
 }
 
-fn in_memory() -> Application {
+pub fn in_memory() -> Application {
     installed(Application::configure().for_testing(env!("CARGO_MANIFEST_DIR")))
         .with_env("LAMPORT_STORE", "memory")
         .create()
@@ -157,7 +157,7 @@ fn invalid_input_is_a_422_and_a_failure_a_500() {
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-mod slow {
+pub mod slow {
     use lamport::{CommandId, CommandStatus, SubmitError, Submitted};
     use laravel::db::{self, AssertSqlSafe};
     use laravel::testing::prelude::*;
@@ -166,7 +166,7 @@ mod slow {
     use super::{enroll, installed};
     use crate::support::configure;
 
-    fn on_postgres() -> Application {
+    pub fn on_postgres() -> Application {
         installed(configure()).create()
     }
 

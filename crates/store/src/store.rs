@@ -8,7 +8,7 @@ use std::time::Duration;
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
-    Append, AppendId, Appended, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result, Selection,
+    Append, AppendId, Appended, Claimed, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result, Selection,
     Submitted,
 };
 
@@ -198,6 +198,41 @@ impl Store {
             )),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::submit(tables(contexts, context)?, command).await,
+        }
+    }
+
+    /// Claims the oldest available pending command of `context` for one attempt, under a lease.
+    ///
+    /// A pending command is available once its `available_at` has come, by Laravel's clock, and
+    /// no unexpired lease holds it. The claim commits at once: it counts the attempt and holds
+    /// the command for `lease`, so other workers skip it, and a worker that dies mid-attempt
+    /// leaves it to be claimed again, on the next attempt, when the lease runs out. Workers
+    /// claiming at once each take a different command. Returns `None` when no command is
+    /// available.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `lease` is zero or reaches past
+    /// the latest time Laravel's clock holds,
+    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
+    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.claim", skip_all, fields(context = %context))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn claim(&self, context: &ContextName, lease: Duration) -> Result<Option<Claimed>> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::claim(tables(contexts, context)?, lease).await,
         }
     }
 

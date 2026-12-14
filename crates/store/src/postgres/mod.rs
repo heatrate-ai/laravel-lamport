@@ -8,7 +8,7 @@ mod statement;
 mod tables;
 
 pub(crate) use append::{append, receipt};
-pub(crate) use inbox::submit;
+pub(crate) use inbox::{claim, submit};
 pub(crate) use prune::prune_receipts;
 pub(crate) use read::read;
 pub use tables::{ContextTables, TableName, create_context_tables, drop_context_tables};

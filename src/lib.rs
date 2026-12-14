@@ -33,9 +33,9 @@ pub use submit::{Submission, submit};
 
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Command, CommandId, CommandName, CommandStatus, Condition, ContextName, Criterion,
-    Error, Event, EventName, Events, NewCommand, NewEvent, Payload, Position, Result, Selection, StoredEvent,
-    Submitted, Tag, TagKey, TagValue,
+    Append, AppendId, Appended, Claimed, Command, CommandId, CommandName, CommandStatus, Condition, ContextName,
+    Criterion, Error, Event, EventName, Events, NewCommand, NewEvent, Payload, Position, Result, Selection,
+    StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_macros::Event;
