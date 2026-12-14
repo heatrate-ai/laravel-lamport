@@ -40,7 +40,7 @@ mod slow {
                     providers.add(LamportServiceProvider);
                 })
                 .with_services(|app| {
-                    app.lamport_commands().add_durable::<Enroll>();
+                    app.lamport_commands().add_command::<Enroll>();
                 })
                 .create()
         }

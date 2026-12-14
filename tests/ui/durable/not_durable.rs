@@ -13,5 +13,5 @@ impl lamport::Command for Subscribe {
 }
 
 fn main() {
-    lamport::Commands::default().add_durable::<Subscribe>();
+    lamport::Commands::default().add_command::<Subscribe>();
 }

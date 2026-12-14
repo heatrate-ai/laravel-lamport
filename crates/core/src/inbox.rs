@@ -108,7 +108,7 @@ impl NewCommand {
 /// [`lamport::submit`] stores a durable command's payload, and a worker reads it back to run the
 /// command, perhaps after a later release changed the type. `#[derive(Durable)]` writes both,
 /// one JSON key per field, as `#[derive(Event)]` does for events; by hand, any JSON will do.
-/// `Commands::add_durable` registers only commands that implement it.
+/// `Commands::add_command` registers only commands that implement it.
 ///
 /// [`lamport::submit`]: https://docs.rs/laravel-lamport/latest/lamport/fn.submit.html
 ///

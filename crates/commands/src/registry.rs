@@ -30,7 +30,7 @@ struct Registered {
 /// [`RegistersCommands`]; afterwards it is a service of the application. Each command is known
 /// by its [`Command::NAME`], which must be its own: boot fails if two commands share one. A
 /// durable command, one submitted to the inbox to run later, is added with
-/// [`add_durable`](Self::add_durable), so that a worker can run it from its name and payload.
+/// [`add_command`](Self::add_command), so that a worker can run it from its name and payload.
 ///
 /// # Examples
 ///
@@ -38,7 +38,7 @@ struct Registered {
 /// use lamport::RegistersCommands;
 ///
 /// laravel::Application::configure().with_services(|app| {
-///     app.lamport_commands().add::<DefineCourse>().add_durable::<Subscribe>();
+///     app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
 /// });
 /// ```
 #[derive(Debug, Default)]
@@ -55,7 +55,7 @@ impl Commands {
     /// Registers the command `C` as durable: `lamport::submit` accepts it, and a worker runs it
     /// from its name and the payload its [`Durable`] impl wrote. Registering a command again keeps
     /// it once.
-    pub fn add_durable<C>(&mut self) -> &mut Self
+    pub fn add_command<C>(&mut self) -> &mut Self
     where
         C: Durable + Send + Sync + 'static,
     {

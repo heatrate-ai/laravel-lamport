@@ -152,7 +152,7 @@ async fn a_waiting_command_that_does_not_decode_fails_naming_the_field_not_its_v
 mod slow {
     /// Compiles each case with cargo, so it runs with the slow tests.
     #[test]
-    fn the_durable_derive_and_add_durable_refuse_what_they_cannot_keep() {
+    fn the_durable_derive_and_add_command_refuse_what_they_cannot_keep() {
         trybuild::TestCases::new().compile_fail("tests/ui/durable/*.rs");
     }
 }

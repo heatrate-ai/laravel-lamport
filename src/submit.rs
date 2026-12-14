@@ -14,7 +14,7 @@ use crate::execute::{Running, running};
 /// a worker to run later; a repeat under the same key, such as a client's retry, stores nothing
 /// and is answered with the first's identifier and current status,
 /// [`deduplicated`](Submitted::deduplicated). Name another context with
-/// [`context`](Submission::context). The command type must be registered with `add_durable`, so
+/// [`context`](Submission::context). The command type must be registered with `add_command`, so
 /// that a worker can run it.
 ///
 /// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
@@ -73,7 +73,7 @@ where
             if !registered {
                 return Err(SubmitError::Failed(Error::Invalid(format!(
                     "the command `{}` is not registered as durable, so no worker could run it: add it with \
-                     `app.lamport_commands().add_durable::<{}>()`",
+                     `app.lamport_commands().add_command::<{}>()`",
                     C::NAME,
                     std::any::type_name::<C>()
                 ))));

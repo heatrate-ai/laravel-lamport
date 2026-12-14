@@ -129,10 +129,10 @@ pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
         })
         .with_services(|app| {
             app.lamport_commands()
-                .add_durable::<Enroll>()
-                .add_durable::<Refuse>()
-                .add_durable::<Broken>()
-                .add_durable::<crate::command_payloads::Remind>()
+                .add_command::<Enroll>()
+                .add_command::<Refuse>()
+                .add_command::<Broken>()
+                .add_command::<crate::command_payloads::Remind>()
                 .add::<Forgotten>();
         })
         .with_config(|config, env| {

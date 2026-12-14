@@ -35,14 +35,14 @@ pub struct Subscribe {
 }
 ```
 
-Register it with `add_durable` instead of `add`. A durable command can still be run at once with `lamport::execute`:
+Register it with `add_command` instead of `add`. A durable command can still be run at once with `lamport::execute`:
 
 ```rust
 use lamport::RegistersCommands;
 
 Application::configure()
     .with_services(|app| {
-        app.lamport_commands().add::<DefineCourse>().add_durable::<Subscribe>();
+        app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
     })
 ```
 
@@ -82,7 +82,7 @@ pub async fn subscribe(
 
 `submit` returns a `Submitted`, with the command's `id` in the inbox, its `status`, and whether the submission was `deduplicated`. The inbox keeps one command per key: the first submission stores it as `pending`; a repeat under the same key, such as a client's retry, stores nothing and is answered with the first command's id and its status now: `pending`, `done`, `rejected`, or `dead`. So a client can poll by repeating its request.
 
-The command type must be registered with `add_durable`, so that a worker can run what is submitted.
+The command type must be registered with `add_command`, so that a worker can run what is submitted.
 
 <a name="submitting-to-another-context"></a>
 ### Submitting to another context
@@ -101,7 +101,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
 | `Invalid(error)` | The key broke the [rule for names](events.md#tags), or was submitted before for another command: another name or other field values | `422` |
-| `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_durable`, the context isn't declared, or the submission was awaited outside the application | `500` |
+| `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_command`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.
 
