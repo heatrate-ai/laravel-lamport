@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use lamport_commands::Worked;
 use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
-use lamport_processors::Progress;
+use lamport_processors::{Progress, Replayed};
 use laravel::console::{Console, command};
 use laravel::task;
 use laravel::time::Timestamp;
 
-use crate::config::Lamport;
+use crate::config::{Lamport, StoreKind};
 use crate::execute::{Running, running};
 
 /// The name of the tick that works the inbox in queue workers.
@@ -133,14 +133,35 @@ async fn retry(
 }
 
 /// Empty an event processor's read model and build it again from the first event.
+///
+/// It refuses the memory store: this process's memory store holds none of the events another
+/// process appended, so a replay here would only empty the read model.
 #[command("lamport:replay")]
 async fn replay(
     /// The processor's name.
     processor: String,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    if laravel::config()
+        .get::<Lamport>()
+        .is_some_and(|config| config.store == StoreKind::Memory)
+    {
+        return Err(laravel::Error::msg(
+            "`lamport:replay` needs the PostgreSQL store: the memory store keeps its events in the \
+             process that appended them, so call `lamport::replay` there",
+        ));
+    }
     let replayed = crate::replay(&processor).await?;
-    match replayed.progress {
+    let progress = match replayed {
+        Replayed::NotRewound { error, .. } => {
+            console.error(format!(
+                "Replaying `{processor}` failed: its reset failed, so nothing changed: {error}"
+            ));
+            return Ok(1);
+        }
+        Replayed::Rewound(processed) => processed.progress,
+    };
+    match progress {
         Progress::Advanced { to, applied, .. } => {
             console.success(format!(
                 "Replayed `{processor}`: {applied} events applied, up to position {}.",
@@ -155,7 +176,10 @@ async fn replay(
             Ok(0)
         }
         Progress::Failed { error } => {
-            console.error(format!("Replaying `{processor}` failed: {error}"));
+            console.error(format!(
+                "Rebuilding `{processor}` failed: {error}. Its read model was emptied and holds the \
+                 events applied before the failure; queue workers go on from there."
+            ));
             Ok(1)
         }
     }

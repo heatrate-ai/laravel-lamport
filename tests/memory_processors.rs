@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use lamport::{
     Append, Batch, ContextName, Criterion, EventName, LamportServiceProvider, Position, Processed, ProcessorName,
-    Progress, RegistersProcessors, Store, StoredEvent,
+    Progress, RegistersProcessors, Replayed, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
 
@@ -356,4 +356,93 @@ async fn project_panics_when_the_processor_fails(app: Application) {
     enroll(&app, &["bob"]).await;
 
     lamport::testing::project::<Broken>().await;
+}
+
+#[laravel::test(app = in_memory)]
+async fn lamport_replay_refuses_the_memory_store_and_leaves_the_read_model(app: Application) {
+    enroll(&app, &["ada"]).await;
+    lamport::process().await.unwrap();
+
+    app.command("lamport:replay Roster")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("`lamport:replay` needs the PostgreSQL store");
+
+    assert_eq!(seen(&app, "Roster").await, ["ada"], "the read model is untouched");
+}
+
+/// Opens once, when `Gated` applies the last event of its first batch.
+#[derive(Default)]
+struct Gate(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+
+/// Applies nothing, but opens the `Gate` at `s99` and lets other tasks run before its batch
+/// ends.
+struct Gated;
+
+impl lamport::Processor for Gated {
+    const NAME: &'static str = "Gated";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+        if event.tags.iter().any(|tag| tag.value.as_str() == "s99") {
+            let gate = laravel::container::resolve::<Gate>().await?;
+            let open = gate.0.lock().unwrap().take();
+            if let Some(open) = open {
+                open.send(()).unwrap();
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+fn gated() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.instance(Gate::default());
+            app.lamport_processors().add(Gated);
+        })
+        .create()
+}
+
+#[laravel::test(app = gated)]
+async fn a_replay_another_task_takes_over_between_batches_is_reported_busy_not_caught_up(app: Application) {
+    let students: Vec<String> = (0..150).map(|index| format!("s{index}")).collect();
+    enroll(&app, &students.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let (open, opened) = tokio::sync::oneshot::channel();
+    *app.resolve::<Gate>().await.0.lock().unwrap() = Some(open);
+    let store = app.resolve::<Store>().await;
+    let processor = ProcessorName::new("Gated").unwrap();
+    // Waits for the checkpoint while the first batch holds it, so it takes it before the second.
+    let other = async {
+        opened.await.unwrap();
+        store
+            .rewind(&ContextName::default(), &processor, async || Ok::<_, String>(()))
+            .await
+            .unwrap()
+            .unwrap();
+    };
+
+    let (replayed, ()) = tokio::join!(lamport::replay("Gated"), other);
+
+    assert_eq!(
+        replayed.unwrap(),
+        Replayed::Rewound(Processed {
+            processor: ProcessorName::new("Gated").unwrap(),
+            progress: Progress::Busy,
+        }),
+        "100 of 150 events applied is not caught up"
+    );
 }

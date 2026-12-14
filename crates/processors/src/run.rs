@@ -53,6 +53,23 @@ pub enum Progress {
     },
 }
 
+/// How a replay went: its reset failed and nothing changed, or the read model was emptied and
+/// rebuilt as far as its [`Processed`] says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replayed {
+    /// The processor's `reset` failed, so its read model and checkpoint are as they were.
+    NotRewound {
+        /// The processor's name.
+        processor: ProcessorName,
+        /// What failed, as text.
+        error: String,
+    },
+    /// The read model was emptied and the checkpoint set back to the first event. The rebuild
+    /// went as the [`Processed`] says: caught up, taken over by another worker, or stopped at
+    /// a failing event, with the read model holding the events before it.
+    Rewound(Processed),
+}
+
 /// Runs every processor in `processors` on `store` until it is caught up, each on its own.
 ///
 /// A processor without a context reads `default`. Each applies the events its criteria select
@@ -63,7 +80,7 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
     let mut processed = Vec::new();
     for (name, context, processor) in processors.entries() {
         let progress = match run(store, name, context, default, processor).await {
-            Ok(progress) => progress,
+            Ok(ran) => ran.progress(),
             Err(error) => Progress::Failed {
                 error: error.to_string(),
             },
@@ -85,14 +102,15 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
 ///
 /// The processor's [`reset`](crate::Processor::reset) and the rewind of its checkpoint to the
 /// first event commit together, after any batch a worker is applying; a failed reset changes
-/// nothing and is reported as [`Progress::Failed`]. The processor then runs until it is caught
-/// up, however many batches that takes. A processor without a context reads `default`.
+/// nothing ([`Replayed::NotRewound`]). The processor then runs until it is caught up, however
+/// many batches that takes ([`Replayed::Rewound`]). A processor without a context reads
+/// `default`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
 /// and an error if the store fails to rewind.
-pub async fn replay(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Processed> {
+pub async fn replay(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Replayed> {
     let Some((context, processor)) = processors.find(name) else {
         return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
     };
@@ -103,14 +121,14 @@ pub async fn replay(store: &Store, processors: &Processors, default: &ContextNam
         .rewind(context_name, &name, async || processor.reset().await)
         .await?
     {
-        return Ok(Processed {
+        return Ok(Replayed::NotRewound {
             processor: name,
-            progress: Progress::Failed {
-                error: error.to_string(),
-            },
+            error: error.to_string(),
         });
     }
-    catch_up(store, processors, default, name.as_str()).await
+    Ok(Replayed::Rewound(
+        catch_up(store, processors, default, name.as_str()).await?,
+    ))
 }
 
 /// Runs the processor named `name` in `store` until it is caught up, however many batches that
@@ -129,26 +147,59 @@ pub async fn catch_up(store: &Store, processors: &Processors, default: &ContextN
     };
     let mut total: Option<(Position, Position, usize)> = None;
     let progress = loop {
-        match run(store, name, context, default, processor).await? {
-            Progress::Advanced { from, to, applied } => {
-                let (first, _, sum) = total.unwrap_or((from, from, 0));
-                total = Some((first, to, sum.saturating_add(applied)));
-                // A run stops at its cap only after full batches; fewer means caught up.
-                if applied < BATCH.saturating_mul(MAX_BATCHES) {
-                    break Progress::Advanced {
-                        from: first,
-                        to,
-                        applied: sum.saturating_add(applied),
-                    };
-                }
+        let ran = run(store, name, context, default, processor).await?;
+        if let Some((from, to, applied)) = ran.advanced {
+            let (first, _, sum) = total.unwrap_or((from, from, 0));
+            total = Some((first, to, sum.saturating_add(applied)));
+        }
+        match ran.stopped {
+            Stopped::AtCap => {}
+            Stopped::CaughtUp => {
+                break total.map_or(Progress::Busy, |(from, to, applied)| Progress::Advanced {
+                    from,
+                    to,
+                    applied,
+                });
             }
-            other => break other,
+            // Another worker goes on from where this one stopped, so this one did not catch up.
+            Stopped::Busy => break Progress::Busy,
+            Stopped::Failed(error) => break Progress::Failed { error },
         }
     };
     Ok(Processed {
         processor: ProcessorName::new(name)?,
         progress,
     })
+}
+
+/// Why a run of one processor stopped.
+enum Stopped {
+    /// Its last batch was not full: it applied every event there was.
+    CaughtUp,
+    /// It applied [`MAX_BATCHES`] full batches, and more events may be waiting.
+    AtCap,
+    /// Another worker held its checkpoint.
+    Busy,
+    /// A batch failed with this error, as text, and rolled back.
+    Failed(String),
+}
+
+/// What a run of one processor did: the checkpoint it moved from and to, with how many events
+/// it applied, if any batch committed, and why it stopped.
+struct Ran {
+    advanced: Option<(Position, Position, usize)>,
+    stopped: Stopped,
+}
+
+impl Ran {
+    /// Returns the run as one [`Progress`]: a failure, else what it applied, else busy.
+    fn progress(self) -> Progress {
+        match (self.stopped, self.advanced) {
+            (Stopped::Failed(error), _) => Progress::Failed { error },
+            (_, Some((from, to, applied))) => Progress::Advanced { from, to, applied },
+            (_, None) => Progress::Busy,
+        }
+    }
 }
 
 /// Runs one processor until it is caught up, or for at most [`MAX_BATCHES`] batches.
@@ -163,12 +214,13 @@ async fn run(
     context: Option<&str>,
     default: &ContextName,
     processor: &dyn Erased,
-) -> Result<Progress> {
+) -> Result<Ran> {
     let name = ProcessorName::new(name)?;
     let context = context.map(ContextName::new).transpose()?;
     let context = context.as_ref().unwrap_or(default);
     let criteria = processor.criteria()?;
     let mut advanced: Option<(Position, Position, usize)> = None;
+    let mut stopped = Stopped::AtCap;
     for _ in 0..MAX_BATCHES {
         let batch = store
             .process(context, &name, &criteria, BATCH, async |events| {
@@ -179,23 +231,23 @@ async fn run(
             })
             .await?;
         match batch {
-            Batch::Busy => break,
+            Batch::Busy => {
+                stopped = Stopped::Busy;
+                break;
+            }
             Batch::Failed(error) => {
-                return Ok(Progress::Failed {
-                    error: error.to_string(),
-                });
+                stopped = Stopped::Failed(error.to_string());
+                break;
             }
             Batch::Applied { from, to, applied } => {
                 let (first, _, total) = advanced.unwrap_or((from, from, 0));
                 advanced = Some((first, to, total.saturating_add(applied)));
                 if applied < BATCH {
+                    stopped = Stopped::CaughtUp;
                     break;
                 }
             }
         }
     }
-    Ok(match advanced {
-        Some((from, to, applied)) => Progress::Advanced { from, to, applied },
-        None => Progress::Busy,
-    })
+    Ok(Ran { advanced, stopped })
 }

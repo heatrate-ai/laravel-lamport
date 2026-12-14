@@ -34,7 +34,7 @@ pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
-pub use lamport_processors::{Processed, Processor, Processors, Progress, RegistersProcessors};
+pub use lamport_processors::{Processed, Processor, Processors, Progress, RegistersProcessors, Replayed};
 pub use process::{process, replay};
 pub use submit::{Submission, submit};
 pub use work::{Work, work};

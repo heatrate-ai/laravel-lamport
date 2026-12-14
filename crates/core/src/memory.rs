@@ -81,6 +81,8 @@ impl MemoryEngine {
             return Batch::Busy;
         };
         let from = *position;
+        // ponytail: no transactions, so a failed batch keeps what `apply` wrote and only the
+        // checkpoint stays; a test that needs the rollback runs on PostgreSQL.
         let selection = self.read(context, criteria, from, Some(limit));
         let applied = selection.events.len();
         // As on PostgreSQL: past the last event of a full batch, else to the head read.
@@ -111,6 +113,7 @@ impl MemoryEngine {
     ) -> std::result::Result<(), E> {
         let checkpoint = self.checkpoint(context, processor);
         let mut position = checkpoint.lock().await;
+        // ponytail: no transactions, so what a failed `reset` removed stays removed.
         reset().await?;
         *position = Position::ZERO;
         Ok(())

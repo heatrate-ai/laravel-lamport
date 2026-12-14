@@ -1,7 +1,7 @@
 //! `lamport::process`: runs every registered event processor until it is caught up.
 
 use lamport_core::Error;
-use lamport_processors::{Processed, Processors};
+use lamport_processors::{Processed, Processors, Replayed};
 
 use crate::execute::{Running, running};
 
@@ -37,22 +37,25 @@ pub async fn process() -> Result<Vec<Processed>, Error> {
 /// event, and returns how it went.
 ///
 /// The processor's `reset` and the rewind of its checkpoint commit together, after any batch a
-/// queue worker is applying; a failed reset changes nothing and is reported in the returned
-/// [`Processed`]. The processor then applies every event its criteria select. The console
+/// queue worker is applying. If the reset fails, nothing changes ([`Replayed::NotRewound`]).
+/// Otherwise the processor applies every event its criteria select, and
+/// [`Replayed::Rewound`] holds how far it got: caught up, taken over by a queue worker, or
+/// stopped at a failing event, with the read model holding the events before it. The console
 /// command `lamport:replay {processor}` calls it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] if no processor is named `name`, [`Error::Unsupported`] outside an
-/// application's context or on the memory store, and [`Error::Storage`] if the database fails
-/// to rewind.
+/// application's context, and [`Error::Storage`] if the database fails to rewind.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// let replayed = lamport::replay("CourseRoster").await?;
+/// if let lamport::Replayed::NotRewound { error, .. } = lamport::replay("CourseRoster").await? {
+///     tracing::warn!(%error, "the roster was not reset");
+/// }
 /// ```
-pub async fn replay(name: &str) -> Result<Processed, Error> {
+pub async fn replay(name: &str) -> Result<Replayed, Error> {
     let Running { context, store, .. } = running(None).await?;
     let processors = laravel::container::resolve::<Processors>()
         .await

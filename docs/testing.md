@@ -203,7 +203,7 @@ app.post("/courses/rust-101/subscriptions")
 
 lamport::testing::project::<CourseRoster>().await;
 
-app.get("/courses/rust-101/roster").await.assert_json(json!(["ada"]));
+app.get("/courses/rust-101/roster").await.assert_exact_json(json!(["ada"]));
 ```
 
 `project::<P>()` applies every event after the processor's checkpoint, however many there are, and returns its `Processed`. `replay::<P>()` empties the read model with the processor's `reset` and builds it again from the first event, as `lamport:replay` does. Both work on the application's store, the fake included, and panic if the processor is not registered or fails.

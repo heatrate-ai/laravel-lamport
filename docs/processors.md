@@ -19,7 +19,7 @@
 
 [Commands](commands.md) decide against the events themselves, but pages and API responses usually want the data in another shape: a course's roster, a student's courses, a count. An event processor keeps such a read model, an ordinary table of your application, up to date from the events. It reads the events it selects in order, applies each one to its read model, and remembers how far it got in a checkpoint.
 
-The read model follows the events a few seconds behind. Lamport applies each event to it exactly once, and can empty it and build it again from the first event whenever its shape changes.
+The read model follows the events a few seconds behind. On PostgreSQL, Lamport applies each event to a read model on its context's connection exactly once (see [writing processors](#writing-processors) for other connections), and can empty it and build it again from the first event whenever its shape changes.
 
 <a name="writing-processors"></a>
 ## Writing processors
@@ -161,14 +161,19 @@ To build a read model again from the first event, after changing its shape or cr
 laravel lamport:replay CourseRoster
 ```
 
-In one transaction, Lamport waits for any batch a worker is applying, calls the processor's `reset`, and sets its checkpoint back to the first event. It then applies every selected event, however many there are, and prints how many it applied, such as ``Replayed `CourseRoster`: 2 events applied, up to position 2.`` If `reset` fails, nothing changes, and the command prints the error and exits with status `1`. If a queue worker picks the processor up first, the worker builds the read model instead, and the command says so.
+In one transaction, Lamport waits for any batch a worker is applying, calls the processor's `reset`, and sets its checkpoint back to the first event. It then applies every selected event, however many there are, and prints how many it applied, such as ``Replayed `CourseRoster`: 2 events applied, up to position 2.`` If a queue worker takes the processor over between batches, the worker finishes the read model instead, and the command says so.
 
-While the read model is rebuilt, it shows only the events applied so far. From code, `lamport::replay("CourseRoster")` does the same, and returns the processor's `Processed`.
+The command exits with status `1` in two cases, and says which:
+
+- `reset` failed. Nothing changed: the read model and the checkpoint are as they were.
+- The rebuild failed, at an event `apply` refused or on a database error. The read model was emptied and holds the events applied before the failure, and queue workers [go on from there](#failed-processors) once you fix the cause.
+
+While the read model is rebuilt, it shows only the events applied so far. From code, `lamport::replay("CourseRoster")` does the same, and returns a `Replayed`: `NotRewound` with the error when the reset failed, or `Rewound` with the processor's `Processed` when the rebuild ran.
 
 <a name="the-memory-store"></a>
 ## The memory store
 
-The memory store (`LAMPORT_STORE=memory`) runs processors too, from `lamport::process`, `lamport::replay`, and `lamport:replay`, but queue workers don't run them: call `lamport::process` yourself. Its checkpoints live in the process and are lost when it exits.
+The memory store (`LAMPORT_STORE=memory`) runs processors too, from `lamport::process` and `lamport::replay`, but queue workers don't run them: call them yourself, in the process that appends the events. Its events and checkpoints live in that process and are lost when it exits. For the same reason `lamport:replay` refuses the memory store: a console process's memory store holds none of the application's events, so a replay there would only empty the read model.
 
 The memory store has no transactions. A batch that fails keeps its checkpoint, as on PostgreSQL, but what `apply` wrote before the error stays, and the next run applies those events again. What a failed `reset` removed stays removed.
 

@@ -62,7 +62,7 @@ pub mod slow {
     }
 
     /// Keeps a roster in `broken`, but fails on `bob`.
-    struct Broken;
+    pub struct Broken;
 
     impl Processor for Broken {
         const NAME: &'static str = "Broken";

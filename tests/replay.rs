@@ -2,12 +2,12 @@
 //! event.
 
 mod slow {
-    use lamport::{Criterion, Progress, StoredEvent};
+    use lamport::{Criterion, Progress, Replayed, StoredEvent};
     use laravel::db;
     use laravel::testing::prelude::*;
 
     use crate::process::slow::{
-        Roster, advanced, append, checkpoints, insert, named, read_models, roster, student, students, with,
+        Broken, Roster, advanced, append, checkpoints, insert, named, read_models, roster, student, students, with,
     };
 
     /// Keeps a roster in `broken`, but fails to reset it, after deleting its rows.
@@ -56,7 +56,7 @@ mod slow {
 
         let replayed = lamport::replay("Roster").await.unwrap();
 
-        assert_eq!(replayed, advanced("Roster", 0, 3, 2));
+        assert_eq!(replayed, Replayed::Rewound(advanced("Roster", 0, 3, 2)));
         assert_eq!(
             students("roster").await,
             ["ada", "bob"],
@@ -74,7 +74,7 @@ mod slow {
         let replayed = lamport::replay("Stubborn").await.unwrap();
 
         assert!(
-            matches!(&replayed.progress, Progress::Failed { error } if error.contains("the roster is in use")),
+            matches!(&replayed, Replayed::NotRewound { error, .. } if error.contains("the roster is in use")),
             "{replayed:?}"
         );
         assert_eq!(students("broken").await, ["ada"], "the reset's delete rolled back");
@@ -106,7 +106,9 @@ mod slow {
         app.command("lamport:replay Stubborn")
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("Replaying `Stubborn` failed: the roster is in use");
+            .assert_error_output_contains(
+                "Replaying `Stubborn` failed: its reset failed, so nothing changed: the roster is in use",
+            );
     }
 
     #[laravel::test(app = roster)]
@@ -115,5 +117,31 @@ mod slow {
             .await
             .assert_failed()
             .assert_error_output_contains("no processor is named `Waitlist`");
+    }
+
+    fn broken() -> Application {
+        with(|processors| {
+            processors.add(Broken);
+        })
+        .create()
+    }
+
+    #[laravel::test(app = broken)]
+    async fn a_replay_whose_rebuild_fails_says_the_read_model_was_emptied(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+
+        let replayed = lamport::replay("Broken").await.unwrap();
+
+        assert!(
+            matches!(&replayed, Replayed::Rewound(processed)
+                if matches!(&processed.progress, Progress::Failed { error } if error.contains("bob does not fit"))),
+            "{replayed:?}"
+        );
+        app.command("lamport:replay Broken")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("Rebuilding `Broken` failed: bob does not fit")
+            .assert_error_output_contains("Its read model was emptied");
     }
 }

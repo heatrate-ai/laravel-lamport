@@ -1,6 +1,6 @@
 //! `project::<P>()` and `replay::<P>()`: an event processor run in a test until it is caught up.
 
-use lamport_processors::{Processed, Processor, Processors, Progress};
+use lamport_processors::{Processed, Processor, Processors, Progress, Replayed};
 
 use crate::execute::{Running, running};
 
@@ -56,10 +56,13 @@ pub async fn project<P: Processor>() -> Processed {
 /// the reset or a batch fails, or if another worker holds the processor's checkpoint.
 pub async fn replay<P: Processor>() -> Processed {
     registry::<P>().await;
-    let processed = crate::replay(P::NAME)
+    match crate::replay(P::NAME)
         .await
-        .unwrap_or_else(|error| panic!("the processor `{}` failed: {error}", P::NAME));
-    caught_up::<P>(processed)
+        .unwrap_or_else(|error| panic!("the processor `{}` failed: {error}", P::NAME))
+    {
+        Replayed::NotRewound { error, .. } => panic!("the processor `{}` failed to reset: {error}", P::NAME),
+        Replayed::Rewound(processed) => caught_up::<P>(processed),
+    }
 }
 
 /// Returns the application's processors, after checking `P` is among them.
