@@ -193,7 +193,7 @@ The runs interleave at each await, so a run's condition fails when another appen
 <a name="event-processors"></a>
 ## Event processors
 
-Queue workers run event processors in the background. In a test, run a registered processor yourself with `project`, after the requests or commands that append, and then check its read model:
+Queue workers run [event processors](processors.md) in the background. In a test, run a registered processor yourself with `project`, after the requests or commands that append, and then check its read model:
 
 ```rust
 app.post("/courses/rust-101/subscriptions")

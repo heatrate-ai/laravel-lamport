@@ -662,7 +662,9 @@ Goal: read models that track their position, update exactly once, and can be rep
       migration of the demo) from `StudentSubscribed`; `GET /api/courses/{course}/roster` lists
       a course's students in order. *Tests* (demo `tests/roster.rs`, on the fake and on
       PostgreSQL): the roster is empty until `project`, then exact; after `replay`, the same.
-- [ ] **5.8 Guide:** `docs/processors.md`.
+- [x] **5.8 Guide:** `docs/processors.md`: writing, registering, and running processors, how a
+      batch runs, failures, `lamport:replay`, the memory store, and testing; linked from the
+      README, `docs/testing.md`, and `docs/configuration.md`.
 
 **Exit:** replay equals incremental processing on both stores; the crash test passes.
 
