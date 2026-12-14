@@ -16,6 +16,7 @@ async fn lamport_dead_letters_lists_the_memory_stores_too(app: Application) {
 mod slow {
     use std::time::SystemTime;
 
+    use lamport::config::Lamport;
     use lamport::{CommandId, CommandName, ContextName, DeadLetter, Store};
     use laravel::console::Signal;
     use laravel::db::{self, AssertSqlSafe};
@@ -30,6 +31,17 @@ mod slow {
     fn one_attempt() -> Application {
         installed(configure())
             .with_env("LAMPORT_COMMAND_MAX_ATTEMPTS", "1")
+            .create()
+    }
+
+    /// The test app with a context `archive` too, on a connection the app doesn't have, so its
+    /// inbox fails. It sorts first, ahead of the contexts that work.
+    fn with_a_failing_context() -> Application {
+        installed(configure())
+            .with_env("LAMPORT_ARCHIVE_CONNECTION", "nowhere")
+            .with_config(|config, env| {
+                config.section_mut::<Lamport>().add_context(env, "archive");
+            })
             .create()
     }
 
@@ -150,6 +162,52 @@ mod slow {
             ),
             ("done".to_owned(), "done".to_owned())
         );
+    }
+
+    #[laravel::test(app = with_a_failing_context)]
+    async fn the_tick_works_the_other_contexts_when_one_fails_then_reports_it(app: Application) {
+        let ada = lamport::submit(enroll("ada"), "req-1").await.unwrap().id;
+        let bob = lamport::submit(enroll("bob"), "req-2")
+            .context("billing")
+            .await
+            .unwrap()
+            .id;
+
+        let ticked = app.tick("lamport:work").await;
+
+        assert!(ticked.is_err(), "the failing context fails the tick");
+        assert_eq!(
+            (
+                status("lamport_commands", ada).await,
+                status("billing_commands", bob).await
+            ),
+            ("done".to_owned(), "done".to_owned())
+        );
+    }
+
+    #[laravel::test(app = with_a_failing_context)]
+    async fn lamport_work_works_the_other_contexts_when_one_fails_then_reports_it(app: Application) {
+        let ada = lamport::submit(enroll("ada"), "req-1").await.unwrap().id;
+        let bob = lamport::submit(enroll("bob"), "req-2")
+            .context("billing")
+            .await
+            .unwrap()
+            .id;
+
+        app.command("lamport:work --stop-when-empty")
+            .await
+            .assert_exit_code(1)
+            .assert_output_contains(&format!("lamport #{ada} Enroll, attempt 1: done"))
+            .assert_output_contains(&format!("billing #{bob} Enroll, attempt 1: done"))
+            .assert_error_output_contains("archive: ");
+    }
+
+    #[laravel::test(app = with_a_failing_context)]
+    async fn lamport_work_stops_when_every_context_it_works_fails(app: Application) {
+        app.command("lamport:work --context archive")
+            .await
+            .assert_failed()
+            .assert_error_output_contains("archive: ");
     }
 
     #[laravel::test(app = one_attempt)]

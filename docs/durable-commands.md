@@ -115,7 +115,7 @@ A worker claims the command that has waited longest, runs it, and records how it
 <a name="queue-workers"></a>
 ### Queue workers
 
-On the PostgreSQL store, every queue worker (`queue:work`) of your application also works durable commands, so an application that runs one needs nothing more. Every three seconds, each worker works up to 100 commands from each declared context.
+On the PostgreSQL store, every queue worker (`queue:work`) of your application also works durable commands, so an application that runs one needs nothing more. Every three seconds, each worker works up to 100 commands from each declared context. A context whose database fails is logged and tried again on the next tick, and the other contexts are worked meanwhile.
 
 <a name="the-lamport-work-command"></a>
 ### The `lamport:work` command
@@ -134,7 +134,7 @@ It takes one command from each declared context in turn, so a busy context doesn
 | `--sleep 1` | Waits that many seconds when no command is available. Three by default |
 | `--stop-when-empty` | Exits once no command is available, instead of waiting |
 
-On Ctrl+C or `SIGTERM`, the worker finishes the command it is running and exits. If the database fails, it exits with status `1`, for the process manager to start it again. A command that fails doesn't stop the worker.
+On Ctrl+C or `SIGTERM`, the worker finishes the command it is running and exits. A command that fails doesn't stop the worker. If a context's database fails, the worker prints the error and goes on with the other contexts; once every context it works has failed in one round, it exits with status `1`, for the process manager to start it again. With `--stop-when-empty`, it also exits with status `1` when a context failed in its last round.
 
 <a name="working-from-code"></a>
 ### Working from code

@@ -51,20 +51,29 @@ async fn work(
     };
     loop {
         let mut idle = true;
-        // One command from each context in turn, so a busy context doesn't starve the others.
+        let mut failures = Vec::new();
+        // One command from each context in turn, so a busy context doesn't starve the others,
+        // and a failing one doesn't stop them.
         for context in &contexts {
-            if let Some(worked) = crate::work().context(context.as_str()).await? {
-                idle = false;
-                console.line(format!("{context} {}", describe(&worked)));
+            match crate::work().context(context.as_str()).await {
+                Ok(Some(worked)) => {
+                    idle = false;
+                    console.line(format!("{context} {}", describe(&worked)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    console.error(format!("{context}: {error}"));
+                    failures.push(error);
+                }
             }
             if shutdown.is_requested() {
                 return Ok(());
             }
         }
+        if failures.len() == contexts.len() || (idle && stop_when_empty) {
+            return failures.into_iter().next().map_or(Ok(()), |error| Err(error.into()));
+        }
         if idle {
-            if stop_when_empty {
-                return Ok(());
-            }
             task::select! {
                 () = task::sleep(Duration::from_secs(sleep)) => {}
                 () = shutdown.wait() => return Ok(()),
@@ -116,18 +125,28 @@ async fn retry(
 
 /// Works the inbox of every declared context, in a queue worker's tick.
 ///
+/// A context whose inbox fails is logged and left for the next tick, and the others are worked.
+///
 /// # Errors
 ///
-/// Returns an error if Lamport's config is not set, or the store fails.
+/// Returns an error if Lamport's config is not set, and the first context's error, after
+/// working the others, if the store fails.
 pub(crate) async fn tick() -> laravel::Result<()> {
+    let mut failed = None;
     for context in declared()? {
         for _ in 0..TICK_BATCH {
-            if crate::work().context(context.as_str()).await?.is_none() {
-                break;
+            match crate::work().context(context.as_str()).await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::error!(context = %context, error = %error, "working a context's durable commands failed");
+                    failed.get_or_insert(error);
+                    break;
+                }
             }
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), |error| Err(error.into()))
 }
 
 /// Returns the names of the contexts Lamport's config declares.
