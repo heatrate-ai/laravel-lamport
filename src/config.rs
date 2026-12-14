@@ -37,6 +37,9 @@ const DEFAULT_CONFLICT_RETRIES: u32 = 3;
 /// How many days append receipts are kept, unless configured.
 const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 
+/// How long a worker holds a durable command it claimed, in seconds, unless configured.
+const DEFAULT_COMMAND_LEASE_SECONDS: u64 = 60;
+
 /// Seconds in a day, for the receipt window.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -147,6 +150,9 @@ pub struct Lamport {
     pub conflict_retries: u32,
     /// How long append receipts are kept (`LAMPORT_RECEIPT_WINDOW`, in days, by default 7).
     pub receipt_window: Duration,
+    /// How long a worker holds a durable command it claimed before another may claim it again
+    /// (`LAMPORT_COMMAND_LEASE`, in seconds, by default 60). Keep it longer than a command runs.
+    pub command_lease: Duration,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -169,6 +175,10 @@ impl Lamport {
             store: env.get("LAMPORT_STORE").unwrap_or(StoreKind::Postgres),
             conflict_retries: env.get("LAMPORT_CONFLICT_RETRIES").unwrap_or(DEFAULT_CONFLICT_RETRIES),
             receipt_window: Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY)),
+            command_lease: Duration::from_secs(
+                env.get("LAMPORT_COMMAND_LEASE")
+                    .unwrap_or(DEFAULT_COMMAND_LEASE_SECONDS),
+            ),
             contexts: BTreeMap::from([(default_context.clone(), tables)]),
             default_context,
         }

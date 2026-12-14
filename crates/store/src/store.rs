@@ -8,8 +8,8 @@ use std::time::Duration;
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
-    Append, AppendId, Appended, Claimed, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result, Selection,
-    Submitted,
+    Append, AppendId, Appended, Attempted, Claimed, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result,
+    Selection, Submitted,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -233,6 +233,45 @@ impl Store {
             )),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::claim(tables(contexts, context)?, lease).await,
+        }
+    }
+
+    /// Runs `attempt` at the claimed command `claimed` of `context`, and marks it done in the same
+    /// transaction.
+    ///
+    /// The transaction is on the context's connection, and what `attempt` writes through this
+    /// store joins it, so the command's events and its completion commit together or not at
+    /// all. The command is marked done only where its id and attempts still match the claim: if
+    /// its lease ran out and another worker claimed it again, everything rolls back, and that
+    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
+    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.complete", skip_all, fields(context = %context, command = %claimed.id))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn complete<T, E>(
+        &self,
+        context: &ContextName,
+        claimed: &Claimed,
+        attempt: impl AsyncFnOnce() -> std::result::Result<T, E>,
+    ) -> Result<Attempted<T, E>> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
         }
     }
 

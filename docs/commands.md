@@ -157,6 +157,8 @@ Application::configure()
 
 The application refuses to boot if two registered commands share a `NAME`.
 
+A durable command, one submitted to the inbox with `lamport::submit` and run later by a worker, is registered with `add_durable` instead, and derives `Serialize` and `Deserialize`: the inbox keeps its fields as JSON, and the worker runs it by its `NAME`.
+
 <a name="running-commands"></a>
 ## Running commands
 

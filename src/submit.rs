@@ -70,11 +70,11 @@ where
             let registered = laravel::container::resolve::<Commands>()
                 .await
                 .map_err(|error| SubmitError::Failed(Error::Internal(format!("the command registry: {error}"))))?
-                .contains::<C>();
+                .is_durable::<C>();
             if !registered {
                 return Err(SubmitError::Failed(Error::Invalid(format!(
-                    "the command `{}` is not registered, so no worker could run it: add it with \
-                     `app.lamport_commands().add::<{}>()`",
+                    "the command `{}` is not registered as durable, so no worker could run it: add it with \
+                     `app.lamport_commands().add_durable::<{}>()`",
                     C::NAME,
                     std::any::type_name::<C>()
                 ))));

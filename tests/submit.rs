@@ -19,7 +19,7 @@ struct Enrolled {
 }
 
 /// Enrolls a student, durably.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -56,7 +56,7 @@ impl Command for Enroll {
     }
 }
 
-/// A command no application registered.
+/// A command registered, but not as durable.
 #[derive(Debug, Serialize)]
 struct Forgotten;
 
@@ -78,14 +78,14 @@ impl Command for Forgotten {
     }
 }
 
-/// Installs Lamport in `builder`, with `Enroll` registered and the context `billing` declared.
+/// Installs Lamport in `builder`, with `Enroll` registered as durable and the context `billing` declared.
 pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
     builder
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
         })
         .with_services(|app| {
-            app.lamport_commands().add::<Enroll>();
+            app.lamport_commands().add_durable::<Enroll>().add::<Forgotten>();
         })
         .with_config(|config, env| {
             config.section_mut::<Lamport>().add_context(env, "billing");
@@ -111,12 +111,12 @@ async fn the_memory_store_has_no_inbox(_app: Application) {
 }
 
 #[laravel::test(app = in_memory)]
-async fn a_command_no_worker_could_run_is_refused(_app: Application) {
+async fn a_command_not_registered_as_durable_is_refused(_app: Application) {
     let submitted = lamport::submit(Forgotten, "req-1").await;
 
     assert!(
         matches!(&submitted, Err(SubmitError::Failed(Error::Invalid(message)))
-            if message.starts_with("the command `Forgotten` is not registered")),
+            if message.starts_with("the command `Forgotten` is not registered as durable")),
         "{submitted:?}"
     );
 }

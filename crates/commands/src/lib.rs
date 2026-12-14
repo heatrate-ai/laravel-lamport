@@ -14,7 +14,9 @@
 mod execute;
 mod registry;
 mod submit;
+mod work;
 
 pub use execute::{CommandError, Executed, execute};
 pub use registry::{Commands, RegistersCommands};
 pub use submit::SubmitError;
+pub use work::{Worked, work};

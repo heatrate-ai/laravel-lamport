@@ -11,7 +11,9 @@
 
 use std::time::Duration;
 
-use lamport_core::{Claimed, CommandId, CommandName, CommandStatus, Error, NewCommand, Payload, Result, Submitted};
+use lamport_core::{
+    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, Error, NewCommand, Payload, Result, Submitted,
+};
 
 use super::ContextTables;
 use super::statement::{Statement, connection, storage};
@@ -127,23 +129,81 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
                LIMIT 1
                FOR UPDATE SKIP LOCKED
            )
-           RETURNING id, name, payload::text, attempts"#,
+           RETURNING id, idempotency_key, name, payload::text, attempts"#,
         commands = tables.commands
     );
     let claimed = claim
         .on(&connection(tables)?)
-        .select_one_as::<(i64, String, String, i32)>()
+        .select_one_as::<(i64, String, String, String, i32)>()
         .await
         .map_err(storage)?;
-    let Some((id, name, payload, attempts)) = claimed else {
+    let Some((id, key, name, payload, attempts)) = claimed else {
         return Ok(None);
     };
     let attempts = u32::try_from(attempts)
         .map_err(|error| lamport_core::internal_err!("the command {id} has {attempts} attempts: {error}"))?;
     Ok(Some(Claimed {
         id: CommandId::new(id),
+        key: AppendId::new(key)?,
         name: CommandName::new(name)?,
         payload: Payload::from_json(payload)?,
         attempts,
     }))
+}
+
+/// Runs `attempt` in one transaction on the connection of `tables`, then marks `claimed` done in
+/// it where its id and attempts still match.
+///
+/// What the attempt writes on the connection joins the transaction, so it commits with the
+/// command marked done, or not at all: a failed attempt rolls back, and so does one whose lease
+/// another worker took over by claiming the command again.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn complete<T, E>(
+    tables: &ContextTables,
+    claimed: &Claimed,
+    attempt: impl AsyncFnOnce() -> std::result::Result<T, E>,
+) -> Result<Attempted<T, E>> {
+    // Why the transaction rolled back, when the attempt or the fence did it rather than the
+    // database.
+    let mut ended = None;
+    let slot = &mut ended;
+    let committed = connection(tables)?
+        .transaction(async move |tx| match attempt().await {
+            Err(error) => {
+                *slot = Some(Attempted::Failed(error));
+                Err(laravel::Error::msg("the attempt failed"))
+            }
+            Ok(value) => {
+                let done = done(tables, claimed).within(tx).statement().await?;
+                if done.rows_affected() == 1 {
+                    Ok(value)
+                } else {
+                    *slot = Some(Attempted::LeaseLost);
+                    Err(laravel::Error::msg("the attempt's lease was lost"))
+                }
+            }
+        })
+        .await;
+    match (committed, ended) {
+        (Ok(value), _) => Ok(Attempted::Done(value)),
+        (Err(_), Some(ended)) => Ok(ended),
+        (Err(error), None) => Err(storage(error)),
+    }
+}
+
+/// Builds the update that marks `claimed` done, where its id and attempts still match.
+fn done(tables: &ContextTables, claimed: &Claimed) -> Statement {
+    let mut done = Statement::default();
+    let now = done.timestamp(laravel::now());
+    let id = done.integer(claimed.id.value());
+    let attempts = done.integer(i64::from(claimed.attempts));
+    done.sql = format!(
+        r#"UPDATE "{}" SET status = 'done', locked_until = NULL, updated_at = {now}
+           WHERE id = {id} AND attempts = {attempts} AND status = 'pending'"#,
+        tables.commands
+    );
+    done
 }

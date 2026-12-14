@@ -133,10 +133,24 @@ pub struct Submitted {
 pub struct Claimed {
     /// The inbox's identifier for the command.
     pub id: CommandId,
+    /// The key the command was submitted under, which its append is made under at most once.
+    pub key: AppendId,
     /// The command's name, which it is run by.
     pub name: CommandName,
     /// The command's fields.
     pub payload: Payload,
     /// The attempt this claim is, counting from 1.
     pub attempts: u32,
+}
+
+/// How one attempt at a claimed command ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attempted<T, E> {
+    /// The attempt succeeded, and the command was marked done in the same transaction.
+    Done(T),
+    /// The attempt failed, and what it wrote was rolled back.
+    Failed(E),
+    /// The attempt succeeded, but its lease ran out and another worker claimed the command
+    /// again, so what it wrote was rolled back for that worker's attempt.
+    LeaseLost,
 }

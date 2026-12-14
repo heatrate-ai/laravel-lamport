@@ -15,6 +15,8 @@ doc = false
 lamport_core.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [lints]

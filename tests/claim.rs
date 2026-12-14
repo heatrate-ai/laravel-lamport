@@ -75,6 +75,7 @@ mod slow {
             claimed,
             Some(Claimed {
                 id,
+                key: AppendId::new("req-ada").unwrap(),
                 name: CommandName::new("Enroll").unwrap(),
                 payload: Payload::from_json(r#"{"course":"c1","student":"ada"}"#).unwrap(),
                 attempts: 1,
