@@ -110,6 +110,7 @@ The application refuses to boot, naming the problem, when:
 - a context's name or a table name breaks its rule,
 - two tables on one connection have the same name, in one context or two,
 - the default context is not declared, such as after changing `default_context` in code,
+- `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS` is `0`,
 - `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
 - two registered commands have the same name.
 

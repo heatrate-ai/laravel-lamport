@@ -86,6 +86,24 @@ async fn boot_refuses_a_table_two_contexts_claim() {
 }
 
 #[tokio::test]
+async fn boot_refuses_a_zero_command_lease_or_max_attempts() {
+    let lease = configure(&[("LAMPORT_STORE", "memory"), ("LAMPORT_COMMAND_LEASE", "0")]).create();
+    let attempts = configure(&[("LAMPORT_STORE", "memory"), ("LAMPORT_COMMAND_MAX_ATTEMPTS", "0")]).create();
+
+    let lease = boot_error(lease).await;
+    let attempts = boot_error(attempts).await;
+
+    assert!(
+        lease.contains("LAMPORT_COMMAND_LEASE must be at least one second"),
+        "{lease}"
+    );
+    assert!(
+        attempts.contains("LAMPORT_COMMAND_MAX_ATTEMPTS must be at least 1"),
+        "{attempts}"
+    );
+}
+
+#[tokio::test]
 async fn boot_refuses_a_default_context_that_is_not_declared() {
     let app = configure(&[("LAMPORT_STORE", "memory")])
         .with_config(|config, _| {

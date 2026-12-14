@@ -25,8 +25,9 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
 /// runs every three seconds. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
-/// declared, or the `postgres` store without the `database-postgres` feature. It also fails if
-/// two registered commands share a name.
+/// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
+/// without the `database-postgres` feature. It also fails if two registered commands share a
+/// name.
 ///
 /// # Examples
 ///
@@ -106,6 +107,17 @@ pub(crate) fn laravel_clock() -> SystemTime {
 /// Returns [`Error::Invalid`] for a config the store refuses, as [`LamportServiceProvider`]
 /// lists.
 fn build_store(config: &Lamport) -> Result<Store> {
+    // A zero lease fails every claim, and zero attempts makes every command dead unrun.
+    if config.command_lease.is_zero() {
+        return Err(Error::Invalid(
+            "LAMPORT_COMMAND_LEASE must be at least one second".to_owned(),
+        ));
+    }
+    if config.command_max_attempts == 0 {
+        return Err(Error::Invalid(
+            "LAMPORT_COMMAND_MAX_ATTEMPTS must be at least 1".to_owned(),
+        ));
+    }
     if !config.contexts.contains_key(&config.default_context) {
         return Err(Error::Invalid(format!(
             "the default context `{}` is not declared",
