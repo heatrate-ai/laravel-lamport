@@ -11,8 +11,8 @@ readme.workspace = true
 # Only what a build needs: the internal crates are published on their own, and the guides are
 # linked from the README on GitHub.
 include = ["/src", "/README.md", "/LICENSE.md", "/UPGRADE.md"]
-keywords = ["laravel", "event-sourcing", "dcb", "postgres"]
-categories = ["database", "web-programming"]
+keywords.workspace = true
+categories.workspace = true
 # Integration tests are grouped into `tests/suite_*.rs` binaries, declared as `[[test]]` targets.
 autotests = false
 
@@ -94,6 +94,8 @@ repository = "https://github.com/heatrate-ai/laravel-lamport"
 # The internal crates have no documentation of their own: `laravel-lamport` documents everything they define.
 documentation = "https://docs.rs/laravel-lamport"
 readme = "README.md"
+keywords = ["laravel", "event-sourcing", "dcb", "postgres"]
+categories = ["database", "web-programming"]
 
 [workspace.dependencies]
 # Internal crates, pinned exactly: they are published and versioned together.
@@ -161,7 +163,7 @@ unnecessary_safety_comment = "warn"
 unnecessary_safety_doc = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
-# rusty-dev: unsafe hygiene, and no unfinished or debugging code.
+# Unsafe hygiene, and no unfinished or debugging code.
 dbg_macro = "warn"
 missing_safety_doc = "deny"
 multiple_unsafe_ops_per_block = "deny"
@@ -171,8 +173,6 @@ undocumented_unsafe_blocks = "deny"
 literal_string_with_formatting_args = "allow"
 # Laravel for Rust's dependency tree carries duplicate versions this workspace cannot unify.
 multiple_crate_versions = "allow"
-# The repository URL is not decided yet; restore this lint before the first publish (../PLAN.md).
-cargo_common_metadata = "allow"
 
 [profile.dev]
 # Line tables keep panic and backtrace locations while builds stay fast (as Laravel for Rust does).

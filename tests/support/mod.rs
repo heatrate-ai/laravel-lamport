@@ -31,8 +31,8 @@ laravel::db::migrations!(fn migrations = "tests/database/migrations");
 
 /// Returns the test application: the package's migrations on a `PostgreSQL` test database.
 ///
-/// The server is `LAMPORT_TEST_DATABASE_URL`, by default the demo's (`compose.yaml` in
-/// `../laravel-lamport-demo`). Each test borrows a copy of the database and never commits.
+/// The server is `LAMPORT_TEST_DATABASE_URL`, by default PostgreSQL on `127.0.0.1:5433`. Each
+/// test borrows a copy of the database and never commits.
 pub fn configure() -> laravel::foundation::ApplicationBuilder {
     let url = database_url("lamport_test");
     laravel::Application::configure()

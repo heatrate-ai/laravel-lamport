@@ -1,7 +1,6 @@
 # The gate from CLAUDE.md, every cargo command `--locked`. The package builds against Laravel for
-# Rust by path (D28), so the framework is checked out next to it at the commit Cargo.lock was
-# built with; bump FRAMEWORK_REF together with ../rust-framework. The demo app has no remote and
-# stays out of CI (D47).
+# Rust by path, so the framework is checked out next to it at FRAMEWORK_REF, the commit Cargo.lock
+# was built with.
 name: CI
 
 on:

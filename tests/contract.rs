@@ -1,6 +1,6 @@
 //! The contract every engine keeps, written once against [`Store`] and run on each engine.
 //!
-//! The cases follow the store contract of `../lamport` (`crates/lamport-persistence/tests/store.rs`).
+//! The cases follow the store contract of the Lamport server's persistence layer.
 
 use lamport::{
     Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position,
