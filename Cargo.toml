@@ -86,6 +86,8 @@ laravel-lamport = { path = ".", features = ["database-postgres", "failure_inject
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# The workbench's `start` runs its PostgreSQL in a container.
+testcontainers.workspace = true
 tokio.workspace = true
 trybuild.workspace = true
 
@@ -130,6 +132,7 @@ proc-macro2 = "1"
 quote = "1"
 syn = "2"
 thiserror = "2"
+testcontainers = { version = "0.29", default-features = false }
 trybuild = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"

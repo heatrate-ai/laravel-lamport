@@ -11,6 +11,7 @@ use crate::workbench::commands::{DefineCourse, Subscribe};
 use crate::workbench::processors::CourseRoster;
 
 pub mod commands;
+pub mod console;
 pub mod events;
 pub mod http;
 pub mod processors;
@@ -27,6 +28,9 @@ pub fn configure() -> ApplicationBuilder {
         .with_services(|app| {
             app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
             app.lamport_processors().add(CourseRoster);
+        })
+        .with_commands(|commands, _| {
+            commands.discover(env!("CARGO_CRATE_NAME"));
         })
         .with_migrations(migrations())
         .with_routing(|routing, _| {

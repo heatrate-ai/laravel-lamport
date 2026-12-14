@@ -45,14 +45,14 @@ help: the trait `for<'de> lamport::__private::serde::Deserialize<'de>` is not im
 1 | struct Room {
   | ^^^^^^^^^^^
   = help: the following other types implement trait `lamport::__private::serde::Deserialize<'de>`:
-            &'a Path
-            &'a [u8]
-            &'a serde_json::raw::RawValue
-            &'a str
-            ()
-            (T,)
-            (T0, T1)
-            (T0, T1, T2)
+            `&'a Path` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a [u8]` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a serde_json::raw::RawValue` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a str` implements `lamport::__private::serde::Deserialize<'de>`
+            `()` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T,)` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T0, T1)` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T0, T1, T2)` implements `lamport::__private::serde::Deserialize<'de>`
           and $N others
   = note: required for `Room` to implement `lamport::__private::serde::de::DeserializeOwned`
 note: required by a bound in `lamport::__private::Writer::field`
@@ -73,14 +73,14 @@ help: the trait `for<'de> lamport::__private::serde::Deserialize<'de>` is not im
 1 | struct Room {
   | ^^^^^^^^^^^
   = help: the following other types implement trait `lamport::__private::serde::Deserialize<'de>`:
-            &'a Path
-            &'a [u8]
-            &'a serde_json::raw::RawValue
-            &'a str
-            ()
-            (T,)
-            (T0, T1)
-            (T0, T1, T2)
+            `&'a Path` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a [u8]` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a serde_json::raw::RawValue` implements `lamport::__private::serde::Deserialize<'de>`
+            `&'a str` implements `lamport::__private::serde::Deserialize<'de>`
+            `()` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T,)` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T0, T1)` implements `lamport::__private::serde::Deserialize<'de>`
+            `(T0, T1, T2)` implements `lamport::__private::serde::Deserialize<'de>`
           and $N others
   = note: required for `Room` to implement `lamport::__private::serde::de::DeserializeOwned`
 note: required by a bound in `lamport::__private::Reader::<'a>::field`

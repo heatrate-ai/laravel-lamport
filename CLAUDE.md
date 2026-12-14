@@ -22,7 +22,8 @@ Laravel for Rust's layout:
   `tests/database/migrations/`. Guides live in `docs/`, one per topic.
 - `workbench/` is the smallest application that uses the package, as in Laravel's own packages. It
   is the Cargo example `workbench`, and a module that `tests/suite_workbench.rs` includes as
-  `crate::workbench`; it is never published. Add to it only what a test over HTTP needs.
+  `crate::workbench`; it is never published. Add to it only what a test over HTTP needs; the commands
+  in `workbench/app/console` are for trying it by hand.
 - SQL appears only in the PostgreSQL modules.
 
 Laravel for Rust is a path dependency on `../rust-framework` until a crates.io release has what
@@ -31,18 +32,24 @@ the package uses. CI checks the framework out beside the package at `FRAMEWORK_R
 
 ## The workbench
 
-Start PostgreSQL once, then create the workbench's tables and serve it. `cargo workbench` takes
-any console command, such as `queue:work` or `lamport:replay CourseRoster`:
+One command starts everything: a new PostgreSQL in Docker, the migrations, the server on port 8000,
+and a queue worker. Ctrl+C ends them all and removes the database:
 
 ```bash
-docker compose up -d
+cargo workbench start
 ```
+
+While it runs, send the requests of `workbench/api.http` from your editor, or race 200 students for
+10 seats over HTTP:
+
 ```bash
-cargo workbench migrate --force
+cargo workbench race
 ```
-```bash
-cargo workbench serve
-```
+
+`cargo workbench` also takes any other console command, such as `lamport:replay CourseRoster`. Those
+use the server of `compose.yaml`, so for the database of `start`, set the `DATABASE_URL` it prints.
+To keep the data between runs, start that server with `docker compose up -d`, then run
+`migrate --force`, `serve`, and `queue:work` yourself.
 
 It needs no `.env`: `workbench/main.rs` holds its settings, and a variable set in the shell wins.
 
@@ -55,7 +62,9 @@ It needs no `.env`: `workbench/main.rs` holds its settings, and a variable set i
   copy of the database.
 - The end-to-end layer is the suite `workbench`: whatever a user can reach through the package
   gets a test over HTTP in `tests/http_<topic>.rs`, written once and run on both stores, with the
-  PostgreSQL half under `slow`.
+  PostgreSQL half under `slow`. To run this suite alone, with the server of `compose.yaml` up:
+  `cargo nextest run --profile ci --test workbench`. The tests of `start` need Docker too: they
+  start a container of their own.
 
 ## The gate
 
