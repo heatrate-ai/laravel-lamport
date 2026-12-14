@@ -35,9 +35,8 @@ pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 /// ```
 /// use lamport::testing::Scenario;
 /// use lamport::{Command, Criterion, EventName, Events, StoredEvent, Tag};
-/// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Serialize, Deserialize, lamport::Event)]
+/// #[derive(lamport::Event)]
 /// struct CourseDefined {
 ///     #[tag]
 ///     course: String,

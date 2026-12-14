@@ -701,11 +701,21 @@ than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows
       kinds is written byte for byte as serde wrote it and its stored payload decodes, keys in
       any order and unknown keys too; trybuild also: `#[serde(..)]` on a field, two fields under
       one key, a field type without serde.
-- [ ] **6.3 The `Durable` trait and `#[derive(Durable)]`.** `add_durable::<C>()` needs
+- [x] **6.3 The `Durable` trait and `#[derive(Durable)]`.** `add_durable::<C>()` needs
       `Command + Durable`, with a `diagnostic::on_unimplemented` note to add the derive; the
       inbox stores and the worker reads the command through it, with the same `rename` and
       `default`. *Tests:* inbox rows written by the Phase 5 code decode; a command waiting in the
       inbox reads a field added later; trybuild: `add_durable` of a command without `Durable`.
+      `Durable: Command + Sized` with `encode` and `decode`; `NewCommand::from_command` stores
+      what `encode` writes, and the worker prefixes a decode error with the command's name. The
+      derive shares the Event derive's field code, names errors by `Command::NAME`, and takes no
+      struct-level `#[lamport(..)]`. `lamport::submit` needs `Durable` too. *Tests*
+      (`tests/command_payloads.rs`): `Enroll` and the field-less `Refuse` are written byte for
+      byte as serde wrote them, and rows stored that way still run; a row that does not fit fails
+      naming the field, not its value; trybuild also: an enum, a tuple struct, `#[lamport(..)]`
+      on the struct, `#[serde(..)]` on a field, a `Durable` type without `Command`. The demo's
+      `Subscribe` derives `Durable` instead of serde, and two guides lost advice that no longer
+      compiles (`#[serde(default)]`, serde derives on a durable command).
 - [ ] **6.4 `#[lamport::event]` and `#[lamport::command]`.** Each derives `Debug` and `Clone`
       with `Event` or `Durable`, keeps `#[tag]` and `#[lamport(...)]`, and documents its
       expansion. *Tests* (trybuild): the expansions compile with other derives beside them; a

@@ -89,7 +89,7 @@ if let Some(defined) = event.decode::<CourseDefined>()? {
 }
 ```
 
-`decode` returns `None` for an event stored under another name, so a command that selects several kinds of event tries each in turn. It fails if the payload doesn't fit the type, such as after a field was removed from a struct whose stored events still need it. Add new fields with `#[serde(default)]` so that events stored before them still decode.
+`decode` returns `None` for an event stored under another name, so a command that selects several kinds of event tries each in turn. It fails if the payload doesn't fit the type, such as after a field was removed from a struct whose stored events still need it. Make a new field an `Option`, or mark it `#[lamport(default)]`, so that events stored before it still decode; `#[lamport(rename = "...")]` keeps a renamed field reading its stored key.
 
 Errors never quote an event's payload, which may hold personal data: a decoding error names the event and its position and says where the payload went wrong, but not what it holds.
 

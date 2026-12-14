@@ -7,10 +7,9 @@ use lamport::{
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use serde::{Deserialize, Serialize};
 
 /// A student enrolled in a course.
-#[derive(Serialize, Deserialize, lamport::Event)]
+#[derive(lamport::Event)]
 struct Enrolled {
     #[tag]
     course: String,
@@ -19,7 +18,7 @@ struct Enrolled {
 }
 
 /// Enrolls a student, durably.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Durable)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -57,7 +56,7 @@ impl Command for Enroll {
 }
 
 /// Refuses, always: the course is full.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Durable)]
 pub struct Refuse;
 
 impl Command for Refuse {
@@ -79,7 +78,7 @@ impl Command for Refuse {
 }
 
 /// Fails, always, before it reads: its criteria break a rule.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Durable)]
 pub struct Broken;
 
 impl Command for Broken {
@@ -101,7 +100,7 @@ impl Command for Broken {
 }
 
 /// A command registered, but not as durable.
-#[derive(Debug, Serialize)]
+#[derive(Debug, lamport::Durable)]
 struct Forgotten;
 
 impl Command for Forgotten {
@@ -133,6 +132,7 @@ pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
                 .add_durable::<Enroll>()
                 .add_durable::<Refuse>()
                 .add_durable::<Broken>()
+                .add_durable::<crate::command_payloads::Remind>()
                 .add::<Forgotten>();
         })
         .with_config(|config, env| {

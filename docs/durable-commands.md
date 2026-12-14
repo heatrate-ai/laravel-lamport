@@ -25,12 +25,10 @@ Lamport runs each durable command exactly once, even when a worker stops partway
 <a name="writing-durable-commands"></a>
 ## Writing durable commands
 
-A durable command is an ordinary [command](commands.md#writing-commands) that also derives serde's `Serialize` and `Deserialize`, because the inbox keeps its fields as JSON until a worker runs it:
+A durable command is an ordinary [command](commands.md#writing-commands) that also derives `lamport::Durable`, because the inbox keeps its fields as JSON until a worker runs it. The derive writes one key per field; each field's type needs serde's `Serialize` and `Deserialize`:
 
 ```rust
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, lamport::Durable)]
 pub struct Subscribe {
     pub course: String,
     pub student: String,
@@ -103,7 +101,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
 | `Invalid(error)` | The key broke the [rule for names](events.md#tags), or was submitted before for another command: another name or other field values | `422` |
-| `Failed(error)` | The store failed, the command didn't serialize or isn't registered with `add_durable`, the context isn't declared, or the submission was awaited outside the application | `500` |
+| `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_durable`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.
 

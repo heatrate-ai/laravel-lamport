@@ -3,11 +3,9 @@
 use std::any::{TypeId, type_name};
 use std::pin::Pin;
 
-use lamport_core::{Command, ContextName, Error, Payload, Result};
+use lamport_core::{Command, ContextName, Durable, Error, Payload, Result};
 use lamport_store::Store;
 use laravel::container::Registrar;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::execute::{CommandError, Executed, execute};
 
@@ -55,10 +53,11 @@ impl Commands {
     }
 
     /// Registers the command `C` as durable: `lamport::submit` accepts it, and a worker runs it
-    /// from its name and its JSON payload. Registering a command again keeps it once.
+    /// from its name and the payload its [`Durable`] impl wrote. Registering a command again keeps
+    /// it once.
     pub fn add_durable<C>(&mut self) -> &mut Self
     where
-        C: Command + Serialize + DeserializeOwned + Send + Sync + 'static,
+        C: Durable + Send + Sync + 'static,
     {
         self.register::<C>(Some(run::<C>))
     }
@@ -140,22 +139,22 @@ impl RegistersCommands for Registrar {
     }
 }
 
-/// Runs the durable command `C` from its JSON payload.
+/// Runs the durable command `C` from the payload its [`Durable`] impl wrote.
 ///
 /// The run appends without a receipt: the transaction that marks the command done makes it
 /// once, and the command's idempotency key may hold a receipt of another command's run.
 fn run<'a, C>(store: &'a Store, context: &'a ContextName, retries: u32, payload: &'a Payload) -> Ran<'a>
 where
-    C: Command + DeserializeOwned + Send + Sync + 'static,
+    C: Durable + Send + Sync + 'static,
 {
     Box::pin(async move {
-        // The error's text is left out: it may quote the payload.
-        let command: C = serde_json::from_str(payload.as_json()).map_err(|error| {
-            CommandError::Failed(Error::Invalid(format!(
-                "the command `{}` does not decode from its payload ({:?} error)",
-                C::NAME,
-                error.classify()
-            )))
+        let command = C::decode(payload).map_err(|error| {
+            CommandError::Failed(match error {
+                Error::Invalid(message) => {
+                    Error::Invalid(format!("the command `{}` does not decode: {message}", C::NAME))
+                }
+                other => other,
+            })
         })?;
         execute(store, context, retries, &command, None)
             .await

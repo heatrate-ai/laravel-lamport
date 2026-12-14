@@ -40,7 +40,7 @@ pub mod __private {
     pub use crate::fields::{Reader, Writer};
 }
 pub use inbox::{
-    Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
+    Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Durable, Failure, NewCommand, Submitted, SubmittedCommand,
 };
 pub use memory::{MemoryEngine, Selection};
 pub use names::{AppendId, CommandName, ContextName, EventName, Position, ProcessorName, Tag, TagKey, TagValue};

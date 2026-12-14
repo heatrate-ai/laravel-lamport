@@ -4,9 +4,6 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
-
-use crate::event::category;
 use crate::{AppendId, Command, CommandName, Error, Payload, Result};
 
 /// The identifier the inbox gives a submitted command.
@@ -95,23 +92,77 @@ impl NewCommand {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if the
-    /// command does not serialize to JSON.
-    pub fn from_command<C: Command + Serialize>(command: &C, key: AppendId) -> Result<Self> {
-        let name = CommandName::new(C::NAME)?;
-        // The error's text is left out: it may quote the command's data.
-        let json = serde_json::to_string(command).map_err(|error| {
-            Error::Invalid(format!(
-                "the command `{name}` does not serialize to JSON ({})",
-                category(&error)
-            ))
-        })?;
+    /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if its
+    /// [`encode`](Durable::encode) fails.
+    pub fn from_command<C: Durable>(command: &C, key: AppendId) -> Result<Self> {
         Ok(Self {
             key,
-            name,
-            payload: Payload::from_json(json)?,
+            name: CommandName::new(C::NAME)?,
+            payload: command.encode()?,
         })
     }
+}
+
+/// A command the inbox can keep: it writes itself as a payload and reads itself back.
+///
+/// [`lamport::submit`] stores a durable command's payload, and a worker reads it back to run the
+/// command, perhaps after a later release changed the type. `#[derive(Durable)]` writes both,
+/// one JSON key per field, as `#[derive(Event)]` does for events; by hand, any JSON will do.
+/// `Commands::add_durable` registers only commands that implement it.
+///
+/// [`lamport::submit`]: https://docs.rs/laravel-lamport/latest/lamport/fn.submit.html
+///
+/// # Examples
+///
+/// ```
+/// use lamport::{Durable, Error, Payload};
+///
+/// struct Subscribe {
+///     course: String,
+/// }
+/// # impl lamport::Command for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+///
+/// impl Durable for Subscribe {
+///     fn encode(&self) -> lamport::Result<Payload> {
+///         Payload::from_json(serde_json::json!({ "course": self.course }).to_string())
+///     }
+///
+///     fn decode(payload: &Payload) -> lamport::Result<Self> {
+///         let value: serde_json::Value =
+///             serde_json::from_str(payload.as_json()).map_err(|_quotes_it| Error::Invalid("not JSON".into()))?;
+///         let course = value["course"].as_str().ok_or_else(|| Error::Invalid("no course".into()))?;
+///         Ok(Self { course: course.to_owned() })
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be kept in Lamport's inbox",
+    label = "not `lamport::Durable`",
+    note = "add `#[derive(lamport::Durable)]` to `{Self}`"
+)]
+pub trait Durable: Command + Sized {
+    /// Returns the command as the inbox keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the command cannot be written as JSON. The message never
+    /// quotes the command's data.
+    fn encode(&self) -> Result<Payload>;
+
+    /// Returns the command that `payload` holds, as [`encode`](Durable::encode) wrote it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the payload does not fit the command. The message names
+    /// where in the payload, never what it holds.
+    fn decode(payload: &Payload) -> Result<Self>;
 }
 
 /// What submitting a command did: the inbox's identifier for it, and where it stands.

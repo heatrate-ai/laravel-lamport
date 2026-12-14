@@ -1,4 +1,5 @@
-//! What `#[derive(Event)]` writes and reads a payload with: one JSON object, one key per field.
+//! What `#[derive(Event)]` and `#[derive(Durable)]` write and read a payload with: one JSON
+//! object, one key per field.
 
 use std::collections::HashMap;
 
@@ -9,19 +10,19 @@ use serde_json::value::RawValue;
 use crate::event::{Payload, category};
 use crate::{Error, Result};
 
-/// Writes an event's payload as a JSON object, one field at a time, in the order given.
+/// Writes an event's or a command's payload as a JSON object, one field at a time, in the order given.
 #[derive(Debug)]
 pub struct Writer {
-    event: &'static str,
+    name: &'static str,
     json: String,
 }
 
 impl Writer {
-    /// Returns a writer for a payload of the event named `event`.
+    /// Returns a writer for a payload of the event or command named `name`.
     #[must_use]
-    pub fn new(event: &'static str) -> Self {
+    pub fn new(name: &'static str) -> Self {
         Self {
-            event,
+            name,
             json: String::from("{"),
         }
     }
@@ -31,12 +32,12 @@ impl Writer {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] naming the field if `value` does not serialize to JSON, without
-    /// the error's text, which may quote the event's data.
+    /// the error's text, which may quote its data.
     pub fn field<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<()> {
         let invalid = |error: &serde_json::Error| {
             Error::Invalid(format!(
-                "the field `{key}` of the event `{}` does not serialize to JSON ({})",
-                self.event,
+                "the field `{key}` of `{}` does not serialize to JSON ({})",
+                self.name,
                 category(error)
             ))
         };
@@ -59,25 +60,25 @@ impl Writer {
     }
 }
 
-/// Reads an event's fields from its payload, a JSON object, one key at a time.
+/// Reads an event's or a command's fields from its payload, a JSON object, one key at a time.
 #[derive(Debug)]
 pub struct Reader<'a> {
-    event: &'static str,
+    name: &'static str,
     fields: HashMap<String, &'a RawValue>,
 }
 
 impl<'a> Reader<'a> {
-    /// Returns a reader of `payload`, a payload of the event named `event`.
+    /// Returns a reader of `payload`, a payload of the event or command named `name`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if the payload is not a JSON object. A payload is always one
     /// JSON value, so that is the only way it can fail, and the error's text, which may quote the
     /// payload, is left out.
-    pub fn new(event: &'static str, payload: &'a Payload) -> Result<Self> {
+    pub fn new(name: &'static str, payload: &'a Payload) -> Result<Self> {
         let fields = serde_json::from_str(payload.as_json())
-            .map_err(|_quotes_the_payload| Error::Invalid(format!("the payload of `{event}` is not a JSON object")))?;
-        Ok(Self { event, fields })
+            .map_err(|_quotes_the_payload| Error::Invalid(format!("the payload of `{name}` is not a JSON object")))?;
+        Ok(Self { name, fields })
     }
 
     /// Returns the field stored under `key`; a missing key reads as `None` for an `Option`.
@@ -90,7 +91,7 @@ impl<'a> Reader<'a> {
         match self.fields.get(key) {
             Some(value) => self.parse(key, value),
             None => T::deserialize(Missing)
-                .map_err(|_missing| Error::Invalid(format!("the field `{key}` of `{}` is missing", self.event))),
+                .map_err(|_missing| Error::Invalid(format!("the field `{key}` of `{}` is missing", self.name))),
         }
     }
 
@@ -115,7 +116,7 @@ impl<'a> Reader<'a> {
         serde_json::from_str(value.get()).map_err(|error| {
             Error::Invalid(format!(
                 "the field `{key}` of `{}` does not fit its type ({} error)",
-                self.event,
+                self.name,
                 category(&error)
             ))
         })
