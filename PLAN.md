@@ -657,8 +657,11 @@ Goal: read models that track their position, update exactly once, and can be rep
       applies each event once; a worker stopped in its second batch keeps the first, and the
       next run applies the rest. Both fail against a batch that commits its checkpoint before
       applying.
-- [ ] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
-      HTTP test that replay gives the same result.
+- [x] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
+      HTTP test that replay gives the same result. `CourseRoster` keeps `course_roster` (a
+      migration of the demo) from `StudentSubscribed`; `GET /api/courses/{course}/roster` lists
+      a course's students in order. *Tests* (demo `tests/roster.rs`, on the fake and on
+      PostgreSQL): the roster is empty until `project`, then exact; after `replay`, the same.
 - [ ] **5.8 Guide:** `docs/processors.md`.
 
 **Exit:** replay equals incremental processing on both stores; the crash test passes.
