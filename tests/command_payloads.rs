@@ -62,7 +62,8 @@ async fn a_field_less_row_stored_before_still_runs(app: Application) {
 }
 
 /// What [`Remind`] appends, showing the fields it was run with.
-#[derive(Debug, PartialEq, lamport::Event)]
+#[lamport::event]
+#[derive(PartialEq)]
 struct Reminded {
     #[tag]
     student: String,
@@ -72,7 +73,7 @@ struct Reminded {
 
 /// A command whose rows were stored as `{"student":..}`, before a field was renamed and two
 /// were added.
-#[derive(Debug, lamport::DurableCommand)]
+#[lamport::command]
 pub struct Remind {
     #[lamport(rename = "student")]
     learner: String,

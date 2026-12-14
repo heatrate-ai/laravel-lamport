@@ -50,7 +50,7 @@ pub use lamport_core::{
     Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
-pub use lamport_macros::{DurableCommand, Event};
+pub use lamport_macros::{DurableCommand, Event, command, event};
 #[doc(inline)]
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]

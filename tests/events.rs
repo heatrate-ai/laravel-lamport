@@ -251,4 +251,12 @@ mod slow {
     fn the_derive_refuses_what_it_cannot_express() {
         trybuild::TestCases::new().compile_fail("tests/ui/derive/*.rs");
     }
+
+    /// Compiles each case with cargo, so it runs with the slow tests.
+    #[test]
+    fn the_attributes_derive_debug_and_clone_and_refuse_what_they_derive_themselves() {
+        let cases = trybuild::TestCases::new();
+        cases.pass("tests/ui/attributes/pass/*.rs");
+        cases.compile_fail("tests/ui/attributes/*.rs");
+    }
 }

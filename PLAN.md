@@ -716,12 +716,21 @@ than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows
       on the struct, `#[serde(..)]` on a field, a `DurableCommand` type without `Command`. The demo's
       `Subscribe` derives `DurableCommand` instead of serde, and two guides lost advice that no longer
       compiles (`#[serde(default)]`, serde derives on a durable command).
-- [ ] **6.4 `#[lamport::event]` and `#[lamport::command]`.** Each derives `Debug` and `Clone`
+- [x] **6.4 `#[lamport::event]` and `#[lamport::command]`.** Each derives `Debug` and `Clone`
       with `Event` or `DurableCommand`, keeps `#[tag]` and `#[lamport(...)]`, and documents its
       expansion. *Tests* (trybuild): the expansions compile with other derives beside them; a
       `Debug`, `Clone`, `Event`, or `DurableCommand` derive beside an attribute fails with "`#[lamport::event]`
       derives `Clone` itself; remove it"; enums, unions, and tuple structs are refused. A check
       that Lamport formats no event or command with `Debug` outside `lamport::testing`.
+      Each puts `#[derive(Debug, Clone, Event)]` (or `DurableCommand`) first among the struct's
+      attributes and takes no arguments. A derive written before the attribute is not seen by
+      it, so rustc refuses the pair as conflicting impls instead; the docs say to put it first.
+      `Execution`, `Submission`, and `TestCommandRun` show a command's name in `Debug`, not its
+      fields, and no longer need `C: Debug`. *Tests:* trybuild pass (`tests/ui/attributes/pass`)
+      runs the expansions beside `PartialEq`, `Eq`, and `Hash`; compile-fail for each refused
+      derive, an enum, a union, a tuple struct, arguments, and a function; the durable suite's
+      `Enroll` has no `Debug` and runs through `submit`, `work`, and `execute`, and its `Remind`
+      and `Reminded` use the attributes; `Debug` of a waiting command shows its name only.
 - [ ] **6.5 Guides.** `docs/events.md` (the attribute, the derive beneath it, field types that
       need serde, changing a stored event), `docs/commands.md`, `docs/durable-commands.md`
       (`#[lamport::command]`, changing a waiting command), `docs/testing.md`, and the README's

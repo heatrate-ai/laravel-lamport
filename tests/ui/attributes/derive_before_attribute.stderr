@@ -1,0 +1,7 @@
+error[E0119]: conflicting implementations of trait `Clone` for type `CourseDefined`
+ --> tests/ui/attributes/derive_before_attribute.rs:2:1
+  |
+1 | #[derive(Clone)]
+  |          ----- first implementation here
+2 | #[lamport::event]
+  | ^^^^^^^^^^^^^^^^^ conflicting implementation for `CourseDefined`

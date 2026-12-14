@@ -1,5 +1,6 @@
 //! `lamport::submit`: puts a durable command in the application's inbox, once per key.
 
+use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{Commands, SubmitError};
@@ -38,7 +39,6 @@ pub fn submit<C: DurableCommand>(command: C, key: impl Into<String>) -> Submissi
 }
 
 /// A durable command waiting to be submitted: [`submit`] returns it, and awaiting it submits.
-#[derive(Debug)]
 #[must_use = "a command is submitted only when awaited"]
 pub struct Submission<C> {
     command: C,
@@ -52,6 +52,17 @@ impl<C> Submission<C> {
     pub fn context(mut self, context: impl Into<String>) -> Self {
         self.context = Some(context.into());
         self
+    }
+}
+
+/// Shows the command's name, never its fields: they may hold personal data.
+impl<C: DurableCommand> fmt::Debug for Submission<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Submission")
+            .field("command", &format_args!("{}", C::NAME))
+            .field("key", &self.key)
+            .field("context", &self.context)
+            .finish()
     }
 }
 

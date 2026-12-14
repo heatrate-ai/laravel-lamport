@@ -1,0 +1,5 @@
+error: `#[lamport::event]` works on structs; make each variant an event type of its own
+ --> tests/ui/attributes/event_enum.rs:2:1
+  |
+2 | enum CourseEvent {
+  | ^^^^

@@ -1,0 +1,5 @@
+error: `#[lamport::event]` takes no arguments; name the event with `#[lamport(name = "...")]` below it
+ --> tests/ui/attributes/event_with_arguments.rs:1:18
+  |
+1 | #[lamport::event(name = "CourseOpened")]
+  |                  ^^^^

@@ -1,5 +1,6 @@
 //! `app.lamport_command(..)`: running one command in a test, and checking how it ended.
 
+use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{CommandError, Executed};
@@ -28,11 +29,19 @@ impl RunsCommands for Application {
 ///
 /// Await it to run the command in a fresh context of the application, and check how it ended
 /// on the [`CommandRunResult`]. A command that fails doesn't fail the test by itself.
-#[derive(Debug)]
 #[must_use = "a test command run does nothing unless awaited"]
 pub struct TestCommandRun<C> {
     application: Application,
     execution: Execution<C>,
+}
+
+impl<C: Command> fmt::Debug for TestCommandRun<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestCommandRun")
+            .field("application", &self.application)
+            .field("execution", &self.execution)
+            .finish()
+    }
 }
 
 impl<C> TestCommandRun<C> {

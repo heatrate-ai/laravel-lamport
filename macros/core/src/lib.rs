@@ -1,12 +1,13 @@
-//! The `Event` and `DurableCommand` derives of Lamport for Laravel. Applications use them as
-//! `lamport::Event` and `lamport::DurableCommand`.
+//! The derives and attributes of Lamport for Laravel. Applications use them as `lamport::Event`,
+//! `lamport::DurableCommand`, `#[lamport::event]`, and `#[lamport::command]`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, parse_macro_input};
+use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_input};
 
 /// Implements [`Event`](trait@lamport::Event) for a struct: its stored name, its tags, and its
 /// payload.
@@ -273,6 +274,172 @@ fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #body
         }
     })
+}
+
+/// Declares an event: derives `Debug`, `Clone`, and [`Event`](macro@Event) on a struct.
+///
+/// Put it first among the struct's attributes. The struct's `#[lamport(name = "...")]`, its
+/// fields' `#[tag]` and `#[lamport(..)]`, and every other derive stay as written; a `Debug`,
+/// `Clone`, or `Event` derive beside it is refused, since the attribute derives them itself. A
+/// struct whose fields cannot all derive `Debug` and `Clone` uses `#[derive(lamport::Event)]`
+/// instead.
+///
+/// The derived `Debug` shows the event's fields. Lamport itself never formats an event with it,
+/// outside the assertions of `lamport::testing`.
+///
+/// # Examples
+///
+/// ```
+/// #[lamport::event]
+/// #[derive(PartialEq)]
+/// struct CourseDefined {
+///     #[tag]
+///     course: String,
+///     capacity: u32,
+/// }
+/// ```
+///
+/// expands to
+///
+/// ```
+/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::Event)]
+/// #[derive(PartialEq)]
+/// struct CourseDefined {
+///     #[tag]
+///     course: String,
+///     capacity: u32,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
+    let declared = Declared {
+        attribute: "`#[lamport::event]`",
+        derive: quote!(::lamport::Event),
+        derived: &["Debug", "Clone", "Event"],
+        arguments: "name the event with `#[lamport(name = \"...\")]` below it",
+        shape: Shape {
+            derive: "`#[lamport::event]`",
+            tuple: "payload keys and tag keys come from field names",
+            enumeration: "make each variant an event type of its own",
+        },
+    };
+    declared
+        .expand(&args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares a command: derives `Debug`, `Clone`, and [`DurableCommand`](macro@DurableCommand) on
+/// a struct, so it can be run at once or registered with `add_command`.
+///
+/// Put it first among the struct's attributes, and implement `Command` for the struct as usual.
+/// The fields' `#[lamport(..)]` and every other derive stay as written; a `Debug`, `Clone`, or
+/// `DurableCommand` derive beside it is refused, since the attribute derives them itself. A
+/// command whose fields cannot all be stored, such as one holding a service handle, skips the
+/// attribute and implements `Command` alone.
+///
+/// The derived `Debug` shows the command's fields. Lamport itself never formats a command with
+/// it, outside the assertions of `lamport::testing`.
+///
+/// # Examples
+///
+/// ```
+/// #[lamport::command]
+/// struct Subscribe {
+///     course: String,
+///     student: String,
+/// }
+/// # impl lamport::Command for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// ```
+///
+/// expands to
+///
+/// ```
+/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::DurableCommand)]
+/// struct Subscribe {
+///     course: String,
+///     student: String,
+/// }
+/// # impl lamport::Command for Subscribe {
+/// #     const NAME: &'static str = "Subscribe";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+/// ```
+#[proc_macro_attribute]
+pub fn command(args: TokenStream, item: TokenStream) -> TokenStream {
+    let declared = Declared {
+        attribute: "`#[lamport::command]`",
+        derive: quote!(::lamport::DurableCommand),
+        derived: &["Debug", "Clone", "DurableCommand"],
+        arguments: "the command's name is its `Command::NAME`",
+        shape: Shape {
+            derive: "`#[lamport::command]`",
+            tuple: "payload keys come from field names",
+            enumeration: "make each variant a command of its own",
+        },
+    };
+    declared
+        .expand(&args.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// What one of the attributes derives, and what it refuses.
+struct Declared {
+    attribute: &'static str,
+    derive: TokenStream2,
+    derived: &'static [&'static str],
+    arguments: &'static str,
+    shape: Shape,
+}
+
+impl Declared {
+    /// Returns `item` with the attribute's derives put first among its attributes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error at arguments to the attribute, at an item that is not a struct with named
+    /// fields or none, or at a derive the attribute makes itself.
+    fn expand(&self, args: &TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+        let attribute = self.attribute;
+        if !args.is_empty() {
+            return Err(syn::Error::new(
+                args.span(),
+                format!("{attribute} takes no arguments; {}", self.arguments),
+            ));
+        }
+        let input: DeriveInput = syn::parse2(item)
+            .map_err(|error| syn::Error::new(error.span(), format!("{attribute} goes on a struct")))?;
+        self.shape.named_fields(&input)?;
+        for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
+            let paths = attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
+            for path in paths {
+                let Some(last) = path.segments.last() else { continue };
+                if let Some(derived) = self.derived.iter().find(|derived| last.ident == **derived) {
+                    return Err(syn::Error::new(
+                        last.ident.span(),
+                        format!("{attribute} derives `{derived}` itself; remove it"),
+                    ));
+                }
+            }
+        }
+        let derive = &self.derive;
+        Ok(quote! {
+            #[derive(::core::fmt::Debug, ::core::clone::Clone, #derive)]
+            #input
+        })
+    }
 }
 
 /// What a derive accepts: a struct with named fields, or none.

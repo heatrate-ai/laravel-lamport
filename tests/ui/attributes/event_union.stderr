@@ -1,0 +1,5 @@
+error: `#[lamport::event]` works on structs
+ --> tests/ui/attributes/event_union.rs:2:1
+  |
+2 | union Seats {
+  | ^^^^^

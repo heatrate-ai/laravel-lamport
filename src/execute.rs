@@ -1,5 +1,6 @@
 //! `lamport::execute`: runs a command in the application, on its store and its config.
 
+use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{CommandError, Executed};
@@ -39,7 +40,6 @@ pub fn execute<C: Command>(command: C) -> Execution<C> {
 }
 
 /// A command waiting to run: [`execute`] returns it, and awaiting it runs the command.
-#[derive(Debug)]
 #[must_use = "a command runs only when awaited"]
 pub struct Execution<C> {
     command: C,
@@ -65,6 +65,17 @@ impl<C> Execution<C> {
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
+    }
+}
+
+/// Shows the command's name, never its fields: they may hold personal data.
+impl<C: Command> fmt::Debug for Execution<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Execution")
+            .field("command", &format_args!("{}", C::NAME))
+            .field("context", &self.context)
+            .field("key", &self.key)
+            .finish()
     }
 }
 

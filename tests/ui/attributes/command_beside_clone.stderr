@@ -1,0 +1,5 @@
+error: `#[lamport::command]` derives `Clone` itself; remove it
+ --> tests/ui/attributes/command_beside_clone.rs:2:10
+  |
+2 | #[derive(Clone)]
+  |          ^^^^^

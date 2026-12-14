@@ -17,8 +17,9 @@ struct Enrolled {
     student: String,
 }
 
-/// Enrolls a student, durably.
-#[derive(Debug, lamport::DurableCommand)]
+/// Enrolls a student, durably. It has no `Debug`, so every path it runs through, `submit`,
+/// `work`, and `execute`, shows that Lamport never formats a command with it.
+#[derive(lamport::DurableCommand)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -171,6 +172,24 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
 #[laravel::test(app = in_memory)]
 async fn a_memory_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(app: Application) {
     a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(&*app.resolve::<lamport::Store>().await).await;
+}
+
+#[test]
+fn a_waiting_command_shows_its_name_in_debug_output_never_its_fields() {
+    let executing = format!("{:?}", lamport::execute(enroll("secret-ada")).idempotency_key("req-1"));
+    let submitting = format!(
+        "{:?}",
+        lamport::submit(enroll("secret-ada"), "req-1").context("billing")
+    );
+
+    assert_eq!(
+        executing,
+        r#"Execution { command: Enroll, context: None, key: Some("req-1") }"#
+    );
+    assert_eq!(
+        submitting,
+        r#"Submission { command: Enroll, key: "req-1", context: Some("billing") }"#
+    );
 }
 
 #[laravel::test(app = in_memory)]
