@@ -1,4 +1,4 @@
-//! The database that commits, for tests where appenders meet on connections of their own (D22).
+//! The database that commits, for tests where appenders meet on connections of their own.
 
 use lamport::ContextTables;
 use laravel::config::database::ConnectionConfig;
@@ -10,16 +10,22 @@ use super::database_url;
 /// The connection to the database that commits.
 pub const COMMITTED: &str = "committed";
 
-/// Creates the `lamport_commit` database if it is missing, and names it [`COMMITTED`].
-pub async fn committed_database(app: &Application) {
-    let exists = db::query!("SELECT count(*) FROM pg_database WHERE datname = 'lamport_commit'")
+/// Returns whether the `lamport_commit` database exists.
+async fn exists() -> bool {
+    db::query!("SELECT count(*) FROM pg_database WHERE datname = 'lamport_commit'")
         .scalar::<i64>()
         .await
-        .unwrap();
-    if exists == Some(0) {
-        // Another test process may create it first.
+        .unwrap()
+        == Some(1)
+}
+
+/// Creates the `lamport_commit` database if it is missing, and names it [`COMMITTED`].
+pub async fn committed_database(app: &Application) {
+    if !exists().await {
+        // Another test process may create it first, which `PostgreSQL` reports as a database that
+        // exists or as a duplicate key, depending on when the two meet.
         if let Err(error) = db::query!("CREATE DATABASE lamport_commit").statement().await {
-            assert!(error.to_string().contains("already exists"), "{error}");
+            assert!(exists().await, "{error}");
         }
     }
     app.resolve::<DatabaseManager>()

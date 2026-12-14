@@ -1,0 +1,22 @@
+# The PostgreSQL server the package's tests, benchmarks, and workbench use by default.
+#   docker compose up -d
+# It listens on 5433, so it can run next to applications that use 5432.
+services:
+    postgres:
+        image: postgres:19-alpine
+        environment:
+            POSTGRES_USER: postgres
+            POSTGRES_PASSWORD: password
+        ports:
+            - '127.0.0.1:5433:5432'
+        volumes:
+            # Postgres 18+ images keep data under a versioned subfolder of this path.
+            - postgres-data:/var/lib/postgresql
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U postgres']
+            interval: 5s
+            timeout: 5s
+            retries: 10
+
+volumes:
+    postgres-data:

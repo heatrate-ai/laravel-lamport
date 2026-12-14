@@ -41,9 +41,20 @@ name = "durable"
 path = "tests/suite_durable.rs"
 required-features = ["database-postgres"]
 
+[[test]]
+name = "workbench"
+path = "tests/suite_workbench.rs"
+required-features = ["database-postgres"]
+
 [[bench]]
 name = "execute"
 harness = false
+
+# The application of the suite `workbench`, as a binary: `cargo workbench serve`.
+[[example]]
+name = "workbench"
+path = "workbench/main.rs"
+required-features = ["database-postgres"]
 
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
@@ -75,7 +86,9 @@ laravel-lamport = { path = ".", features = ["database-postgres", "failure_inject
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio.workspace = true
+# The workbench's `start` runs its PostgreSQL in a container.
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 trybuild.workspace = true
 
 [lints]
@@ -103,7 +116,7 @@ lamport_commands = { package = "laravel-lamport-commands", path = "crates/comman
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_processors = { package = "laravel-lamport-processors", path = "crates/processors", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
-# The unreleased framework, for APIs past 0.3.0 such as `Registrar::builder` (D28).
+# The unreleased framework, for APIs past 0.3.0 such as `Registrar::builder`.
 laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
@@ -119,6 +132,7 @@ proc-macro2 = "1"
 quote = "1"
 syn = "2"
 thiserror = "2"
+testcontainers = { version = "0.29", default-features = false }
 trybuild = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"

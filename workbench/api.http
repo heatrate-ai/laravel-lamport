@@ -1,0 +1,43 @@
+# Requests for the workbench, to send from an editor: JetBrains IDEs run this file as it is, and
+# VS Code does with the REST Client extension. Start the workbench with `cargo workbench start`.
+#
+# Send them from top to bottom. A course is defined once, so change @course to begin again.
+
+@host = http://127.0.0.1:8000
+@course = rust-101
+
+### The workbench is up: 200
+GET {{host}}/up
+
+### Define a course with two seats: 201, and 422 the second time
+POST {{host}}/api/courses
+Accept: application/json
+Content-Type: application/json
+
+{ "course": "{{course}}", "capacity": 2 }
+
+### Subscribe a student: 201, and 422 the second time
+POST {{host}}/api/courses/{{course}}/subscriptions
+Accept: application/json
+Content-Type: application/json
+
+{ "student": "ada" }
+
+### Subscribe a student in the background: 202, `pending` at first and `done` when sent again
+POST {{host}}/api/courses/{{course}}/subscriptions
+Accept: application/json
+Content-Type: application/json
+Idempotency-Key: {{course}}-grace
+
+{ "student": "grace" }
+
+### Once the one above is `done`, the course is full: 422
+POST {{host}}/api/courses/{{course}}/subscriptions
+Accept: application/json
+Content-Type: application/json
+
+{ "student": "linus" }
+
+### List the course's students: 200, once the queue worker has caught up
+GET {{host}}/api/courses/{{course}}/roster
+Accept: application/json

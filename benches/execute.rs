@@ -1,7 +1,7 @@
 //! Commands per second through `lamport::execute`, on PostgreSQL and in memory.
 //!
 //! Run with `cargo bench -p laravel-lamport --bench execute`. It needs the test server
-//! (`LAMPORT_TEST_DATABASE_URL`, by default the demo's Postgres on 5433) and runs in context
+//! (`LAMPORT_TEST_DATABASE_URL`, by default the one of `compose.yaml`) and runs in context
 //! `bench` of database `lamport_bench`, which it creates if missing and whose tables it drops
 //! before and after. Each command registers an entity of its own, so it reads no events and is
 //! never rejected: what is measured is the executor's read, decide, and conditional append.

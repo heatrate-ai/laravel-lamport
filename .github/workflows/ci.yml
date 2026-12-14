@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "phase-*"]
+    branches: [main, "feature/*"]
   pull_request:
 
 permissions:
@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # The demo's compose.yaml image.
+        # The image of compose.yaml.
         image: postgres:19-alpine
         env:
           POSTGRES_USER: postgres

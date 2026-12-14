@@ -5,7 +5,7 @@
 //! commits, its lease keeps other workers off until it runs out, and the next worker appends the
 //! command's events exactly once. A command that stops every worker ends as a dead letter.
 //!
-//! The tests run on a database that commits (D22), so a stopped attempt's transaction really
+//! The tests run on a database that commits, so a stopped attempt's transaction really
 //! rolls back on a pooled connection that later attempts reuse.
 
 mod slow {

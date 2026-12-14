@@ -95,7 +95,7 @@ fn keys_in_another_order_and_keys_the_event_lacks_still_decode() {
     );
 }
 
-/// The demo's `CourseDefined` as serde stored it, before the event below changed.
+/// A `CourseDefined` as serde stored it, before the event below changed.
 const DEFINED: &str = r#"{"course":"rust-101","capacity":2}"#;
 
 /// `CourseDefined` after its type and a field were renamed and two fields were added.
