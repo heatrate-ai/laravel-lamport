@@ -17,6 +17,7 @@
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 
 pub mod config;
+mod console;
 mod execute;
 mod foundation;
 mod submit;
@@ -36,8 +37,8 @@ pub use work::{Work, work};
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
-    ContextName, Criterion, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload, Position, Result,
-    Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
+    ContextName, Criterion, DeadLetter, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload,
+    Position, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_macros::Event;

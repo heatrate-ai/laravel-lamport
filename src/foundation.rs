@@ -5,18 +5,23 @@ use lamport_core::{Error, Result};
 use lamport_store::Store;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
-use laravel::foundation::ServiceProvider;
+use laravel::foundation::{Host, ServiceProvider};
+use laravel::time::ToSpan;
 
 use crate::config::{Lamport, StoreKind};
+use crate::console;
 
 /// The name `schedule:list` shows for the daily pruning of append receipts.
 const PRUNE_TASK: &str = "lamport:prune-receipts";
 
-/// Installs Lamport: its config section, the [`Store`], and the daily pruning of receipts.
+/// Installs Lamport: its config section, the [`Store`], its console commands, and its background work.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
-/// [`prune_receipts`] daily. Boot fails if the config is not usable: a context or table name
+/// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
+/// commands until stopped, `lamport:dead-letters`, and `lamport:retry`. On the `PostgreSQL`
+/// store, every queue worker also works durable commands, in a tick named `lamport:work` that
+/// runs every three seconds. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
 /// declared, or the `postgres` store without the `database-postgres` feature. It also fails if
 /// two registered commands share a name.
@@ -41,6 +46,15 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        app.commands().discover(env!("CARGO_CRATE_NAME"));
+        // Only the PostgreSQL store has an inbox to work.
+        if app.config().section::<Lamport>().store == StoreKind::Postgres {
+            app.ticks()
+                .every(3.seconds(), console::tick)
+                .name(console::TICK)
+                .jitter(1.second())
+                .when(Host::is_worker);
+        }
         // Binds the registry even in an application that registers no commands.
         app.lamport_commands();
     }

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -142,6 +142,24 @@ pub struct Claimed {
     pub payload: Payload,
     /// The attempt this claim is, counting from 1.
     pub attempts: u32,
+}
+
+/// A dead command, as its dead letter records it: the command, its attempts, and its last error.
+///
+/// A command is dead once its last attempt fails. Its row stays in the inbox, so its idempotency
+/// key stays taken, until it is retried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadLetter {
+    /// The inbox's identifier for the dead command.
+    pub command: CommandId,
+    /// The command's name.
+    pub name: CommandName,
+    /// The attempts the command had.
+    pub attempts: u32,
+    /// The error that ended its last attempt.
+    pub error: String,
+    /// When its last attempt failed, by Laravel's clock.
+    pub failed_at: SystemTime,
 }
 
 /// How one attempt at a claimed command ended.

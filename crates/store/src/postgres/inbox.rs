@@ -9,12 +9,14 @@
     clippy::indexing_slicing
 )]
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use lamport_core::{
-    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, Error, Failure, NewCommand, Payload, Result,
-    Submitted,
+    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, DeadLetter, Error, Failure, NewCommand,
+    Payload, Result, Submitted,
 };
+
+use laravel::time::Timestamp;
 
 use super::ContextTables;
 use super::statement::{Statement, connection, storage};
@@ -264,4 +266,74 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
     };
     let failed = fail.on(&connection(tables)?).statement().await.map_err(storage)?;
     Ok(failed.rows_affected() == 1)
+}
+
+/// Returns the dead letters in `tables`, the earliest failure first, each with its command's
+/// name.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn dead_letters(tables: &ContextTables) -> Result<Vec<DeadLetter>> {
+    let list = Statement {
+        sql: format!(
+            r#"SELECT d.command_id, c.name, d.attempts, d.error, d.failed_at
+           FROM "{}" d JOIN "{}" c ON c.id = d.command_id
+           ORDER BY d.failed_at, d.command_id"#,
+            tables.dead_letters, tables.commands
+        ),
+        binds: Vec::new(),
+    };
+    let rows = list
+        .on(&connection(tables)?)
+        .select_as::<(i64, String, i32, String, Timestamp)>()
+        .await
+        .map_err(storage)?;
+    rows.into_iter()
+        .map(|(id, name, attempts, error, failed_at)| {
+            Ok(DeadLetter {
+                command: CommandId::new(id),
+                name: CommandName::new(name)?,
+                attempts: u32::try_from(attempts).map_err(|error| {
+                    lamport_core::internal_err!("the dead command {id} has {attempts} attempts: {error}")
+                })?,
+                error,
+                failed_at: SystemTime::try_from(failed_at).map_err(|error| {
+                    lamport_core::internal_err!("the dead command {id} failed at {failed_at}: {error}")
+                })?,
+            })
+        })
+        .collect()
+}
+
+/// Makes the dead command `id` in `tables` pending again, available now with no attempts, and
+/// removes its dead letter, in one statement; returns whether it was dead.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn retry(tables: &ContextTables, id: CommandId) -> Result<bool> {
+    let mut retry = Statement::default();
+    let now = retry.timestamp(laravel::now());
+    let id = retry.integer(id.value());
+    // Both data-modifying parts run whatever the outer query reads, so the dead letter goes
+    // with the command's revival or not at all.
+    retry.sql = format!(
+        r#"WITH retried AS (
+               UPDATE "{}" SET status = 'pending', attempts = 0, available_at = {now}, locked_until = NULL,
+                   updated_at = {now}
+               WHERE id = {id} AND status = 'dead'
+               RETURNING id
+           ), removed AS (
+               DELETE FROM "{}" WHERE command_id IN (SELECT id FROM retried)
+           )
+           SELECT count(*) FROM retried"#,
+        tables.commands, tables.dead_letters
+    );
+    let retried = retry
+        .on(&connection(tables)?)
+        .select_one_as::<(i64,)>()
+        .await
+        .map_err(storage)?;
+    Ok(matches!(retried, Some((1,))))
 }

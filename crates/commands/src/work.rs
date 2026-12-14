@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use lamport_core::{Attempted, Claimed, CommandId, CommandStatus, ContextName, Error, Failure, Result};
+use lamport_core::{Attempted, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Result};
 use lamport_store::Store;
 
 use crate::{CommandError, Commands, Executed};
@@ -51,6 +51,8 @@ impl Policy {
 pub struct Worked {
     /// The inbox's identifier for the command.
     pub id: CommandId,
+    /// The command's name, which it ran by.
+    pub name: CommandName,
     /// The attempt this was, counting from 1.
     pub attempts: u32,
     /// How the attempt ended, a rejection as its text.
@@ -118,8 +120,17 @@ pub async fn work(
             store.fail(context, &claimed, &failure).await?.then_some(status)
         }
     };
+    tracing::info!(
+        context = %context,
+        command = %claimed.id,
+        name = %claimed.name,
+        attempts = claimed.attempts,
+        settled = ?settled,
+        "worked a durable command"
+    );
     Ok(Some(Worked {
         id: claimed.id,
+        name: claimed.name,
         attempts: claimed.attempts,
         outcome,
         settled,

@@ -8,8 +8,8 @@ use std::time::Duration;
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
-    Append, AppendId, Appended, Attempted, Claimed, ContextName, Criterion, Failure, MemoryEngine, NewCommand,
-    Position, Result, Selection, Submitted,
+    Append, AppendId, Appended, Attempted, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
+    MemoryEngine, NewCommand, Position, Result, Selection, Submitted,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -308,6 +308,68 @@ impl Store {
             )),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::fail(tables(contexts, context)?, claimed, failure).await,
+        }
+    }
+
+    /// Returns the dead letters of `context`, the earliest failure first.
+    ///
+    /// A command gets a dead letter when its last attempt fails; [`retry`](Self::retry) removes
+    /// it. Each names the command and its last error, never its payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
+    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.dead_letters", skip_all, fields(context = %context))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn dead_letters(&self, context: &ContextName) -> Result<Vec<DeadLetter>> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::dead_letters(tables(contexts, context)?).await,
+        }
+    }
+
+    /// Makes the dead command `id` of `context` pending again, with all its attempts, and
+    /// returns whether it was dead.
+    ///
+    /// One statement removes its dead letter and makes it available at once, by Laravel's clock,
+    /// with no attempts counted, so a worker runs it again under its idempotency key. A command
+    /// that is not dead, or not in the inbox, is left as it is, and this returns `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
+    /// which has no inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.retry", skip_all, fields(context = %context, command = %id))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn retry(&self, context: &ContextName, id: CommandId) -> Result<bool> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::retry(tables(contexts, context)?, id).await,
         }
     }
 

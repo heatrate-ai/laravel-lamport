@@ -21,8 +21,8 @@ mod slow {
     use std::time::Duration;
 
     use lamport::{
-        Append, AppendId, Appended, Attempted, CommandError, CommandStatus, ContextName, Error, Executed, Position,
-        Store, Worked,
+        Append, AppendId, Appended, Attempted, CommandError, CommandName, CommandStatus, ContextName, Error, Executed,
+        Position, Store, Worked,
     };
     use laravel::db;
     use laravel::testing::prelude::*;
@@ -100,6 +100,7 @@ mod slow {
             worked,
             Some(Worked {
                 id,
+                name: CommandName::new("Enroll").unwrap(),
                 attempts: 1,
                 outcome: executed(0, 1),
                 settled: Some(CommandStatus::Done),

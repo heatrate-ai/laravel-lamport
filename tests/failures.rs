@@ -5,8 +5,8 @@ mod slow {
     use std::time::Duration;
 
     use lamport::{
-        Attempted, CommandError, CommandId, CommandStatus, ContextName, Error, Failure, Position, Store, Submitted,
-        Worked,
+        Attempted, CommandError, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Position, Store,
+        Submitted, Worked,
     };
     use laravel::db;
     use laravel::testing::prelude::*;
@@ -71,6 +71,7 @@ mod slow {
             worked,
             Some(Worked {
                 id,
+                name: CommandName::new("Refuse").unwrap(),
                 attempts: 1,
                 outcome: failed(CommandError::Rejected("the course is full".to_owned())),
                 settled: Some(CommandStatus::Rejected),
