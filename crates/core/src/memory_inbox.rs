@@ -166,6 +166,14 @@ impl Inbox {
         Ok(true)
     }
 
+    /// Returns how many commands are pending, whether they can run now or not.
+    pub(crate) fn depth(&self) -> u64 {
+        self.commands
+            .iter()
+            .filter(|row| row.status == CommandStatus::Pending)
+            .fold(0, |count, _| count.saturating_add(1))
+    }
+
     /// Returns the dead letters, the earliest failure first.
     pub(crate) fn dead_letters(&self) -> Vec<DeadLetter> {
         let mut letters = self.dead_letters.clone();

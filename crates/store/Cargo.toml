@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
 readme.workspace = true
 
 [lib]
@@ -20,6 +24,7 @@ failure_injection = ["dep:fail", "fail/failpoints"]
 fail = { workspace = true, optional = true }
 lamport_core.workspace = true
 laravel = { workspace = true, optional = true }
+metrics.workspace = true
 serde_json = { workspace = true, optional = true }
 tracing.workspace = true
 

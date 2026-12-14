@@ -1,15 +1,26 @@
 # Lamport for Laravel
 
-Event sourcing with dynamic consistency boundaries (DCB) for [Laravel for Rust](https://laravel.com/rust).
+## About Lamport
 
-Lamport stores tagged events with gap-free positions. Commands read the events their criteria
-select, decide what happens next, and append new events only if nothing matching those criteria
-was appended in the meantime. Durable commands run from an inbox in the database, and event
-processors keep read models up to date with checkpoints. The store runs in memory or on
-PostgreSQL.
+Lamport is an event store for [Laravel for Rust](https://laravel.com/rust), built on dynamic consistency boundaries (DCB). Your application records what happened as tagged events. A command reads the events its criteria select, decides what happens next, and appends new events only if nothing those criteria select was appended in the meantime. There are no aggregates to design up front: each command's criteria are its consistency boundary.
+
+Lamport gives you:
+
+- Tagged [events](docs/events.md) with gap-free positions, kept in PostgreSQL or in memory.
+- [Commands](docs/commands.md) that decide against the events they read, and nothing else.
+- [Durable commands](docs/durable-commands.md), accepted into an inbox and run exactly once by a worker, with dead letters for the ones that keep failing.
+- [Event processors](docs/processors.md) that keep your read models up to date and rebuild them from the first event when their shape changes.
+- [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
+- [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, and processor lag.
+
+Lamport is in early development and not yet published to crates.io.
+
+## A first command
+
+A student subscribes to a course once. The command reads the course's subscriptions and refuses a second one:
 
 ```rust
-use lamport::{Decider, Criterion, Event, EventName, Events, StoredEvent, Tag};
+use lamport::{Criterion, Decider, Event, EventName, Events, StoredEvent, Tag};
 
 /// A student took a seat in a course.
 #[lamport::event]
@@ -58,21 +69,59 @@ impl Decider for Subscribe {
 }
 ```
 
-Register the command with `app.lamport_commands().add_command::<Subscribe>()`. Then run it at
-once with `lamport::execute(command).await?`, or accept it and run it later with
-`lamport::submit(command, key).await?`.
+Register the command in `src/app.rs`. `add_command` registers it as durable, so it can also be submitted to the inbox:
 
-Lamport is in early development and not yet published.
+```rust ignore
+use lamport::RegistersCommands;
 
-## Documentation
+Application::configure()
+    .with_services(|app| {
+        app.lamport_commands().add_command::<Subscribe>();
+    })
+```
 
-- [Installation](docs/installation.md)
-- [Events](docs/events.md)
-- [Commands](docs/commands.md)
-- [Durable commands](docs/durable-commands.md)
-- [Event processors](docs/processors.md)
-- [Testing](docs/testing.md)
-- [Configuration](docs/configuration.md)
+Then run it from a handler. This one runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
+
+```rust ignore
+use laravel::prelude::*;
+use laravel::validation::ValidRequest;
+use serde_json::{Value, json};
+
+pub async fn subscribe(
+    Params(course): Params<String>,
+    input: ValidRequest<NewSubscription>,
+) -> laravel::Result<(StatusCode, Json<Value>)> {
+    let (input, request) = input.into_parts();
+    let command = Subscribe { course: course.clone(), student: input.student.clone() };
+
+    if let Some(key) = request.header("idempotency-key") {
+        let submitted = lamport::submit(command, key).await?;
+
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({ "command": submitted.id.value(), "status": submitted.status.to_string() })),
+        ));
+    }
+
+    lamport::execute(command).await?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+}
+```
+
+## Learning Lamport
+
+Start with the [installation guide](docs/installation.md), which adds the package, registers its service provider, and creates its tables. Then read the guides in this order:
+
+1. [Events](docs/events.md)
+2. [Commands](docs/commands.md)
+3. [Durable commands](docs/durable-commands.md)
+4. [Event processors](docs/processors.md)
+5. [Testing](docs/testing.md)
+6. [Metrics](docs/metrics.md)
+7. [Configuration](docs/configuration.md)
+
+[UPGRADE.md](UPGRADE.md) lists the changes each new version asks of your application.
 
 ## License
 

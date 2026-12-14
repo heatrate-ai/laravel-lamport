@@ -1,5 +1,5 @@
 [toolchain]
-# Laravel for Rust's minimum supported Rust version, the same pin as ../lamport.
+# Laravel for Rust's minimum supported Rust version.
 channel = "1.99.0"
 profile = "default"
 components = ["rustfmt", "clippy"]

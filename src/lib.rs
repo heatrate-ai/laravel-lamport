@@ -43,6 +43,7 @@ pub use work::{Work, work};
 pub use lamport_core::__private;
 #[doc(hidden)]
 pub use lamport_core::failpoints;
+pub use lamport_core::metrics;
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
@@ -112,3 +113,8 @@ macro_rules! migration {
 pub fn __migration_tables(context: Option<&str>) -> Result<ContextTables> {
     foundation::migration_tables(context)
 }
+
+/// Compiles the README's example with the doctests, so it keeps up with the API.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

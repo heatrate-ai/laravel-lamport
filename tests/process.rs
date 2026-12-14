@@ -363,7 +363,8 @@ pub mod slow {
                 Ok(Batch::Applied {
                     from: Position::ZERO,
                     to: Position::ZERO,
-                    applied: 0
+                    applied: 0,
+                    head: Position::ZERO
                 })
             );
             drop_tables(&tables).await;

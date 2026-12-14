@@ -1,1 +1,4 @@
 /target
+
+# trybuild writes the output of a failing UI test here.
+/wip/

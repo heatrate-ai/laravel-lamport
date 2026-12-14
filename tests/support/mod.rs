@@ -31,8 +31,8 @@ laravel::db::migrations!(fn migrations = "tests/database/migrations");
 
 /// Returns the test application: the package's migrations on a `PostgreSQL` test database.
 ///
-/// The server is `LAMPORT_TEST_DATABASE_URL`, by default the demo's (`compose.yaml` in
-/// `../laravel-lamport-demo`). Each test borrows a copy of the database and never commits.
+/// The server is `LAMPORT_TEST_DATABASE_URL`, by default PostgreSQL on `127.0.0.1:5433`. Each
+/// test borrows a copy of the database and never commits.
 pub fn configure() -> laravel::foundation::ApplicationBuilder {
     let url = database_url("lamport_test");
     laravel::Application::configure()
@@ -87,4 +87,66 @@ pub fn committing_config() -> laravel::foundation::ApplicationBuilder {
     laravel::Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("DATABASE_URL", database_url("postgres"))
+}
+
+/// The metrics recorded in this process, from [`recording`].
+pub struct Recorded(&'static metrics_util::debugging::Snapshotter);
+
+/// Installs a recorder for the whole process, once, and returns what it records.
+///
+/// A test calls it before it acts, since what is recorded before is lost. nextest runs each
+/// test in a process of its own, so a test sees only its own metrics.
+pub fn recording() -> Recorded {
+    use metrics_util::debugging::{DebuggingRecorder, Snapshotter};
+
+    static SNAPSHOTTER: std::sync::OnceLock<Snapshotter> = std::sync::OnceLock::new();
+    Recorded(SNAPSHOTTER.get_or_init(|| {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        recorder.install().unwrap();
+        snapshotter
+    }))
+}
+
+impl Recorded {
+    /// Returns what was recorded since the last snapshot: taking one resets the values.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot(self.0.snapshot().into_vec())
+    }
+}
+
+/// The metrics recorded up to a moment, from [`Recorded::snapshot`].
+pub struct Snapshot(
+    Vec<(
+        metrics_util::CompositeKey,
+        Option<metrics::Unit>,
+        Option<metrics::SharedString>,
+        metrics_util::debugging::DebugValue,
+    )>,
+);
+
+impl Snapshot {
+    /// Returns the value of the metric `name` with exactly `labels`: a counter's or gauge's
+    /// value, or how many values a histogram recorded.
+    #[expect(clippy::cast_precision_loss, reason = "a test records a few values")]
+    pub fn get(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+        use metrics_util::debugging::DebugValue;
+
+        let mut wanted: Vec<(String, String)> =
+            labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        wanted.sort();
+        self.0.iter().find_map(|(key, _, _, value)| {
+            let key = key.key();
+            let mut found: Vec<(String, String)> = key
+                .labels()
+                .map(|label| (label.key().to_owned(), label.value().to_owned()))
+                .collect();
+            found.sort();
+            (key.name() == name && found == wanted).then(|| match value {
+                DebugValue::Counter(count) => *count as f64,
+                DebugValue::Gauge(value) => value.into_inner(),
+                DebugValue::Histogram(values) => values.len() as f64,
+            })
+        })
+    }
 }

@@ -1,0 +1,96 @@
+# The gate from CLAUDE.md, every cargo command `--locked`. The package builds against Laravel for
+# Rust by path, so the framework is checked out next to it at FRAMEWORK_REF, the commit Cargo.lock
+# was built with.
+name: CI
+
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FRAMEWORK_REF: b20a52dcd20ee99bf0b083b06826f6bc3016cd47
+
+defaults:
+  run:
+    working-directory: laravel-lamport
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: laravel-lamport
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: laravel/rust-framework
+          ref: ${{ env.FRAMEWORK_REF }}
+          path: rust-framework
+          persist-credentials: false
+      # Installs the channel and components rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: laravel-lamport -> target
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-hack,cargo-deny
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo check --locked --workspace --all-targets --no-default-features
+      - run: cargo hack check --locked --feature-powerset --workspace
+      - run: cargo deny --locked check
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        # The demo's compose.yaml image.
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: laravel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      LAMPORT_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/lamport_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: laravel-lamport
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: laravel/rust-framework
+          ref: ${{ env.FRAMEWORK_REF }}
+          path: rust-framework
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: laravel-lamport -> target
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest
+      # The `ci` profile runs everything, `slow` tests included.
+      - run: cargo nextest run --locked --workspace --profile ci
+      # nextest doesn't run doctests.
+      - run: cargo test --locked --workspace --doc
