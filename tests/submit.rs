@@ -56,6 +56,50 @@ impl Command for Enroll {
     }
 }
 
+/// Refuses, always: the course is full.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Refuse;
+
+impl Command for Refuse {
+    const NAME: &'static str = "Refuse";
+    type State = ();
+    type Rejection = String;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(Vec::new())
+    }
+
+    fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+        Ok(())
+    }
+
+    fn decide(&self, (): &()) -> Result<Events, String> {
+        Err("the course is full".to_owned())
+    }
+}
+
+/// Fails, always, before it reads: its criteria break a rule.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Broken;
+
+impl Command for Broken {
+    const NAME: &'static str = "Broken";
+    type State = ();
+    type Rejection = String;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Err(Error::Invalid("broken criteria".to_owned()))
+    }
+
+    fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+        Ok(())
+    }
+
+    fn decide(&self, (): &()) -> Result<Events, String> {
+        Ok(Events::none())
+    }
+}
+
 /// A command registered, but not as durable.
 #[derive(Debug, Serialize)]
 struct Forgotten;
@@ -78,14 +122,18 @@ impl Command for Forgotten {
     }
 }
 
-/// Installs Lamport in `builder`, with `Enroll` registered as durable and the context `billing` declared.
+/// Installs Lamport in `builder`, with `Enroll`, `Refuse`, and `Broken` registered as durable and the context `billing` declared.
 pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
     builder
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
         })
         .with_services(|app| {
-            app.lamport_commands().add_durable::<Enroll>().add::<Forgotten>();
+            app.lamport_commands()
+                .add_durable::<Enroll>()
+                .add_durable::<Refuse>()
+                .add_durable::<Broken>()
+                .add::<Forgotten>();
         })
         .with_config(|config, env| {
             config.section_mut::<Lamport>().add_context(env, "billing");

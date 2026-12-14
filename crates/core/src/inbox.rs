@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -153,4 +154,21 @@ pub enum Attempted<T, E> {
     /// The attempt succeeded, but its lease ran out and another worker claimed the command
     /// again, so what it wrote was rolled back for that worker's attempt.
     LeaseLost,
+}
+
+/// How an attempt that did not succeed leaves its command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The command refused, for the reason given, and is not run again.
+    Rejected(String),
+    /// The attempt failed with the error given, and the command runs again after `delay`.
+    Retry {
+        /// What failed, as the inbox keeps it.
+        error: String,
+        /// How long the command waits before a worker may claim it again.
+        delay: Duration,
+    },
+    /// The attempt failed with the error given, and the command is not run again: it is marked
+    /// dead and gets a dead letter.
+    Dead(String),
 }

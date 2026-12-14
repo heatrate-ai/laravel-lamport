@@ -8,8 +8,8 @@ use std::time::Duration;
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
-    Append, AppendId, Appended, Attempted, Claimed, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result,
-    Selection, Submitted,
+    Append, AppendId, Appended, Attempted, Claimed, ContextName, Criterion, Failure, MemoryEngine, NewCommand,
+    Position, Result, Selection, Submitted,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -272,6 +272,42 @@ impl Store {
             )),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
+        }
+    }
+
+    /// Records how an attempt at the claimed command `claimed` of `context` that did not succeed
+    /// leaves it, and returns whether the claim still held.
+    ///
+    /// A rejection marks the command `rejected`. A retry leaves it pending, available again after
+    /// its delay by Laravel's clock. A dead command is marked `dead` and gets a dead letter in the
+    /// same statement; its row stays, so its idempotency key stays taken. Each releases the
+    /// lease and keeps the error as the command's last. Nothing changes, and this returns `false`,
+    /// if the command's id and attempts no longer match the claim, because its lease ran out and
+    /// another worker claimed it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if a retry's delay reaches past
+    /// the latest time Laravel's clock holds,
+    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
+    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.fail", skip_all, fields(context = %context, command = %claimed.id))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn fail(&self, context: &ContextName, claimed: &Claimed, failure: &Failure) -> Result<bool> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::fail(tables(contexts, context)?, claimed, failure).await,
         }
     }
 

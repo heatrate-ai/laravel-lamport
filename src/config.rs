@@ -40,6 +40,13 @@ const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 /// How long a worker holds a durable command it claimed, in seconds, unless configured.
 const DEFAULT_COMMAND_LEASE_SECONDS: u64 = 60;
 
+/// How many attempts a durable command gets before it is dead, unless configured.
+const DEFAULT_COMMAND_MAX_ATTEMPTS: u32 = 5;
+
+/// How long a durable command waits after its first failed attempt, in seconds, unless
+/// configured; each later failure doubles the wait.
+const DEFAULT_COMMAND_BACKOFF_SECONDS: u64 = 10;
+
 /// Seconds in a day, for the receipt window.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -153,6 +160,12 @@ pub struct Lamport {
     /// How long a worker holds a durable command it claimed before another may claim it again
     /// (`LAMPORT_COMMAND_LEASE`, in seconds, by default 60). Keep it longer than a command runs.
     pub command_lease: Duration,
+    /// How many attempts a durable command gets: a failure on the last one makes it dead, with a
+    /// dead letter (`LAMPORT_COMMAND_MAX_ATTEMPTS`, by default 5).
+    pub command_max_attempts: u32,
+    /// How long a durable command waits after its first failed attempt before it runs again;
+    /// each later failure doubles the wait (`LAMPORT_COMMAND_BACKOFF`, in seconds, by default 10).
+    pub command_backoff: Duration,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -178,6 +191,13 @@ impl Lamport {
             command_lease: Duration::from_secs(
                 env.get("LAMPORT_COMMAND_LEASE")
                     .unwrap_or(DEFAULT_COMMAND_LEASE_SECONDS),
+            ),
+            command_max_attempts: env
+                .get("LAMPORT_COMMAND_MAX_ATTEMPTS")
+                .unwrap_or(DEFAULT_COMMAND_MAX_ATTEMPTS),
+            command_backoff: Duration::from_secs(
+                env.get("LAMPORT_COMMAND_BACKOFF")
+                    .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
             ),
             contexts: BTreeMap::from([(default_context.clone(), tables)]),
             default_context,

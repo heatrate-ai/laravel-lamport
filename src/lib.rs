@@ -36,7 +36,7 @@ pub use work::{Work, work};
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
-    ContextName, Criterion, Error, Event, EventName, Events, NewCommand, NewEvent, Payload, Position, Result,
+    ContextName, Criterion, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload, Position, Result,
     Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]

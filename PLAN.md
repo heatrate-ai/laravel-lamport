@@ -518,10 +518,18 @@ and end in a dead-letter table when they keep failing.
       `Store::complete` (D32), returning `Worked { id, attempts, outcome }`. A failed attempt
       rolls back and leaves the command pending, for 4.5 to handle. *Tests:*
       `tests/suite_durable.rs` (`work`), including a lost lease and a committing database.
-- [ ] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated
+- [x] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated
       conflict backs off. At `attempts >= max` the command becomes `dead` and gets a dead-letter
       row (the key stays claimed).
       *Tests (time travel):* backoff and lease expiry, with no real waiting.
+      `Store::fail(context, claimed, Failure)`, fenced on `(id, attempts)`: `Rejected` sets
+      `rejected`; `Retry` sets `available_at` to now plus `LAMPORT_COMMAND_BACKOFF` (default 10 s)
+      doubled per attempt; `Dead`, at `LAMPORT_COMMAND_MAX_ATTEMPTS` (default 5), sets `dead`
+      and writes the dead letter in the same statement. Every failure but a rejection retries:
+      the worker can't tell a transient error from a lasting one, and a lasting one reaches the
+      dead letters after its attempts. A command claimed past its last attempt, whose last worker
+      stopped mid-attempt, is made dead without running. `Worked::settled` reports where the
+      attempt left the command. *Tests:* `tests/suite_durable.rs` (`failures`).
 - [ ] **4.6 Running it (facade `src/console.rs`).** A tick in queue workers, and `lamport:work` as
       a `long_running` console command (D19). Console commands `lamport:dead-letters` and
       `lamport:retry {id}`.

@@ -33,6 +33,8 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
             conflict_retries: 3,
             receipt_window: 7 * DAY,
             command_lease: Duration::from_secs(60),
+            command_max_attempts: 5,
+            command_backoff: Duration::from_secs(10),
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -49,6 +51,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
         ("LAMPORT_COMMAND_LEASE", "300"),
+        ("LAMPORT_COMMAND_MAX_ATTEMPTS", "8"),
+        ("LAMPORT_COMMAND_BACKOFF", "2"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -61,6 +65,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
             conflict_retries: 5,
             receipt_window: 30 * DAY,
             command_lease: Duration::from_secs(300),
+            command_max_attempts: 8,
+            command_backoff: Duration::from_secs(2),
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {

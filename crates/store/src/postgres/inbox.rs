@@ -12,7 +12,8 @@
 use std::time::Duration;
 
 use lamport_core::{
-    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, Error, NewCommand, Payload, Result, Submitted,
+    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, Error, Failure, NewCommand, Payload, Result,
+    Submitted,
 };
 
 use super::ContextTables;
@@ -206,4 +207,61 @@ fn done(tables: &ContextTables, claimed: &Claimed) -> Statement {
         tables.commands
     );
     done
+}
+
+/// Records how an attempt at `claimed` that did not succeed leaves it, where its id and attempts
+/// still match, and returns whether they did.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if a retry's delay is too long for Laravel's clock, and
+/// [`Error::Storage`] if the database fails.
+pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Failure) -> Result<bool> {
+    let now = laravel::now();
+    let mut fail = Statement::default();
+    let updated_at = fail.timestamp(now.clone());
+    let id = fail.integer(claimed.id.value());
+    let attempts = fail.integer(i64::from(claimed.attempts));
+    let claim = format!("id = {id} AND attempts = {attempts} AND status = 'pending'");
+    let commands = &tables.commands;
+    fail.sql = match failure {
+        Failure::Rejected(reason) => {
+            let reason = fail.text(reason.as_str());
+            format!(
+                r#"UPDATE "{commands}" SET status = 'rejected', last_error = {reason}, locked_until = NULL,
+                       updated_at = {updated_at}
+                   WHERE {claim}"#
+            )
+        }
+        Failure::Retry { error, delay } => {
+            let available_at = now
+                .checked_add(*delay)
+                .map_err(|error| Error::Invalid(format!("a command's backoff is too long: {error}")))?;
+            let available_at = fail.timestamp(available_at);
+            let error = fail.text(error.as_str());
+            format!(
+                r#"UPDATE "{commands}" SET available_at = {available_at}, last_error = {error}, locked_until = NULL,
+                       updated_at = {updated_at}
+                   WHERE {claim}"#
+            )
+        }
+        // One statement marks the command dead and writes its dead letter, so neither is ever
+        // left without the other.
+        Failure::Dead(error) => {
+            let error = fail.text(error.as_str());
+            format!(
+                r#"WITH dead AS (
+                       UPDATE "{commands}" SET status = 'dead', last_error = {error}, locked_until = NULL,
+                           updated_at = {updated_at}
+                       WHERE {claim}
+                       RETURNING id, attempts
+                   )
+                   INSERT INTO "{}" (command_id, attempts, error, failed_at)
+                   SELECT id, attempts, {error}, {updated_at} FROM dead"#,
+                tables.dead_letters
+            )
+        }
+    };
+    let failed = fail.on(&connection(tables)?).statement().await.map_err(storage)?;
+    Ok(failed.rows_affected() == 1)
 }

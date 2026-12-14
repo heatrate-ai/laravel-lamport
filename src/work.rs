@@ -2,7 +2,7 @@
 
 use std::pin::Pin;
 
-use lamport_commands::{Commands, Worked};
+use lamport_commands::{Commands, Policy, Worked};
 use lamport_core::Error;
 
 use crate::execute::{Running, running};
@@ -12,8 +12,11 @@ use crate::execute::{Running, running};
 /// The command is held for `LAMPORT_COMMAND_LEASE` and runs by its registered name, from its
 /// payload, under its idempotency key, with up to `LAMPORT_CONFLICT_RETRIES` reruns on conflict.
 /// Its events and its completion commit in one transaction: if its lease ran out and another
-/// worker claimed it again meanwhile, this attempt rolls back and that one stands. Returns
-/// `None` when no command is available. Name another context with [`context`](Work::context).
+/// worker claimed it again meanwhile, this attempt rolls back and that one stands. A rejection
+/// marks the command rejected. Any other failure runs it again after `LAMPORT_COMMAND_BACKOFF`,
+/// doubled for each attempt, until its `LAMPORT_COMMAND_MAX_ATTEMPTS`th, whose failure makes it
+/// dead, with a dead letter. Returns `None` when no command is available. Name another context
+/// with [`context`](Work::context).
 ///
 /// # Examples
 ///
@@ -52,14 +55,13 @@ impl IntoFuture for Work {
             let commands = laravel::container::resolve::<Commands>()
                 .await
                 .map_err(|error| Error::Internal(format!("the command registry: {error}")))?;
-            lamport_commands::work(
-                &store,
-                &commands,
-                &context,
-                config.conflict_retries,
-                config.command_lease,
-            )
-            .await
+            let policy = Policy {
+                lease: config.command_lease,
+                conflict_retries: config.conflict_retries,
+                max_attempts: config.command_max_attempts,
+                backoff: config.command_backoff,
+            };
+            lamport_commands::work(&store, &commands, &context, &policy).await
         })
     }
 }
