@@ -3,8 +3,9 @@
 A Laravel for Rust package: an event store built on dynamic consistency boundaries (DCB),
 commands, durable commands, and event processors, on an in-memory or PostgreSQL engine.
 
-`PLAN.md` is the plan: phases, steps, exit criteria, and the decision log. Read it before starting
-work, do the next unchecked step, and tick it off in the same commit. Never re-argue a logged
+`../PLAN.md` is the plan: milestones, phases, steps, exit criteria, and the decision log. It sits
+beside the repositories, outside version control. Read it before starting work, do the next
+unchecked step, and tick it off once the step is committed. Never re-argue a logged
 decision in code; change the log first.
 
 ## Reference repositories
@@ -37,7 +38,7 @@ Laravel for Rust's layout:
 
 ## Workflow
 
-1. One step of `PLAN.md` is one commit, on the phase branch (`phase-<n>`). A phase branch starts
+1. One step of `../PLAN.md` is one commit, on the phase branch (`phase-<n>`). A phase branch starts
    from `main` and, once reviewed, merges back into `main` with `--no-ff`.
 2. Use `/tdd-task` for every behavior change. Rust specifics for it:
    - Run tests with `cargo nextest run`; filter with `cargo nextest run -E 'test(/name/)'`.

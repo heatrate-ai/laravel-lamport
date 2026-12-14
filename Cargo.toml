@@ -171,7 +171,7 @@ undocumented_unsafe_blocks = "deny"
 literal_string_with_formatting_args = "allow"
 # Laravel for Rust's dependency tree carries duplicate versions this workspace cannot unify.
 multiple_crate_versions = "allow"
-# The repository URL is not decided yet; restore this lint before the first publish (PLAN.md).
+# The repository URL is not decided yet; restore this lint before the first publish (../PLAN.md).
 cargo_common_metadata = "allow"
 
 [profile.dev]
