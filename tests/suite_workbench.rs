@@ -7,6 +7,7 @@
 
 mod http_courses;
 mod http_health;
+mod http_roster;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 #[path = "../workbench/app/mod.rs"]

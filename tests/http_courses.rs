@@ -55,23 +55,29 @@ fn in_memory() -> Application {
         .create()
 }
 
-/// Returns the workbench on a copy of a `PostgreSQL` test database, which never commits.
+/// Returns the workbench keeping its events in `PostgreSQL`.
 fn on_postgres() -> Application {
+    with_database("postgres")
+}
+
+/// Returns the workbench on a copy of a `PostgreSQL` test database, which never commits, keeping
+/// its events in `store`.
+pub fn with_database(store: &str) -> Application {
     workbench::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("LAMPORT_STORE", "postgres")
+        .with_env("LAMPORT_STORE", store)
         .with_env("DATABASE_URL", database_url("lamport_workbench_test"))
         .refresh_database()
         .create()
 }
 
-async fn define(app: &Application, course: &str, capacity: u32) -> TestResponse {
+pub async fn define(app: &Application, course: &str, capacity: u32) -> TestResponse {
     app.post("/api/courses")
         .json(json!({ "course": course, "capacity": capacity }))
         .await
 }
 
-async fn subscribe(app: &Application, course: &str, student: &str) -> TestResponse {
+pub async fn subscribe(app: &Application, course: &str, student: &str) -> TestResponse {
     app.post(format!("/api/courses/{course}/subscriptions"))
         .json(json!({ "student": student }))
         .await

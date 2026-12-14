@@ -1,5 +1,6 @@
 //! The handlers of the courses' routes.
 
+use laravel::db::{self, col};
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
@@ -73,4 +74,22 @@ pub async fn subscribe(
         StatusCode::CREATED,
         Json(json!({ "course": course, "student": input.student })),
     ))
+}
+
+/// Lists the students subscribed to a course, in the order they subscribed.
+///
+/// The list is a read model, so a subscription appears in it shortly after it is made, once a
+/// queue worker has applied it.
+///
+/// # Errors
+///
+/// Fails if the database does.
+pub async fn roster(Params(course): Params<String>) -> laravel::Result<Json<Vec<String>>> {
+    let students = db::table("course_roster")
+        .filter(col("course").eq(course))
+        .order_by("id")
+        .pluck("student")
+        .await?;
+
+    Ok(Json(students))
 }
