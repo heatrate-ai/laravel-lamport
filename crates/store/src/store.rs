@@ -277,8 +277,8 @@ impl Store {
     ) -> Result<Attempted<T, E>> {
         match &self.engine {
             // ponytail: the memory engine has no transactions, so an attempt whose lease ran out
-            // and was claimed again meanwhile keeps what it appended; leases run out only when
-            // a test moves the clock mid-attempt.
+            // and was claimed again meanwhile keeps what it appended, and the next attempt
+            // appends again; leases run out only when a test moves the clock mid-attempt.
             Engine::Memory(engine) => Ok(match attempt().await {
                 Err(error) => Attempted::Failed(error),
                 Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
@@ -345,7 +345,7 @@ impl Store {
     /// returns whether it was dead.
     ///
     /// One statement removes its dead letter and makes it available at once, by Laravel's clock,
-    /// with no attempts counted, so a worker runs it again under its idempotency key. A command
+    /// with no attempts counted, so a worker runs it again. A command
     /// that is not dead, or not in the inbox, is left as it is, and this returns `false`.
     ///
     /// # Errors

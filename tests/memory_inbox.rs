@@ -93,11 +93,8 @@ async fn the_memory_store_works_the_oldest_available_command_under_its_key(app: 
             .await
             .receipt(&ContextName::default(), &AppendId::new("req-1").unwrap())
             .await,
-        Ok(Some(Appended {
-            first: Position::new(0),
-            next: Position::new(1),
-        })),
-        "the events are kept under the command's key"
+        Ok(None),
+        "a durable run leaves no receipt under the command's key"
     );
     assert_eq!(
         lamport::submit(enroll("ada"), "req-1")
@@ -105,6 +102,32 @@ async fn the_memory_store_works_the_oldest_available_command_under_its_key(app: 
             .map(|submitted| submitted.status),
         Ok(CommandStatus::Done)
     );
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_receipt_under_a_reused_key_does_not_answer_a_durable_command(app: Application) {
+    lamport::execute(enroll("bob")).idempotency_key("req-1").await.unwrap();
+    lamport::submit(enroll("ada"), "req-1").await.unwrap();
+
+    let worked = lamport::work().await.unwrap().unwrap();
+
+    assert_eq!(worked.settled, Some(CommandStatus::Done));
+    assert!(
+        matches!(&worked.outcome, Attempted::Done(executed) if !executed.deduplicated),
+        "{worked:?}"
+    );
+    let enrolled: Vec<String> = store(&app)
+        .await
+        .read(&ContextName::default(), &[], Position::ZERO, None)
+        .await
+        .unwrap()
+        .events
+        .iter()
+        .flat_map(|event| event.tags.iter())
+        .filter(|tag| tag.key.as_str() == "student")
+        .map(|tag| tag.value.as_str().to_owned())
+        .collect();
+    assert_eq!(enrolled, ["bob", "ada"], "the durable command appended its own events");
 }
 
 #[laravel::test(app = in_memory)]

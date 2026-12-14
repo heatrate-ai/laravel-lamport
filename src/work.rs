@@ -10,7 +10,7 @@ use crate::execute::{Running, running};
 /// Claims the oldest available durable command of the default context and runs it, when awaited.
 ///
 /// The command is held for `LAMPORT_COMMAND_LEASE` and runs by its registered name, from its
-/// payload, under its idempotency key, with up to `LAMPORT_CONFLICT_RETRIES` reruns on conflict.
+/// payload, with up to `LAMPORT_CONFLICT_RETRIES` reruns on conflict.
 /// Its events and its completion commit in one transaction: if its lease ran out and another
 /// worker claimed it again meanwhile, this attempt rolls back and that one stands. A rejection
 /// marks the command rejected. Any other failure runs it again after `LAMPORT_COMMAND_BACKOFF`,

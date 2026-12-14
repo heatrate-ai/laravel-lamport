@@ -3,7 +3,7 @@
 use std::any::{TypeId, type_name};
 use std::pin::Pin;
 
-use lamport_core::{AppendId, Command, ContextName, Error, Payload, Result};
+use lamport_core::{Command, ContextName, Error, Payload, Result};
 use lamport_store::Store;
 use laravel::container::Registrar;
 use serde::Serialize;
@@ -14,8 +14,8 @@ use crate::execute::{CommandError, Executed, execute};
 /// What running a durable command returns, its rejection as text.
 pub(crate) type Ran<'a> = Pin<Box<dyn Future<Output = Result<Executed, CommandError<String>>> + Send + 'a>>;
 
-/// Runs a durable command from its payload, in a context, with conflict retries, under its key.
-pub(crate) type Runner = for<'a> fn(&'a Store, &'a ContextName, u32, &'a Payload, &'a AppendId) -> Ran<'a>;
+/// Runs a durable command from its payload, in a context, with conflict retries.
+pub(crate) type Runner = for<'a> fn(&'a Store, &'a ContextName, u32, &'a Payload) -> Ran<'a>;
 
 /// One registered command: its name, its Rust type, and, for a durable one, how to run it.
 #[derive(Debug, Clone, Copy)]
@@ -140,14 +140,11 @@ impl RegistersCommands for Registrar {
     }
 }
 
-/// Runs the durable command `C` from its JSON payload, under its idempotency key.
-fn run<'a, C>(
-    store: &'a Store,
-    context: &'a ContextName,
-    retries: u32,
-    payload: &'a Payload,
-    key: &'a AppendId,
-) -> Ran<'a>
+/// Runs the durable command `C` from its JSON payload.
+///
+/// The run appends without a receipt: the transaction that marks the command done makes it
+/// once, and the command's idempotency key may hold a receipt of another command's run.
+fn run<'a, C>(store: &'a Store, context: &'a ContextName, retries: u32, payload: &'a Payload) -> Ran<'a>
 where
     C: Command + DeserializeOwned + Send + Sync + 'static,
 {
@@ -160,7 +157,7 @@ where
                 error.classify()
             )))
         })?;
-        execute(store, context, retries, &command, Some(key))
+        execute(store, context, retries, &command, None)
             .await
             .map_err(|error| match error {
                 CommandError::Rejected(rejection) => CommandError::Rejected(rejection.to_string()),

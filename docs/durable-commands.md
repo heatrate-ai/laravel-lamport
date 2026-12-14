@@ -154,7 +154,7 @@ A `Worked` holds the command's `id`, `name`, and `attempts`, the `outcome` of th
 
 A worker claims a command under a lease of `LAMPORT_COMMAND_LEASE` seconds, 60 by default, and counts the attempt. While the lease holds, other workers skip the command.
 
-The worker runs the command as `lamport::execute` would, under the command's idempotency key, and marks it done in the same transaction that appends its events. So either both happen or neither does. If the worker stops partway through, because its process is killed or it panics, the transaction rolls back and nothing the attempt did is kept. The command waits until its lease runs out, and the next worker runs it again. Its events are appended once.
+The worker runs the command as `lamport::execute` would, and marks it done in the same transaction that appends its events. So either both happen or neither does. If the worker stops partway through, because its process is killed or it panics, the transaction rolls back and nothing the attempt did is kept. The command waits until its lease runs out, and the next worker runs it again. Its events are appended once.
 
 Keep the lease longer than a command takes to run. If a lease runs out while its worker is still running the command, another worker may claim it again; the first worker's attempt then rolls back, and the second one's stands.
 
@@ -203,7 +203,7 @@ From code, `Store::dead_letters(&context)` returns the dead letters, and `Store:
 
 The memory store (`LAMPORT_STORE=memory`) keeps an inbox too, with the same rules: one command per key, leases, the waits after failures, and dead letters, all by Laravel's clock. Its inbox lives in the process, so only `lamport::work` in the same process sees it: queue workers don't work it, and `lamport:work` in another process has an inbox of its own. What it holds is lost when the process exits.
 
-The memory store has no transactions. An attempt whose lease ran out while it ran keeps the events it appended, so keep the lease longer than a command runs.
+The memory store has no transactions. An attempt whose lease ran out while it ran keeps the events it appended, and the worker that claims the command again runs it again, so keep the lease longer than a command runs.
 
 <a name="testing"></a>
 ## Testing

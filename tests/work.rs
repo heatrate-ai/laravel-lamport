@@ -71,7 +71,7 @@ mod slow {
     }
 
     #[laravel::test(app = on_postgres)]
-    async fn a_worked_command_appends_its_events_under_its_key_and_is_marked_done(app: Application) {
+    async fn a_worked_command_appends_its_events_and_is_marked_done(app: Application) {
         app.travel_to(at("2026-12-14T09:00:00Z"));
         let id = lamport::submit(enroll("ada"), "req-1").await.unwrap().id;
         app.travel_to(at("2026-12-14T09:00:05Z"));
@@ -98,11 +98,8 @@ mod slow {
                 .receipt(&default(), &AppendId::new("req-1").unwrap())
                 .await
                 .unwrap(),
-            Some(Appended {
-                first: Position::new(0),
-                next: Position::new(1),
-            }),
-            "the append is made under the command's idempotency key"
+            None,
+            "a durable run leaves no receipt: the transaction that marks it done makes it once"
         );
         let (status, released) = db::query!(
             "SELECT status, locked_until IS NULL AND updated_at = '2026-12-14T09:00:05Z' FROM lamport_commands"

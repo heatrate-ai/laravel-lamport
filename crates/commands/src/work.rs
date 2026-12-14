@@ -65,8 +65,8 @@ pub struct Worked {
 
 /// Claims the oldest available durable command of `context` and runs it, as `policy` says.
 ///
-/// The command runs by its registered name, from its payload, under its idempotency key, and is
-/// marked done in the transaction that appends its events. A rejection marks it rejected; any
+/// The command runs by its registered name, from its payload, and is marked done in the
+/// transaction that appends its events, so it runs once. A rejection marks it rejected; any
 /// other failure retries it after a backoff that doubles with each attempt, until its last
 /// attempt, whose failure makes it dead, with a dead letter. A command claimed past its last
 /// attempt, because a worker stopped mid-attempt and its lease ran out, is made dead without
@@ -102,7 +102,7 @@ pub async fn work(
             Some(run) => {
                 store
                     .complete(context, &claimed, async || {
-                        run(store, context, policy.conflict_retries, &claimed.payload, &claimed.key).await
+                        run(store, context, policy.conflict_retries, &claimed.payload).await
                     })
                     .await?
             }

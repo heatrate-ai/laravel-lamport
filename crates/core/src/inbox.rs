@@ -134,7 +134,7 @@ pub struct Submitted {
 pub struct Claimed {
     /// The inbox's identifier for the command.
     pub id: CommandId,
-    /// The key the command was submitted under, which its append is made under at most once.
+    /// The key the command was submitted under.
     pub key: AppendId,
     /// The command's name, which it is run by.
     pub name: CommandName,

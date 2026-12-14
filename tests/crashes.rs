@@ -152,7 +152,10 @@ mod slow {
                 .receipt(&ContextName::new(context()).unwrap(), &AppendId::new("req-1").unwrap())
                 .await
                 .unwrap();
-            assert!(receipt.is_some(), "the append is kept under the command's key");
+            assert_eq!(
+                receipt, None,
+                "the run leaves no receipt: its transaction makes it once"
+            );
             drop_tables(&tables).await;
             scenario.teardown();
         }
