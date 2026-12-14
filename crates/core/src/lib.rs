@@ -19,6 +19,7 @@ mod error;
 mod event;
 #[doc(hidden)]
 pub mod failpoints;
+mod fields;
 mod inbox;
 mod memory;
 mod memory_inbox;
@@ -34,7 +35,9 @@ pub use event::{Appended, Event, NewEvent, Payload, StoredEvent};
 /// What the derives of `lamport` expand to. Not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::event::{decode_json, encode_json};
+    pub use serde;
+
+    pub use crate::fields::{Reader, Writer};
 }
 pub use inbox::{
     Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,

@@ -13,6 +13,7 @@ mod criteria;
 mod events;
 mod model;
 mod names;
+mod payloads;
 mod receipts;
 mod store;
 mod tables;

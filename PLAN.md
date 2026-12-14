@@ -686,13 +686,21 @@ than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows
       decode_json}`. *Tests* (`tests/events.rs`): an event without serde, whose `encode` writes
       keys of its own, is stored as written and read back; a payload that does not fit a
       derived event fails with its position and where, without its content.
-- [ ] **6.2 `#[derive(Event)]` writes the payload.** One JSON key per field, as serde wrote it,
+- [x] **6.2 `#[derive(Event)]` writes the payload.** One JSON key per field, as serde wrote it,
       through `::lamport::` paths only (no serde dependency in the application for the struct);
       `#[lamport(rename = "...")]`, `#[lamport(default)]`, and a missing `Option` reading `None`.
       A decode error names the event and the field, never the payload. *Tests:* payloads written
       by the Phase 5 code (kept as fixtures) decode unchanged; a renamed field reads its old key;
       an added `Option` or `default` field reads older payloads; a missing required field fails
       with its name; trybuild: an unknown `#[lamport(...)]` key, `default` on a tag field.
+      `lamport::__private::{Writer, Reader}` write and read the object; a missing `Option` reads
+      `None` through a deserializer that only answers `deserialize_option`, as serde's derive does.
+      A tag's key defaults to the field's payload key, so one `rename` keeps both. A field-less
+      struct stays `null`, as serde stored it. `#[serde(..)]` beside the derive is refused, since
+      it would no longer change the payload. *Tests* (`tests/payloads.rs`): an event with ten field
+      kinds is written byte for byte as serde wrote it and its stored payload decodes, keys in
+      any order and unknown keys too; trybuild also: `#[serde(..)]` on a field, two fields under
+      one key, a field type without serde.
 - [ ] **6.3 The `Durable` trait and `#[derive(Durable)]`.** `add_durable::<C>()` needs
       `Command + Durable`, with a `diagnostic::on_unimplemented` note to add the derive; the
       inbox stores and the worker reads the command through it, with the same `rename` and

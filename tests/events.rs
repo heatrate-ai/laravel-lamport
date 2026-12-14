@@ -161,8 +161,8 @@ fn a_payload_that_does_not_fit_fails_without_showing_its_content() {
     };
     assert!(
         message.starts_with(
-            "the event at position 7 does not decode: the payload of `StudentSubscribed` does not fit its type \
-             (data error at line 1, column"
+            "the event at position 7 does not decode: the field `seats_left` of `StudentSubscribed` does not fit \
+             its type (data error)"
         ),
         "{message}"
     );
@@ -204,19 +204,19 @@ fn a_commands_events_are_converted_in_order_and_fail_on_the_first_bad_one() {
 }
 
 /// The derived twin of [`StudentSubscribed`], under the same stored name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, lamport::Event)]
+#[derive(Debug, Clone, PartialEq, lamport::Event)]
 #[lamport(name = "StudentSubscribed")]
 struct DerivedSubscribed {
     #[tag]
     course: String,
-    #[tag(key = "student")]
-    #[serde(rename = "student")]
+    #[tag]
+    #[lamport(rename = "student")]
     student_id: String,
-    #[serde(rename = "seats_left")]
+    #[lamport(rename = "seats_left")]
     seats: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize, lamport::Event)]
+#[derive(Debug, lamport::Event)]
 struct CourseRenamed {
     #[tag]
     course: u32,

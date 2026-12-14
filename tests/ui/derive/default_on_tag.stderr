@@ -1,0 +1,5 @@
+error: a `#[tag]` field cannot be `#[lamport(default)]`: events stored without it have no such tag
+ --> tests/ui/derive/default_on_tag.rs:4:15
+  |
+4 |     #[lamport(default)]
+  |               ^^^^^^^

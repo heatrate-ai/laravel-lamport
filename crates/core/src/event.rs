@@ -2,17 +2,14 @@
 
 use std::fmt;
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-
 use crate::names::{EventName, Position, Tag};
 use crate::{Error, Result};
 
 /// An event type of the application, stored as JSON under its name with its tags.
 ///
 /// The event writes its own payload with [`encode`](Event::encode) and reads it back with
-/// [`decode`](Event::decode). `#[derive(Event)]` writes both; by hand, any JSON will do, as
-/// below with serde.
+/// [`decode`](Event::decode). `#[derive(Event)]` writes both, one JSON key per field; by hand,
+/// any JSON will do, as below with serde.
 ///
 /// # Examples
 ///
@@ -70,41 +67,6 @@ pub trait Event: Sized {
     fn decode(payload: &Payload) -> Result<Self>;
 }
 
-/// Returns `value`, the event named `name`, as a payload, through its serde `Serialize`.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] if `value` does not serialize to JSON, without the error's text,
-/// which may quote the event's data.
-#[doc(hidden)]
-pub fn encode_json<T: Serialize>(name: &str, value: &T) -> Result<Payload> {
-    let json = serde_json::to_string(value).map_err(|error| {
-        Error::Invalid(format!(
-            "the event `{name}` does not serialize to JSON ({})",
-            category(&error)
-        ))
-    })?;
-    Ok(Payload(json.into_boxed_str()))
-}
-
-/// Returns the event named `name` that `payload` holds, through its serde `Deserialize`.
-///
-/// # Errors
-///
-/// Returns [`Error::Invalid`] if the payload does not fit, naming where, without the error's
-/// text, which may quote the payload.
-#[doc(hidden)]
-pub fn decode_json<T: DeserializeOwned>(name: &str, payload: &Payload) -> Result<T> {
-    serde_json::from_str(payload.as_json()).map_err(|error| {
-        Error::Invalid(format!(
-            "the payload of `{name}` does not fit its type ({} error at line {}, column {})",
-            category(&error),
-            error.line(),
-            error.column()
-        ))
-    })
-}
-
 /// An event's body: one JSON value, kept as its text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Payload(Box<str>);
@@ -121,6 +83,11 @@ impl Payload {
             return Err(Error::Invalid("an event payload must be one JSON value".to_owned()));
         }
         Ok(Self(json.into_boxed_str()))
+    }
+
+    /// Returns the payload holding `json`, which a [`Writer`](crate::fields::Writer) wrote.
+    pub(crate) fn written(json: String) -> Self {
+        Self(json.into_boxed_str())
     }
 
     /// Returns the payload's JSON text.
