@@ -60,6 +60,8 @@ pub(crate) async fn process<E>(
                 *slot = Some(error);
                 return Err(laravel::Error::msg("the processor failed to apply its batch"));
             }
+            #[cfg(feature = "failure_injection")]
+            fail::fail_point!(lamport_core::failpoints::BEFORE_CHECKPOINT);
             if to != from {
                 advance(tables, processor, to).within(tx).statement().await?;
             }

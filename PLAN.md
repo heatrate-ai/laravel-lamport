@@ -649,8 +649,14 @@ Goal: read models that track their position, update exactly once, and can be rep
       waits for the batch applying and starts over; a failed reset keeps the checkpoint;
       `project` catches up 10,050 events on the fake; `replay` rebuilds; `project` panics for
       an unregistered or failing processor. `docs/testing.md` gains "Event processors".
-- [ ] **5.6 Failure injection** (`tests/suite_processors.rs`): a crash between apply and
+- [x] **5.6 Failure injection** (`tests/suite_processors.rs`): a crash between apply and
       checkpoint leaves nothing applied, because both are in one transaction.
+      The failpoint `lamport::before-checkpoint` fires after a batch applied, before its
+      checkpoint moves. *Tests* (`tests/processor_crashes.rs`, on a database that commits): a
+      worker stopped there commits nothing and leaves the checkpoint free, and the next run
+      applies each event once; a worker stopped in its second batch keeps the first, and the
+      next run applies the rest. Both fail against a batch that commits its checkpoint before
+      applying.
 - [ ] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
       HTTP test that replay gives the same result.
 - [ ] **5.8 Guide:** `docs/processors.md`.
