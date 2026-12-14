@@ -4,6 +4,9 @@
 - [Defining events](#defining-events)
     - [Event names](#event-names)
     - [Tags](#tags)
+    - [Field types](#field-types)
+    - [The derive beneath the attribute](#the-derive-beneath-the-attribute)
+- [Changing events](#changing-events)
 - [Reading events back](#reading-events-back)
 - [Positions](#positions)
 
@@ -17,13 +20,11 @@ Each event is stored with a name, a set of tags, and a JSON payload. The name sa
 <a name="defining-events"></a>
 ## Defining events
 
-An event is a struct that derives `lamport::Event`, along with serde's `Serialize` and `Deserialize`. Keep them in `src/events/`:
+An event is a struct marked `#[lamport::event]`. Keep them in `src/events/`:
 
 ```rust
-use serde::{Deserialize, Serialize};
-
 /// A course was defined with a number of seats.
-#[derive(Debug, Clone, Serialize, Deserialize, lamport::Event)]
+#[lamport::event]
 pub struct CourseDefined {
     #[tag]
     pub course: String,
@@ -31,7 +32,7 @@ pub struct CourseDefined {
 }
 
 /// A student took a seat in a course.
-#[derive(Debug, Clone, Serialize, Deserialize, lamport::Event)]
+#[lamport::event]
 pub struct StudentSubscribed {
     #[tag]
     pub course: String,
@@ -40,7 +41,19 @@ pub struct StudentSubscribed {
 }
 ```
 
-The payload is the struct as serde writes it to JSON. An event must be a struct with named fields: the derive refuses enums, unions, and tuple structs at compile time.
+The attribute derives `Debug`, `Clone`, and `lamport::Event`. Put it first among the struct's attributes, and add any other derive you need below it:
+
+```rust
+#[lamport::event]
+#[derive(PartialEq, Eq)]
+pub struct CourseDefined {
+    // ...
+}
+```
+
+Deriving `Debug`, `Clone`, or `lamport::Event` beside the attribute is a compile error, since it derives them itself. So is putting it on an enum, a union, or a tuple struct: an event is a struct with named fields, or with none.
+
+Lamport stores the payload as a JSON object with one key per field, in field order, such as `{"course":"rust-101","capacity":2}`. An event without fields is stored as `null`.
 
 <a name="event-names"></a>
 ### Event names
@@ -48,7 +61,7 @@ The payload is the struct as serde writes it to JSON. An event must be a struct 
 An event is stored under its type's name, so `CourseDefined` is stored as `CourseDefined`. Stored events are found by that name, so if you rename the type, keep the stored name with `#[lamport(name = "...")]`:
 
 ```rust
-#[derive(Serialize, Deserialize, lamport::Event)]
+#[lamport::event]
 #[lamport(name = "CourseDefined")]
 pub struct CourseOpened {
     #[tag]
@@ -57,15 +70,15 @@ pub struct CourseOpened {
 }
 ```
 
-The name is available as the constant `CourseOpened::NAME`.
+The name is available as the constant `CourseOpened::NAME`, from the `lamport::Event` trait.
 
 <a name="tags"></a>
 ### Tags
 
-Each field marked `#[tag]` becomes a tag. The tag's key is the field's name, and its value is the field's `Display` output, so any field that implements `Display` may be a tag. To give the tag another key, write `#[tag(key = "...")]`:
+Each field marked `#[tag]` becomes a tag. The tag's key is the field's key in the payload, and its value is the field's `Display` output, so any field that implements `Display` may be a tag. To give the tag another key, write `#[tag(key = "...")]`:
 
 ```rust
-#[derive(Serialize, Deserialize, lamport::Event)]
+#[lamport::event]
 pub struct StudentSubscribed {
     #[tag]
     pub course: String,
@@ -76,7 +89,78 @@ pub struct StudentSubscribed {
 
 Tag what a command may need to find the event by, usually the identifiers of the things it concerns. A tag isn't a copy of the field for queries: the payload still holds every field.
 
-Names, tag keys, and tag values are never empty, hold at most 255 bytes, and contain no control characters. The derive checks names and keys when it compiles. A tag value is checked when a command appends the event, and a value that breaks the rule fails the command.
+Names, tag keys, and tag values are never empty, hold at most 255 bytes, and contain no control characters. Names and keys are checked when the event compiles. A tag value is checked when a command appends the event, and a value that breaks the rule fails the command.
+
+<a name="field-types"></a>
+### Field types
+
+Lamport writes and reads each field with serde, so a field's type must implement `Serialize` and `Deserialize`. Strings, numbers, booleans, `Option`, `Vec`, and maps already do. Derive them on your own types that you use as fields:
+
+```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum Level {
+    Beginner,
+    Advanced,
+}
+
+#[lamport::event]
+pub struct CourseLevelSet {
+    #[tag]
+    pub course: String,
+    pub level: Level,
+}
+```
+
+`level` is stored as `"Beginner"` or `"Advanced"`. A field whose type lacks serde's traits is a compile error at that field.
+
+The event struct itself doesn't derive serde. `#[serde(..)]` attributes on it or on its fields are refused, since they wouldn't change what Lamport stores; use the `#[lamport(..)]` attributes in [Changing events](#changing-events) instead.
+
+<a name="the-derive-beneath-the-attribute"></a>
+### The derive beneath the attribute
+
+`#[lamport::event]` is short for `#[derive(Debug, Clone, lamport::Event)]`. When an event shouldn't derive `Debug` or `Clone`, such as one with a field type that can't be cloned, derive `lamport::Event` alone. Every `#[tag]` and `#[lamport(..)]` attribute works the same:
+
+```rust
+#[derive(lamport::Event)]
+pub struct CourseDefined {
+    #[tag]
+    pub course: String,
+    pub capacity: u32,
+}
+```
+
+The derived `Debug` shows the event's fields. Lamport never formats an event with it, so payloads stay out of Lamport's logs and errors; only the assertions of `lamport::testing` print an event when they fail.
+
+`lamport::Event` is an ordinary trait: its `NAME`, `tags`, `encode`, and `decode` can be written by hand, for a payload stored in some other shape.
+
+<a name="changing-events"></a>
+## Changing events
+
+Stored events never change, so an event type must keep reading the events stored before each change to it:
+
+- **Renaming the type:** keep its stored name with `#[lamport(name = "...")]`, as in [Event names](#event-names).
+- **Renaming a field:** keep its stored key with `#[lamport(rename = "...")]`. A tag on the field keeps that key too, unless `#[tag(key = "...")]` names another.
+- **Adding a field:** make it an `Option`, which reads `None` from events stored without it, or mark it `#[lamport(default)]`, which reads `Default::default()`. Any other new field fails to decode older events. A `#[tag]` field can't be `default`, since older events have no such tag.
+- **Removing a field:** older events still decode, since keys the struct doesn't have are ignored.
+- **Changing a field's type:** every stored value must still deserialize into the new type.
+
+This event was `CourseDefined { course, capacity }`, and still reads every `CourseDefined` stored before the change:
+
+```rust
+#[lamport::event]
+#[lamport(name = "CourseDefined")]
+pub struct CourseOpened {
+    #[tag]
+    pub course: String,
+    #[lamport(rename = "capacity")]
+    pub seats: u32,
+    pub waitlist: Option<u32>,
+    #[lamport(default)]
+    pub archived: bool,
+}
+```
 
 <a name="reading-events-back"></a>
 ## Reading events back
@@ -89,9 +173,9 @@ if let Some(defined) = event.decode::<CourseDefined>()? {
 }
 ```
 
-`decode` returns `None` for an event stored under another name, so a command that selects several kinds of event tries each in turn. It fails if the payload doesn't fit the type, such as after a field was removed from a struct whose stored events still need it. Make a new field an `Option`, or mark it `#[lamport(default)]`, so that events stored before it still decode; `#[lamport(rename = "...")]` keeps a renamed field reading its stored key.
+`decode` returns `None` for an event stored under another name, so a command that selects several kinds of event tries each in turn. It fails if the payload doesn't fit the type, such as after a field was added without `Option` or `#[lamport(default)]`.
 
-Errors never quote an event's payload, which may hold personal data: a decoding error names the event and its position and says where the payload went wrong, but not what it holds.
+Errors never quote an event's payload, which may hold personal data. A decoding error names the event, its position, and the field, but not what it holds: ``the event at position 7 does not decode: the field `capacity` of `CourseDefined` is missing``.
 
 <a name="positions"></a>
 ## Positions

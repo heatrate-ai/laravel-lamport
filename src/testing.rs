@@ -36,12 +36,13 @@ pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 /// use lamport::testing::Scenario;
 /// use lamport::{Command, Criterion, EventName, Events, StoredEvent, Tag};
 ///
-/// #[derive(lamport::Event)]
+/// #[lamport::event]
 /// struct CourseDefined {
 ///     #[tag]
 ///     course: String,
 /// }
 ///
+/// #[lamport::command]
 /// struct DefineCourse {
 ///     course: String,
 /// }

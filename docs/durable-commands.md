@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Writing durable commands](#writing-durable-commands)
+    - [Changing a waiting command](#changing-a-waiting-command)
 - [Submitting commands](#submitting-commands)
     - [Submitting to another context](#submitting-to-another-context)
     - [Errors](#errors)
@@ -25,15 +26,17 @@ Lamport runs each durable command exactly once, even when a worker stops partway
 <a name="writing-durable-commands"></a>
 ## Writing durable commands
 
-A durable command is an ordinary [command](commands.md#writing-commands) that also derives `lamport::DurableCommand`, because the inbox keeps its fields as JSON until a worker runs it. The derive writes one key per field; each field's type needs serde's `Serialize` and `Deserialize`:
+A durable command is an ordinary [command](commands.md#writing-commands) marked `#[lamport::command]`. The attribute derives `lamport::DurableCommand`, which writes the command's fields to the inbox as JSON, one key per field, and reads them back when a worker runs it. Each field's type needs serde's `Serialize` and `Deserialize`:
 
 ```rust
-#[derive(Debug, lamport::DurableCommand)]
+#[lamport::command]
 pub struct Subscribe {
     pub course: String,
     pub student: String,
 }
 ```
+
+The attribute also derives `Debug` and `Clone`. To leave those out, derive `lamport::DurableCommand` alone with `#[derive(lamport::DurableCommand)]`.
 
 Register it with `add_command` instead of `add`. A durable command can still be run at once with `lamport::execute`:
 
@@ -46,7 +49,29 @@ Application::configure()
     })
 ```
 
-The worker finds the command by its `NAME` and decodes its fields, so keep both stable while commands may be waiting in the inbox. A command whose fields no longer decode fails each attempt, and ends in the [dead letters](#dead-letters).
+Registering a command without `lamport::DurableCommand` this way is a compile error that says to add the derive.
+
+<a name="changing-a-waiting-command"></a>
+### Changing a waiting command
+
+The worker finds a command by its `NAME` and decodes its fields, perhaps after a release changed the type, so keep the `NAME` while commands may be waiting in the inbox. Fields change as an [event's](events.md#changing-events) do:
+
+- **Renaming a field:** keep its stored key with `#[lamport(rename = "...")]`.
+- **Adding a field:** make it an `Option`, which reads `None` from commands submitted without it, or mark it `#[lamport(default)]`, which reads `Default::default()`.
+- **Removing a field:** waiting commands still decode, since keys the struct doesn't have are ignored.
+
+```rust
+#[lamport::command]
+pub struct Subscribe {
+    pub course: String,
+    #[lamport(rename = "student")]
+    pub student_id: String,
+    #[lamport(default)]
+    pub notify: bool,
+}
+```
+
+A command whose fields no longer decode fails each attempt, with an error that names the field but never its value, and ends in the [dead letters](#dead-letters).
 
 <a name="submitting-commands"></a>
 ## Submitting commands

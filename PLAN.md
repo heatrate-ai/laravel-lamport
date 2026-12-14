@@ -731,10 +731,18 @@ than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows
       derive, an enum, a union, a tuple struct, arguments, and a function; the durable suite's
       `Enroll` has no `Debug` and runs through `submit`, `work`, and `execute`, and its `Remind`
       and `Reminded` use the attributes; `Debug` of a waiting command shows its name only.
-- [ ] **6.5 Guides.** `docs/events.md` (the attribute, the derive beneath it, field types that
+- [x] **6.5 Guides.** `docs/events.md` (the attribute, the derive beneath it, field types that
       need serde, changing a stored event), `docs/commands.md`, `docs/durable-commands.md`
       (`#[lamport::command]`, changing a waiting command), `docs/testing.md`, and the README's
       example.
+      `docs/events.md` gains sections on field types, the derive beneath the attribute, and
+      changing events (rename, `default`, `Option`, removed fields, changed types);
+      `docs/durable-commands.md` gains "Changing a waiting command"; `docs/commands.md` declares
+      its example with `#[lamport::command]` and says when to leave it out; `docs/testing.md`
+      says the helpers need neither `PartialEq` nor `Debug` on events. The README had no example,
+      so it gains a short one: an event, a command, and how to register and run it. The
+      `Scenario` rustdoc example uses both attributes. Every new snippet was compiled once in a
+      throwaway module.
 - [ ] **6.6 Demo app:** its events use `#[lamport::event]` and its commands `#[lamport::command]`,
       without serde derives; serde stays a dependency only where a field's type needs it. *Tests:*
       the demo's tests on the fake and on PostgreSQL, unchanged.
