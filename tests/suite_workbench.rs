@@ -5,6 +5,9 @@
     reason = "tests and their helpers panic on failure by design"
 )]
 
+mod http_courses;
 mod http_health;
+#[allow(dead_code, reason = "each suite uses some of the shared helpers")]
+mod support;
 #[path = "../workbench/app/mod.rs"]
 mod workbench;

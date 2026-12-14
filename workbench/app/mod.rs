@@ -3,9 +3,16 @@
 //! `cargo workbench serve` serves it, and the suite `workbench` tests it over HTTP. Both declare
 //! this module as `workbench` at their crate root, so its paths start with `crate::workbench`.
 
-use lamport::LamportServiceProvider;
+use lamport::{LamportServiceProvider, RegistersCommands};
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
+
+use crate::workbench::commands::{DefineCourse, Subscribe};
+
+pub mod commands;
+pub mod events;
+pub mod http;
+pub mod routes;
 
 laravel::db::migrations!(fn migrations = "workbench/database/migrations");
 
@@ -15,8 +22,11 @@ pub fn configure() -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
         })
+        .with_services(|app| {
+            app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
+        })
         .with_migrations(migrations())
         .with_routing(|routing, _| {
-            routing.health("/up");
+            routing.api(routes::api).health("/up");
         })
 }
