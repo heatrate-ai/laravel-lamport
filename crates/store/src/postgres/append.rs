@@ -86,6 +86,10 @@ async fn decided(tx: &mut Transaction<'_>, tables: &ContextTables, append: &Appe
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the row is
 /// missing or negative.
 async fn lock_head(tx: &mut Transaction<'_>, tables: &ContextTables) -> Result<Position> {
+    // ponytail: the head row stays locked until the append commits, so one context takes about
+    // one append per commit's flush, near 800 a second however many writers it has (measured
+    // in Phase 7). Group commit, one transaction for the appends waiting on the lock, if a
+    // context needs more.
     let head = &tables.head;
     let next = Statement {
         sql: format!(r#"SELECT next_position FROM "{head}" FOR NO KEY UPDATE"#),

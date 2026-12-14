@@ -771,8 +771,30 @@ phase decode; each refusal has a compile-fail test.
 
 ## Phase 7: Hardening and the first release
 
-- [ ] Benchmarks again, compared with the Phase 2 append baseline (2.6) and the Phase 3
+- [x] Benchmarks again, compared with the Phase 2 append baseline (2.6) and the Phase 3
       command baseline (3.7). Decide on group commit from the numbers, not before.
+      Rerun 2026-12-14, same machine and PostgreSQL as 2.6 and 3.7:
+
+      | Run | Baseline | Now (95% interval) |
+      | --- | --- | --- |
+      | Append, unconditional | 1.193 ms | 1.276 ms (1.265 to 1.286) |
+      | Append, conditional | 1.444 ms | 1.605 ms (1.591 to 1.619) |
+      | Command, no key | 2.032 ms | 1.978 ms (1.948 to 2.009) |
+      | Command, a new key | 2.675 ms | 2.511 ms (2.490 to 2.535) |
+      | Command, a repeated key | 0.310 ms | 0.292 ms (0.287 to 0.298) |
+      | Command, memory store | 9 µs | 9.4 µs (8.9 to 9.9) |
+
+      Commands are as fast as at 3.7 or faster, and appends are within the drift 3.7 already
+      measured between days (the conditional append ran 1.61 ms then). Phase 6's encoding,
+      field by field with a read-back, doesn't show: the memory-store command, which is all
+      executor, is unchanged. The first new-key run measured 2.72 ms with a wide interval; two
+      reruns measured 2.49 and 2.51 ms, so it was noise.
+      Group commit: not for 0.1. One append holds its context's head row until it commits, so a
+      context takes about one append per flush, near 800 a second, whatever its writers; group
+      commit would lift that ceiling, not speed up one append. No context of the demo, or any
+      application yet, comes near it, and contexts are independent, so load splits across them.
+      `lock_head` carries the ceiling as a `ponytail:` comment, and the backlog keeps group
+      commit for a context that needs more.
 - [ ] Metrics (append latency, conflicts, inbox depth, processor lag) alongside the existing spans.
 - [ ] CI (`.github/workflows/ci.yml`, with the `github-actions` skill) as soon as the repo has a
       remote: the full gate, nextest `ci` profile with Postgres, doctests, `cargo deny`,
