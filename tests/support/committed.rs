@@ -2,7 +2,7 @@
 
 use lamport::ContextTables;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, AssertSqlSafe, DatabaseManager};
+use laravel::db::{self, DatabaseManager};
 use laravel::testing::prelude::*;
 
 use super::database_url;
@@ -29,14 +29,9 @@ pub async fn committed_database(app: &Application) {
 
 /// Drops `tables` if they exist.
 pub async fn drop_tables(tables: &ContextTables) {
-    let names: Vec<String> = [&tables.events, &tables.tags, &tables.append_receipts, &tables.head]
-        .iter()
-        .map(|table| format!(r#""{table}""#))
-        .collect();
     db::connection(COMMITTED)
         .unwrap()
-        .query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {}", names.join(", "))))
-        .statement()
+        .transaction(async |tx| lamport::drop_context_tables(tx, tables).await)
         .await
         .unwrap();
 }

@@ -37,6 +37,16 @@ const DEFAULT_CONFLICT_RETRIES: u32 = 3;
 /// How many days append receipts are kept, unless configured.
 const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 
+/// How long a worker holds a durable command it claimed, in seconds, unless configured.
+const DEFAULT_COMMAND_LEASE_SECONDS: u64 = 60;
+
+/// How many attempts a durable command gets before it is dead, unless configured.
+const DEFAULT_COMMAND_MAX_ATTEMPTS: u32 = 5;
+
+/// How long a durable command waits after its first failed attempt, in seconds, unless
+/// configured; each later failure doubles the wait.
+const DEFAULT_COMMAND_BACKOFF_SECONDS: u64 = 10;
+
 /// Seconds in a day, for the receipt window.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -100,6 +110,10 @@ pub struct ContextConfig {
     pub append_receipts_table: String,
     /// The table holding the context's head.
     pub head_table: String,
+    /// The inbox of durable commands.
+    pub commands_table: String,
+    /// The table of durable commands that kept failing.
+    pub dead_letters_table: String,
 }
 
 impl ContextConfig {
@@ -116,6 +130,8 @@ impl ContextConfig {
             tags_table: table("TAGS_TABLE", "tags"),
             append_receipts_table: table("APPEND_RECEIPTS_TABLE", "append_receipts"),
             head_table: table("HEAD_TABLE", "head"),
+            commands_table: table("COMMANDS_TABLE", "commands"),
+            dead_letters_table: table("DEAD_LETTERS_TABLE", "dead_letters"),
         }
     }
 }
@@ -125,7 +141,8 @@ impl ContextConfig {
 /// [`Lamport::from_env`] reads it, and the fields are public, so an application may change any
 /// of them in code. Each context's settings come from variables named after it: the default
 /// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
-/// `LAMPORT_APPEND_RECEIPTS_TABLE`, and `LAMPORT_HEAD_TABLE`; a declared context reads the same
+/// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`, and
+/// `LAMPORT_DEAD_LETTERS_TABLE`; a declared context reads the same
 /// names with its own name after `LAMPORT_`, in uppercase with each character other than a
 /// letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +157,15 @@ pub struct Lamport {
     pub conflict_retries: u32,
     /// How long append receipts are kept (`LAMPORT_RECEIPT_WINDOW`, in days, by default 7).
     pub receipt_window: Duration,
+    /// How long a worker holds a durable command it claimed before another may claim it again
+    /// (`LAMPORT_COMMAND_LEASE`, in seconds, by default 60). Keep it longer than a command runs.
+    pub command_lease: Duration,
+    /// How many attempts a durable command gets: a failure on the last one makes it dead, with a
+    /// dead letter (`LAMPORT_COMMAND_MAX_ATTEMPTS`, by default 5).
+    pub command_max_attempts: u32,
+    /// How long a durable command waits after its first failed attempt before it runs again;
+    /// each later failure doubles the wait (`LAMPORT_COMMAND_BACKOFF`, in seconds, by default 10).
+    pub command_backoff: Duration,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -162,6 +188,17 @@ impl Lamport {
             store: env.get("LAMPORT_STORE").unwrap_or(StoreKind::Postgres),
             conflict_retries: env.get("LAMPORT_CONFLICT_RETRIES").unwrap_or(DEFAULT_CONFLICT_RETRIES),
             receipt_window: Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY)),
+            command_lease: Duration::from_secs(
+                env.get("LAMPORT_COMMAND_LEASE")
+                    .unwrap_or(DEFAULT_COMMAND_LEASE_SECONDS),
+            ),
+            command_max_attempts: env
+                .get("LAMPORT_COMMAND_MAX_ATTEMPTS")
+                .unwrap_or(DEFAULT_COMMAND_MAX_ATTEMPTS),
+            command_backoff: Duration::from_secs(
+                env.get("LAMPORT_COMMAND_BACKOFF")
+                    .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
+            ),
             contexts: BTreeMap::from([(default_context.clone(), tables)]),
             default_context,
         }

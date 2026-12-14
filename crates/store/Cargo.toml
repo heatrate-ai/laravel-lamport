@@ -13,8 +13,11 @@ doc = false
 
 [features]
 database-postgres = ["dep:laravel", "laravel/database-postgres", "dep:serde_json"]
+## Failpoints in the durable worker, for Lamport's own crash tests.
+failure_injection = ["dep:fail", "fail/failpoints"]
 
 [dependencies]
+fail = { workspace = true, optional = true }
 lamport_core.workspace = true
 laravel = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

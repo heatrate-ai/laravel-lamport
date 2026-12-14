@@ -28,8 +28,13 @@
 | `LAMPORT_TAGS_TABLE` | `<context>_tags` | Its tags table |
 | `LAMPORT_APPEND_RECEIPTS_TABLE` | `<context>_append_receipts` | Its append receipts table |
 | `LAMPORT_HEAD_TABLE` | `<context>_head` | Its head table |
+| `LAMPORT_COMMANDS_TABLE` | `<context>_commands` | Its inbox of durable commands |
+| `LAMPORT_DEAD_LETTERS_TABLE` | `<context>_dead_letters` | Its table of durable commands that kept failing |
 | `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
 | `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
+| `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
+| `LAMPORT_COMMAND_MAX_ATTEMPTS` | `5` | How many attempts a durable command gets; a failure on the last makes it dead, with a dead letter |
+| `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
 
 A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the application from starting, with every other invalid variable listed alongside it.
 
@@ -71,7 +76,7 @@ config.section_mut::<Lamport>().add_context(env, "billing").events_table = "ledg
 <a name="tables-and-connections"></a>
 ### Tables and connections
 
-A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, and `<context>_head`, on the default connection. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
+A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, and `<context>_dead_letters`, on the default connection. Durable commands live on the same connection as the events, so a command's events and its inbox update commit together. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
 
 A table name starts with a lowercase letter or an underscore, holds only lowercase letters, digits, and underscores, and has at most 63 bytes. A context whose name breaks that rule, such as `eu-shop`, needs its tables named.
 
@@ -105,6 +110,7 @@ The application refuses to boot, naming the problem, when:
 - a context's name or a table name breaks its rule,
 - two tables on one connection have the same name, in one context or two,
 - the default context is not declared, such as after changing `default_context` in code,
+- `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS` is `0`,
 - `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
 - two registered commands have the same name.
 

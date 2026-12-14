@@ -77,28 +77,50 @@ where
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if laravel::context::Context::current().is_none() {
-                return Err(CommandError::Failed(Error::Unsupported(
-                    "a command runs inside an application's context, not in a task spawned outside it".to_owned(),
-                )));
-            }
-            let Some(config) = laravel::config().get::<Lamport>().cloned() else {
-                return Err(CommandError::Failed(Error::Invalid(
-                    "Lamport's config is not set: install LamportServiceProvider".to_owned(),
-                )));
-            };
-            let context = self.context.unwrap_or(config.default_context);
-            if !config.contexts.contains_key(&context) {
-                return Err(CommandError::Failed(Error::Invalid(format!(
-                    "the context `{context}` is not declared"
-                ))));
-            }
-            let context = ContextName::new(context)?;
+            let Running { config, context, store } = running(self.context).await?;
             let key = self.key.map(AppendId::new).transpose().map_err(CommandError::Invalid)?;
-            let store = laravel::container::resolve::<Store>().await.map_err(|error| {
-                CommandError::Failed(Error::Internal(format!("the store could not be built: {error}")))
-            })?;
             lamport_commands::execute(&store, &context, config.conflict_retries, &self.command, key.as_ref()).await
         })
     }
+}
+
+/// What running a command in the application needs: Lamport's config, the context, and the
+/// store.
+pub(crate) struct Running {
+    pub(crate) config: Lamport,
+    pub(crate) context: ContextName,
+    pub(crate) store: Store,
+}
+
+/// Returns what running a command in `context`, or the default context, needs.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] outside an application's context, [`Error::Invalid`] without
+/// Lamport's config or for an undeclared context, and [`Error::Internal`] if the store cannot be
+/// built.
+pub(crate) async fn running(context: Option<String>) -> Result<Running, Error> {
+    if laravel::context::Context::current().is_none() {
+        return Err(Error::Unsupported(
+            "a command runs inside an application's context, not in a task spawned outside it".to_owned(),
+        ));
+    }
+    let Some(config) = laravel::config().get::<Lamport>().cloned() else {
+        return Err(Error::Invalid(
+            "Lamport's config is not set: install LamportServiceProvider".to_owned(),
+        ));
+    };
+    let context = context.unwrap_or_else(|| config.default_context.clone());
+    if !config.contexts.contains_key(&context) {
+        return Err(Error::Invalid(format!("the context `{context}` is not declared")));
+    }
+    let context = ContextName::new(context)?;
+    let store = laravel::container::resolve::<Store>()
+        .await
+        .map_err(|error| Error::Internal(format!("the store could not be built: {error}")))?;
+    Ok(Running {
+        config,
+        context,
+        store: (*store).clone(),
+    })
 }

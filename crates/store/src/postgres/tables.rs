@@ -89,11 +89,16 @@ pub struct ContextTables {
     pub append_receipts: TableName,
     /// One row: the position the next event gets, locked by each append.
     pub head: TableName,
+    /// The inbox of durable commands, one row per idempotency key.
+    pub commands: TableName,
+    /// The durable commands that kept failing, one row per command.
+    pub dead_letters: TableName,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
-    /// `<context>_tags`, `<context>_append_receipts`, and `<context>_head`.
+    /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
+    /// and `<context>_dead_letters`.
     ///
     /// # Errors
     ///
@@ -107,17 +112,26 @@ impl ContextTables {
             tags: table("tags")?,
             append_receipts: table("append_receipts")?,
             head: table("head")?,
+            commands: table("commands")?,
+            dead_letters: table("dead_letters")?,
         })
     }
 
     /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 4] {
+    pub(crate) fn names(&self) -> [&TableName; 6] {
         self.all()
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 4] {
-        [&self.events, &self.tags, &self.append_receipts, &self.head]
+    fn all(&self) -> [&TableName; 6] {
+        [
+            &self.events,
+            &self.tags,
+            &self.append_receipts,
+            &self.head,
+            &self.commands,
+            &self.dead_letters,
+        ]
     }
 
     /// Checks that no two tables share a name; the fields are public, so a caller can break it.
@@ -156,6 +170,8 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         tags,
         append_receipts,
         head,
+        commands,
+        dead_letters,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -195,9 +211,57 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
+        // The inbox of durable commands: one row per idempotency key, claimed by a lease
+        // (`locked_until`) and fenced on `claims`, which a retry never resets.
+        format!(
+            r#"CREATE TABLE "{commands}" (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                idempotency_key text NOT NULL UNIQUE,
+                name text NOT NULL,
+                payload json NOT NULL,
+                status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
+                attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
+                available_at timestamptz NOT NULL,
+                locked_until timestamptz,
+                last_error text,
+                result json,
+                created_at timestamptz NOT NULL,
+                updated_at timestamptz NOT NULL
+            )"#
+        ),
+        // What a claim scans: the pending commands, in the order they become available.
+        format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
+        format!(
+            r#"CREATE TABLE "{dead_letters}" (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                command_id bigint NOT NULL UNIQUE REFERENCES "{commands}" (id) ON DELETE CASCADE,
+                attempts integer NOT NULL CHECK (attempts >= 0),
+                error text NOT NULL,
+                failed_at timestamptz NOT NULL
+            )"#
+        ),
     ];
     for statement in statements {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
+    Ok(())
+}
+
+/// Drops a context's tables, those that exist.
+///
+/// Use it in a test that created a context's tables with [`create_context_tables`], to remove
+/// them again. It runs on the transaction's connection.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses the statement.
+pub async fn drop_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    // Names are checked, so quoting them is enough; dead letters reference commands, and
+    // dropping them together drops the reference too.
+    let names = tables.all().map(|table| format!(r#""{table}""#)).join(", ");
+    tx.query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {names}")))
+        .statement()
+        .await?;
     Ok(())
 }

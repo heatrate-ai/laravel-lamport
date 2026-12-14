@@ -5,6 +5,7 @@
 - [Faking the store](#faking-the-store)
     - [Given events](#given-events)
     - [Assertions](#assertions)
+    - [Durable commands](#durable-commands)
 - [Running commands in tests](#running-commands-in-tests)
 - [Racing commands](#racing-commands)
 - [Testing on PostgreSQL](#testing-on-postgresql)
@@ -116,6 +117,38 @@ lamport
 assert_eq!(lamport.appended().len(), 2);
 ```
 
+<a name="durable-commands"></a>
+### Durable commands
+
+The fake has an inbox too, so a route that submits a [durable command](durable-commands.md) with `lamport::submit` works without a database. Check what was submitted, then work the inbox as a worker would and check what the commands did:
+
+```rust
+#[laravel::test]
+async fn a_subscription_is_accepted_then_carried_out(app: Application) {
+    let lamport = fake(&app);
+    lamport.given(Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 }));
+
+    app.post("/api/courses/rust-101/subscriptions")
+        .header("Idempotency-Key", "req-1")
+        .json(json!({ "student": "ada" }))
+        .await
+        .assert_accepted();
+    lamport.assert_submitted_with_key::<Subscribe>("req-1");
+
+    lamport.work().await;
+
+    lamport.assert_appended_tagged("student", "ada");
+}
+```
+
+| Method | Checks that, in the default context |
+| --- | --- |
+| `assert_submitted::<C>()` | the application submitted a `C` |
+| `assert_submitted_with_key::<C>(key)` | the application submitted a `C` under the idempotency key `key` |
+| `assert_dead_lettered::<C>()` | a `C` is dead, with a dead letter |
+
+`work()` runs the default context's available commands until none is left, and returns each attempt as a `Worked`; `submitted()` returns every submitted command with its status and attempts. A command whose attempt fails waits its backoff before it is available again, by Laravel's clock, as on PostgreSQL. To see one reach the dead letters, travel in time between calls to `work()`, or give the test application `LAMPORT_COMMAND_MAX_ATTEMPTS=1`, so its first failure makes it dead.
+
 <a name="running-commands-in-tests"></a>
 ## Running commands in tests
 
@@ -161,7 +194,7 @@ The runs interleave at each await, so a run's condition fails when another appen
 
 Tests that don't fake the store keep events in `PostgreSQL`, and need Lamport's [migration](installation.md#creating-the-tables) in your application's migrations. With Laravel's `refresh_database`, each test borrows a test database and runs in a transaction that rolls back, so events never outlive the test.
 
-A test that races requests at the database needs its appends to commit: inside one test's transaction, the racing runs share one connection and can't contend for `PostgreSQL`'s locks as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables`.
+A test that races requests at the database needs its appends to commit: inside one test's transaction, the racing runs share one connection and can't contend for `PostgreSQL`'s locks as they would in production. Give that test an application whose Lamport context is on a connection that commits, to a database of its own, and create and drop the context's tables in the test with `lamport::create_context_tables` and `lamport::drop_context_tables`.
 
 That application must not use `refresh_database`. Lamport's migration creates the tables the configuration names, so a test application that names other tables would build a shared test database with those tables in place of the usual ones, and other tests that borrow it would miss theirs.
 

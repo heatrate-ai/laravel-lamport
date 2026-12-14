@@ -16,6 +16,8 @@ fn defaults(context: &str) -> ContextConfig {
         tags_table: format!("{context}_tags"),
         append_receipts_table: format!("{context}_append_receipts"),
         head_table: format!("{context}_head"),
+        commands_table: format!("{context}_commands"),
+        dead_letters_table: format!("{context}_dead_letters"),
     }
 }
 
@@ -30,6 +32,9 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
             default_context: "lamport".to_owned(),
             conflict_retries: 3,
             receipt_window: 7 * DAY,
+            command_lease: Duration::from_secs(60),
+            command_max_attempts: 5,
+            command_backoff: Duration::from_secs(10),
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -42,8 +47,12 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_CONTEXT", "shop"),
         ("LAMPORT_CONNECTION", "reporting"),
         ("LAMPORT_EVENTS_TABLE", "shop_ledger"),
+        ("LAMPORT_COMMANDS_TABLE", "shop_inbox"),
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
+        ("LAMPORT_COMMAND_LEASE", "300"),
+        ("LAMPORT_COMMAND_MAX_ATTEMPTS", "8"),
+        ("LAMPORT_COMMAND_BACKOFF", "2"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -55,11 +64,15 @@ fn the_environment_sets_the_store_and_the_default_context() {
             default_context: "shop".to_owned(),
             conflict_retries: 5,
             receipt_window: 30 * DAY,
+            command_lease: Duration::from_secs(300),
+            command_max_attempts: 8,
+            command_backoff: Duration::from_secs(2),
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {
                     connection: Some("reporting".to_owned()),
                     events_table: "shop_ledger".to_owned(),
+                    commands_table: "shop_inbox".to_owned(),
                     ..defaults("shop")
                 },
             )]),
@@ -74,6 +87,7 @@ fn a_declared_context_takes_the_default_names_and_its_own_variables() {
         ("LAMPORT_EVENTS_TABLE", "ledger"),
         ("LAMPORT_BILLING_CONNECTION", "billing"),
         ("LAMPORT_BILLING_HEAD_TABLE", "billing_position"),
+        ("LAMPORT_BILLING_DEAD_LETTERS_TABLE", "billing_failed"),
         ("LAMPORT_EU_SHOP_TAGS_TABLE", "eu_shop_labels"),
     ]);
     let mut lamport = Lamport::from_env(&env);
@@ -89,6 +103,7 @@ fn a_declared_context_takes_the_default_names_and_its_own_variables() {
                 ContextConfig {
                     connection: Some("billing".to_owned()),
                     head_table: "billing_position".to_owned(),
+                    dead_letters_table: "billing_failed".to_owned(),
                     ..defaults("billing")
                 }
             ),

@@ -96,6 +96,12 @@ name!(
     "an" "append id"
 );
 name!(
+    /// The name of a command, such as `Subscribe`, which a durable command is run by.
+    CommandName,
+    "a" "command name"
+);
+
+name!(
     /// The name of a context: a sequence of events with positions of its own.
     ContextName,
     "a" "context name"

@@ -51,7 +51,7 @@ output.
 | D3 | Positions are gap-free, assigned from `next_position` under `FOR NO KEY UPDATE` on the one row of the context's head table | As in Lamport: positions are visible in commit order, so checkpoints never skip an event |
 | D4 | Tags are key/value pairs, kept on the event row and again in the context's tags table `(key, value, position)` | As in Lamport: a criterion is answered from its first tag's index, in position order |
 | D5 | A condition is `(marker, criteria)` and fails if a matching event exists at or after the marker. The marker is the head returned with the read | A command that matched nothing still guards against concurrent appends |
-| D6 | Append receipts make an append idempotent. A command's idempotency key is its receipt | One mechanism for sync and durable commands |
+| D6 | Append receipts make an append idempotent. A command's idempotency key is its receipt; a durable command's run appends without one (D36) | One mechanism for the commands a request runs |
 | D7 | The decision logic (receipts, then conditions, then positions) is shared code. Engines only read and write | As in Lamport: the engines behave alike by construction, and the contract suite proves it |
 | D8 | Users get a concrete `Store` (cheap `Clone`, `Arc` inside) over a private `enum Engine { Memory, Postgres }`, not `dyn Trait` | ms-rust M-DI-HIERARCHY and M-SERVICES-CLONE; the memory engine is the testing implementation (M-MOCKABLE-SYSCALLS) |
 | D9 | Config picks the engine (`LAMPORT_STORE=memory\|postgres`). The feature `database-postgres` only adds that engine | Additive features (M-FEATURES-ADDITIVE); memory works out of the box (M-OOBE); the feature name matches Laravel's |
@@ -75,6 +75,15 @@ output.
 | D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
 | D29 | Contexts are declared in code, as Laravel's extra cache stores are. The provider sets the `Lamport` section from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window), and the application declares each further context in its `with_config` callback: `config.section_mut::<Lamport>().add_context(env, "billing")`. A declared context starts from D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the tables the config names, and refuses a context it does not declare | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts. `#[config::section]` takes only the framework's sections, so a package section is changed with `section_mut`, as `docs/packages.md` shows |
 | D30 | An idempotency key names one request. A run under a key whose receipt is kept is answered from it (`Store::receipt`) without reading or deciding, so a repeat gets the first run's positions even though the command, deciding again, would now refuse. A command deciding nothing under a key still leaves a receipt. A run racing another under its key, refused because the other appended other events under it, is answered from the other's receipt too | A repeated `Subscribe` would otherwise see its own subscription and reject. Extends D6 |
+| D31 | The inbox's SQL lives with the store's PostgreSQL engine and is reached through `Store` (`Store::submit`, and the claim and completion to come); `crates/commands` holds the durable worker's logic. `lamport::submit(command, key)` stores a command once per key: a repeat is answered with the first's id and current status, and a key submitted before for another command (name or payload) is refused as `Invalid` (422), as D25 refuses an append id. A command must be registered to be submitted, so no worker meets a command it cannot run. The memory engine has no inbox until the fake inbox (4.8) | All SQL stays in the PostgreSQL modules, which hold the statement builder and the contexts' connections, and the engine enum stays the one place that branches on the engine. A durable command's body must not be silently dropped for an older one under the same key |
+| D32 | A durable command is registered with `Commands::add_durable::<C>()`, which needs `Serialize + DeserializeOwned` and keeps a type-erased runner that decodes the payload and runs the executor without a key (D36); `add` stays for commands only run directly. A worker's attempt runs in one transaction on the context's connection (`Store::complete`): what the executor reads and appends joins it, as a savepoint, and the command is marked done where `(id, claims)` still match (D37); otherwise everything rolls back (`Attempted::LeaseLost`). A rejection is carried as its text | Commands run only by `execute` need no serde. Laravel's nested `transaction` makes the executor's own append transaction a savepoint of the worker's, so the executor runs unchanged and its append commits with the done-update or not at all |
+| D33 | Durable commands run in every queue worker, as a tick, on the PostgreSQL store, and in `lamport:work` processes; both work every declared context unless told otherwise. `lamport:retry {id}` gives a dead command all its attempts again and removes its dead letter, so it can die again with a new one. Dead letters are listed without payloads | Queue workers are already running, so an application gets durable commands without a new process; a dedicated `lamport:work` adds throughput, and `SKIP LOCKED` lets both share an inbox. A retried command that kept its attempts would be dead at its next claim, and a kept dead letter would block its next one (`command_id` is unique). Payloads never reach logs or output |
+| D34 | Failpoints use the `fail` crate (as rusty-dev's failure-injection pattern does), and its `FailScenario` guard in place of `serial_test`: it resets every failpoint when dropped and holds a process-wide lock, so crash tests never overlap under plain `cargo test`; nextest gives each test a process of its own anyway | The owner's decision, to add only `fail`. A second crate would only repeat the lock `FailScenario` already takes. `fail` brings `rand` 0.8 beside the `rand` 0.10 in the lock, which `cargo deny` reports as a warning, not an error |
+| D35 | The memory engine has an inbox with the PostgreSQL inbox's rules, so the fake (and `LAMPORT_STORE=memory`) runs durable commands; this replaces D31's last sentence. `crates/core` stays without a clock: `MemoryEngine`'s inbox takes the time as an argument, and `Store` holds a clock for it, the system's by default, Laravel's in stores the provider and `fake` build. The memory engine has no transactions, so an attempt that lost its lease mid-run keeps its append, which only a test moving the clock mid-attempt can cause | Laravel's fakes swap the service in the container, so the faked `Store` must answer `submit` and `work`; a test-only branch above the engine would break the one-branch rule. Reading Laravel's clock keeps leases and backoffs under the test's time travel, as D27 keeps `Store::memory()` usable without an application |
+| D36 | A worker runs a durable command without an idempotency key, so its append leaves no receipt; this amends D6 and D32. The inbox key still makes a submission once per request, and the transaction that marks the command done makes its run once on PostgreSQL | Receipts and inbox keys would share one namespace per context, and D30 answers a key with a receipt without deciding, so a synchronous run's receipt under a key a client reused would mark another durable command done with nothing appended. On PostgreSQL the receipt added nothing: a run that does not commit its done-update leaves no events either. On the memory store, a run whose lease ran out mid-attempt may now append twice, within D35's limit |
+| D37 | A claim is fenced on `claims`, a count of every claim of the command that nothing resets, not on `attempts`, which `lamport:retry` resets to give the command all its attempts again (D33) | Fenced on `attempts`, a worker that stalled past its lease before a retry could complete its stale attempt once the retried command reached the same attempt number |
+| D38 | A worker works each context on its own: a context whose inbox fails is reported and skipped for the round, and the others go on. The tick fails after trying every context, with the first error; `lamport:work` prints the error and exits with status 1 when every context failed in a round, or, with `--stop-when-empty`, when a context failed in its last round | One context on a connection that is down, or not migrated, would otherwise stop every other context's commands, in every queue worker and `lamport:work` process |
+| D39 | Boot refuses a zero `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS`. A repeated submission is the same command when its name matches and its payload is the same JSON value (`jsonb` equality; parsed values in memory), not the same text | A zero lease fails every claim and zero attempts makes every command dead unrun, so both are mistakes to stop at boot, as D29's checks do. serde writes a `HashMap` in a per-process order, so comparing text refused a client's retry handled by another process |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -97,19 +106,19 @@ laravel-lamport/
                           of the internal crates at the crate root, one path each
     foundation.rs         LamportServiceProvider
     config.rs             LamportConfig section
-    console.rs            lamport:work, lamport:replay, lamport:retry, lamport:dead-letters
-    testing.rs            lamport::testing (feature `testing`): fake, Scenario, assertions
+    console.rs            lamport:work and its tick, lamport:replay, lamport:retry, lamport:dead-letters
+    testing.rs            lamport::testing (feature `testing`): fake (store and inbox), Scenario, assertions
   crates/
     core/                 laravel-lamport-core: errors, types, criteria, decide, memory engine,
                           Event and Command traits. No Laravel dependency
-    store/                laravel-lamport-store: Store, Postgres engine (`database-postgres`)
-    commands/             laravel-lamport-commands: executor; durable inbox (`database-postgres`)
+    store/                laravel-lamport-store: Store, Postgres engine and inbox SQL (`database-postgres`)
+    commands/             laravel-lamport-commands: executor; durable worker (`database-postgres`)
     processors/           laravel-lamport-processors: processors, checkpoints, runner
   macros/
     core/                 laravel-lamport-macros: #[derive(Event)] (as Laravel's macros/core)
   tests/database/migrations/  the test app's migrations: `lamport::migration!` per context
   tests/
-    support/mod.rs        configure(), create(), Postgres test databases, failpoint guards
+    support/mod.rs        configure(), create(), Postgres test databases
     suite_store.rs        engine contract suite, store and model tests
     suite_commands.rs     executor and command tests
     suite_durable.rs      inbox and failure injection (required-features: database-postgres)
@@ -168,11 +177,12 @@ Rules (rusty-dev, ms-rust):
   need a feature declare `required-features`.
 - **Tags are module paths** inside the suites: `mod serial`, `mod slow`, `mod proptest`.
   `.config/nextest.toml` serializes `serial`, hides `slow` locally (CI runs everything) and never
-  retries `proptest`. Under plain `cargo test`, `serial` tests also carry
-  `#[serial_test::serial]`.
-- **Failpoints.** Their names are `pub const` strings in one module, always compiled; only the
-  call sites are behind the `failure_injection` feature. A drop guard in `tests/support` resets
-  each failpoint.
+  retries `proptest`. Under plain `cargo test`, a `serial` test holds `fail::FailScenario`
+  (D34).
+- **Failpoints.** Their names are `pub const` strings in `lamport::failpoints`, always compiled;
+  only the call sites are behind the `failure_injection` feature, which the package's own
+  dev-dependency on itself enables. Each test holds `fail::FailScenario`, which resets every
+  failpoint when dropped and lets one such test run at a time in a process (D34).
 - **Waiting.** No fixed sleeps: poll with a bound. Proptest regression files are committed.
 - **No tautologies.** Every test fails without the change and asserts behavior a user or the
   store contract depends on (M-TAUTOLOGICAL-TESTS).
@@ -486,32 +496,97 @@ tests them with the user-facing helpers.
 Goal: commands accepted into a Postgres inbox are carried out exactly once, survive crashes,
 and end in a dead-letter table when they keep failing.
 
-- [ ] **4.1 Migration,** for each context's commands and dead-letter tables, on the context's
+- [x] **4.1 Migration,** for each context's commands and dead-letter tables, on the context's
       connection, so a command's append and its inbox update commit in one transaction (D10,
-      D13); `lamport::migration!` gains them. Commands `(idempotency key UNIQUE, name, payload, status,
-      attempts, available_at, locked_until, last_error, result, timestamps)` and dead letters.
-- [ ] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
-- [ ] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
+      D13); `create_context_tables`, and so `lamport::migration!`, creates them, named by
+      `LAMPORT_COMMANDS_TABLE` and `LAMPORT_DEAD_LETTERS_TABLE`. Commands `(id, idempotency_key
+      UNIQUE, name, payload json, status ∈ pending|done|rejected|dead, attempts, available_at,
+      locked_until, last_error, result json, created_at, updated_at)`, with a partial index on
+      `(available_at, id)` of the pending ones; dead letters `(id, command_id UNIQUE → commands,
+      attempts, error, failed_at)`, the command row keeping its name and payload.
+      `drop_context_tables` drops every table of a context, for tests and benchmarks that create
+      their own.
+- [x] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
+      `lamport::submit(command, key)`, with `.context(name)`, through `Store::submit` (D31):
+      pending, available at Laravel's now. A repeat reads the row in a statement of its own,
+      which sees a racing submission's commit. *Tests:* `tests/suite_durable.rs` (`submit`), with
+      twenty submissions racing on one key a hundred times on a committed database.
+- [x] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
       fenced on `(id, attempts)`, the trick Laravel's database queue driver uses. Lease times come
       from Laravel's clock.
-- [ ] **4.4 Execute.** In one transaction: run the command (append with receipt = idempotency
+      `Store::claim(context, lease)`: one statement takes the pending command available longest
+      (`available_at`, then `id`) whose lease is unset or over, counts the attempt, and sets
+      `locked_until`; it returns `Claimed { id, name, payload, attempts }`. *Tests:*
+      `tests/suite_durable.rs` (`claim`), with lease expiry by time travel and twenty workers
+      claiming ten commands at once, fifty times, on a committed database.
+- [x] **4.4 Execute.** In one transaction: run the command (append with receipt = idempotency
       key), then mark it done where `id` and `attempts` still match. If no row matches, roll back.
-- [ ] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated
+      `lamport::work()`, with `.context(name)`: claims for `LAMPORT_COMMAND_LEASE` (seconds,
+      default 60) and runs the command through its `add_durable` runner inside
+      `Store::complete` (D32), returning `Worked { id, attempts, outcome }`. A failed attempt
+      rolls back and leaves the command pending, for 4.5 to handle. *Tests:*
+      `tests/suite_durable.rs` (`work`), including a lost lease and a committing database.
+- [x] **4.5 Failure handling.** A rejection sets `rejected`. A transient error or repeated
       conflict backs off. At `attempts >= max` the command becomes `dead` and gets a dead-letter
       row (the key stays claimed).
       *Tests (time travel):* backoff and lease expiry, with no real waiting.
-- [ ] **4.6 Running it (facade `src/console.rs`).** A tick in queue workers, and `lamport:work` as
+      `Store::fail(context, claimed, Failure)`, fenced on `(id, attempts)`: `Rejected` sets
+      `rejected`; `Retry` sets `available_at` to now plus `LAMPORT_COMMAND_BACKOFF` (default 10 s)
+      doubled per attempt; `Dead`, at `LAMPORT_COMMAND_MAX_ATTEMPTS` (default 5), sets `dead`
+      and writes the dead letter in the same statement. Every failure but a rejection retries:
+      the worker can't tell a transient error from a lasting one, and a lasting one reaches the
+      dead letters after its attempts. A command claimed past its last attempt, whose last worker
+      stopped mid-attempt, is made dead without running. `Worked::settled` reports where the
+      attempt left the command. *Tests:* `tests/suite_durable.rs` (`failures`).
+- [x] **4.6 Running it (facade `src/console.rs`).** A tick in queue workers, and `lamport:work` as
       a `long_running` console command (D19). Console commands `lamport:dead-letters` and
-      `lamport:retry {id}`.
-- [ ] **4.7 Failure injection** (`tests/suite_durable.rs`, `mod serial`): failpoints after claim,
+      `lamport:retry {id}` (D33).
+      `lamport:work` takes one command from each context in turn (`--context`, repeatable, narrows
+      them), waits `--sleep` seconds (3) when none is available or stops with
+      `--stop-when-empty`, and stops after the current command on Ctrl+C or `SIGTERM`. The tick
+      `lamport:work` runs on the PostgreSQL store only, every 3 s with 1 s of jitter, working up to
+      100 commands per context. `Store::dead_letters(context)` lists the dead letters with their
+      command's name, never its payload; `Store::retry(context, id)` makes a dead command pending
+      with no attempts and removes its dead letter, in one statement. `Worked` carries the
+      command's name, and each worked command is logged. *Tests:* `tests/suite_durable.rs`
+      (`console`).
+- [x] **4.7 Failure injection** (`tests/suite_durable.rs`, `mod serial`): failpoints after claim,
       after append, and before the done-update.
       *Tests:* every crash leads to exactly one append and a completed command; a poison command
       reaches the dead-letter table.
-- [ ] **4.8 Test helpers:** the fake inbox, `assert_submitted`, `assert_submitted_with_key`,
+      `AFTER_CLAIM` fires in the worker, `AFTER_APPEND` in the executor once its append
+      succeeds, `BEFORE_DONE` in `Store::complete`'s transaction. A panic there stands in for a
+      worker that stops: the tests run the worker through the `lamport:work` tick, which catches
+      it as a queue worker would, on a committing database (D22), so the abandoned transaction
+      rolls back on a pooled connection that later attempts reuse. The command keeps its lease
+      until it runs out, then the next worker appends exactly once and marks it done. A command
+      that stops every worker is made dead without running once its attempts are used.
+      *Tests:* `tests/suite_durable.rs` (`crashes::slow::serial`).
+- [x] **4.8 Test helpers:** the fake inbox, `assert_submitted`, `assert_submitted_with_key`,
       `work()`, `assert_dead_lettered`.
-- [ ] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
+      The memory engine has an inbox (D35), so `fake(&app)`, and `LAMPORT_STORE=memory`, run
+      durable commands: `MemoryEngine` keeps each context's commands and dead letters with the
+      PostgreSQL inbox's rules (one command per key, leases, the doubling backoff, dead letters,
+      retry), taking the time as an argument; the provider gives memory stores Laravel's clock.
+      `StoreFake` gains `submitted()`, `assert_submitted::<C>()`,
+      `assert_submitted_with_key::<C>(key)`, `work()` (the default context until no command is
+      available, returning each `Worked`), and `assert_dead_lettered::<C>()`. *Tests:*
+      `tests/suite_durable.rs` (`memory_inbox`, `fake_inbox`); `docs/testing.md` gains
+      "Durable commands".
+- [x] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
       the inbox.
-- [ ] **4.10 Guide:** `docs/durable-commands.md`.
+      `POST /api/courses/{course}/subscriptions` with an `Idempotency-Key` header submits
+      `Subscribe`, now `add_durable` and serde, and answers 202 with `{ command, status }`; a
+      repeat under the key answers with where the command stands, and a key reused for another
+      student is a 422. Without the header it runs at once, as before. *Tests* (the demo's
+      `tests/courses.rs`, on the fake and with `LAMPORT_STORE=postgres`): drained with
+      `lamport:work --stop-when-empty`, a subscription is carried out once and its key then
+      answers `done`; one the course refuses answers `rejected`.
+- [x] **4.10 Guide:** `docs/durable-commands.md`.
+      Writing, submitting (with the demo's handler), running workers (queue workers,
+      `lamport:work`, `lamport::work`), how a command runs exactly once, failed commands, dead
+      letters, the memory store, and testing; linked from the README, `docs/commands.md`, and
+      `docs/testing.md`.
 
 **Exit:** every failpoint test passes; the demo's durable path works on real Postgres.
 

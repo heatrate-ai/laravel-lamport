@@ -26,6 +26,11 @@ path = "tests/suite_commands.rs"
 name = "foundation"
 path = "tests/suite_foundation.rs"
 
+[[test]]
+name = "durable"
+path = "tests/suite_durable.rs"
+required-features = ["database-postgres"]
+
 [[bench]]
 name = "execute"
 harness = false
@@ -35,6 +40,8 @@ harness = false
 database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = ["dep:futures-util"]
+## Failpoints in the durable worker, for Lamport's own crash tests. Not for applications.
+failure_injection = ["lamport_commands/failure_injection", "lamport_store/failure_injection"]
 
 [dependencies]
 lamport_commands.workspace = true
@@ -42,6 +49,7 @@ lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+serde.workspace = true
 futures-util = { workspace = true, optional = true }
 tracing.workspace = true
 
@@ -49,7 +57,8 @@ tracing.workspace = true
 # The package's own tests use its test helpers and the PostgreSQL engine.
 criterion.workspace = true
 laravel = { workspace = true, features = ["database-postgres"] }
-laravel-lamport = { path = ".", features = ["database-postgres", "testing"] }
+fail = { workspace = true, features = ["failpoints"] }
+laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -79,6 +88,7 @@ lamport_store = { package = "laravel-lamport-store", path = "crates/store", vers
 laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+fail = "0.5"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"

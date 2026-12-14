@@ -2,7 +2,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use lamport_core::{Append, ContextName, Event, Events, Position, StoredEvent};
+use lamport_commands::Worked;
+use lamport_core::{Append, Command, ContextName, Event, Events, Position, StoredEvent, SubmittedCommand};
 use lamport_store::Store;
 use laravel::Application;
 
@@ -32,7 +33,7 @@ use crate::config::Lamport;
 /// Panics if the configured default context has a name that breaks the rule for names.
 #[must_use = "the fake's assertions are made through the handle"]
 pub fn fake(app: &Application) -> StoreFake {
-    let store = Store::memory();
+    let store = Store::memory().__with_clock(crate::foundation::laravel_clock);
     app.swap(store.clone());
     let context = app
         .config()
@@ -42,6 +43,7 @@ pub fn fake(app: &Application) -> StoreFake {
                 .unwrap_or_else(|error| panic!("the default context cannot be faked: {error}"))
         });
     StoreFake {
+        app: app.clone(),
         store,
         context,
         given: Mutex::default(),
@@ -54,6 +56,7 @@ pub fn fake(app: &Application) -> StoreFake {
 /// Events added with [`given`](StoreFake::given) are not counted as appended.
 #[derive(Debug)]
 pub struct StoreFake {
+    app: Application,
     store: Store,
     context: ContextName,
     /// The positions of the given events.
@@ -177,4 +180,113 @@ impl StoreFake {
         );
         self
     }
+
+    /// Returns the commands the application submitted to the default context's inbox, in the
+    /// order they were submitted, each with where it stands.
+    #[must_use]
+    pub fn submitted(&self) -> Vec<SubmittedCommand> {
+        self.store.__memory_submitted(&self.context).unwrap_or_default()
+    }
+
+    /// Checks that the application submitted a command of type `C`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no submitted command is a `C`.
+    #[track_caller]
+    pub fn assert_submitted<C: Command>(&self) -> &Self {
+        let submitted = self.submitted();
+        assert!(
+            submitted.iter().any(|command| command.name.as_str() == C::NAME),
+            "expected a submitted `{}`, but the application submitted {}",
+            C::NAME,
+            listed(&submitted)
+        );
+        self
+    }
+
+    /// Checks that the application submitted a command of type `C` under the idempotency key
+    /// `key`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no `C` was submitted under `key`.
+    #[track_caller]
+    pub fn assert_submitted_with_key<C: Command>(&self, key: &str) -> &Self {
+        let submitted = self.submitted();
+        assert!(
+            submitted
+                .iter()
+                .any(|command| command.name.as_str() == C::NAME && command.key.as_str() == key),
+            "expected `{}` submitted under {key}, but the application submitted {}",
+            C::NAME,
+            listed(&submitted)
+        );
+        self
+    }
+
+    /// Works the default context's durable commands, as a worker would, until none is
+    /// available, and returns each attempt.
+    ///
+    /// A command whose attempt fails waits its backoff, by Laravel's clock, before it is
+    /// available again: travel in time to work it again, or set `LAMPORT_COMMAND_MAX_ATTEMPTS`
+    /// to 1 to make its first failure dead.
+    ///
+    /// # Panics
+    ///
+    /// Panics if working a command fails, which only the store failing does.
+    pub async fn work(&self) -> Vec<Worked> {
+        let context = self.context.as_str().to_owned();
+        let worked = self
+            .app
+            .scope(async move || {
+                let mut worked = Vec::new();
+                while let Some(attempt) = crate::work().context(context.as_str()).await? {
+                    worked.push(attempt);
+                }
+                Ok::<_, lamport_core::Error>(worked)
+            })
+            .await;
+        worked.unwrap_or_else(|error| panic!("working the inbox failed: {error}"))
+    }
+
+    /// Checks that a command of type `C` is dead, with a dead letter.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no `C` has a dead letter.
+    #[track_caller]
+    pub fn assert_dead_lettered<C: Command>(&self) -> &Self {
+        let dead = at_once(self.store.dead_letters(&self.context))
+            .unwrap_or_else(|error| panic!("the memory store failed to list its dead letters: {error}"));
+        if dead.iter().any(|letter| letter.name.as_str() == C::NAME) {
+            return self;
+        }
+        assert!(
+            !dead.is_empty(),
+            "expected a dead `{}`, but no command is dead",
+            C::NAME
+        );
+        let dead: Vec<String> = dead
+            .iter()
+            .map(|letter| format!("`{}` {} ({})", letter.name, letter.command, letter.error))
+            .collect();
+        panic!(
+            "expected a dead `{}`, but the dead commands are {}",
+            C::NAME,
+            dead.join(", ")
+        );
+    }
+}
+
+/// Describes submitted commands for a failure message, or says there are none.
+fn listed(submitted: &[SubmittedCommand]) -> String {
+    if submitted.is_empty() {
+        return "nothing".to_owned();
+    }
+    submitted
+        .iter()
+        .map(|command| format!("`{}` under {} ({})", command.name, command.key, command.status))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

@@ -15,24 +15,33 @@
 //! | --- | --- |
 //! | `database-postgres` | The `PostgreSQL` engine, and [`migration!`] for a context's tables |
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
+//! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 
 pub mod config;
+mod console;
 mod execute;
 mod foundation;
+mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod work;
 
 #[doc(inline)]
 pub use execute::{Execution, execute};
 #[doc(inline)]
 pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
-pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands};
+pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
+pub use submit::{Submission, submit};
+pub use work::{Work, work};
 
+#[doc(hidden)]
+pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Command, Condition, ContextName, Criterion, Error, Event, EventName, Events, NewEvent,
-    Payload, Position, Result, Selection, StoredEvent, Tag, TagKey, TagValue,
+    Append, AppendId, Appended, Attempted, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
+    ContextName, Criterion, DeadLetter, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload,
+    Position, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_macros::Event;
@@ -40,7 +49,7 @@ pub use lamport_macros::Event;
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]
 #[doc(inline)]
-pub use lamport_store::{ContextTables, TableName, create_context_tables};
+pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_context_tables};
 
 /// Defines the migration that creates a context's tables, as Lamport's config names them.
 ///

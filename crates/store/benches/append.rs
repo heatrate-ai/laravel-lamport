@@ -21,7 +21,7 @@ use lamport_facade::{
     Tag,
 };
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, AssertSqlSafe, DatabaseManager};
+use laravel::db::{self, DatabaseManager};
 
 /// The connection to the benchmark's database.
 const BENCH: &str = "bench";
@@ -32,16 +32,6 @@ fn database_url(name: &str) -> String {
         .unwrap_or_else(|_| "postgres://postgres:password@127.0.0.1:5433/lamport_test".to_owned());
     let (server, _) = server.rsplit_once('/').expect("the database URL names a database");
     format!("{server}/{name}")
-}
-
-/// Runs `statement` on the benchmark's database.
-async fn run(statement: String) {
-    db::connection(BENCH)
-        .expect("the bench connection is registered")
-        .query(AssertSqlSafe(statement))
-        .statement()
-        .await
-        .expect("the statement runs");
 }
 
 /// Creates the `lamport_bench` database if missing, names it [`BENCH`], and gives `tables`
@@ -70,10 +60,11 @@ async fn prepare(app: &laravel::Application, tables: &ContextTables) {
 
 /// Drops `tables` if they exist.
 async fn drop_tables(tables: &ContextTables) {
-    let names = [&tables.events, &tables.tags, &tables.append_receipts, &tables.head]
-        .map(|table| format!(r#""{table}""#))
-        .join(", ");
-    run(format!("DROP TABLE IF EXISTS {names}")).await;
+    db::connection(BENCH)
+        .expect("the bench connection is registered")
+        .transaction(async |tx| lamport_facade::drop_context_tables(tx, tables).await)
+        .await
+        .expect("the tables are dropped");
 }
 
 /// Returns an append of one event tagged `entity`, guarded by that tag from `marker` if given.

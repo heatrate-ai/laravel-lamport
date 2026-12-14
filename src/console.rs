@@ -1,0 +1,189 @@
+//! Running durable commands: `lamport:work`, the tick in queue workers, and the dead letters'
+//! commands `lamport:dead-letters` and `lamport:retry`.
+#![expect(
+    clippy::missing_errors_doc,
+    reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
+)]
+
+use std::time::Duration;
+
+use lamport_commands::Worked;
+use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
+use laravel::console::{Console, command};
+use laravel::task;
+use laravel::time::Timestamp;
+
+use crate::config::Lamport;
+use crate::execute::{Running, running};
+
+/// The name of the tick that works the inbox in queue workers.
+pub(crate) const TICK: &str = "lamport:work";
+
+/// The most commands a tick works in one context, so a tick ends even while commands keep
+/// arriving.
+// ponytail: a tick works at most this many commands per context, each interval; a larger
+// backlog drains over later ticks, or faster with `lamport:work` processes.
+const TICK_BATCH: usize = 100;
+
+/// Work durable commands from the inbox until stopped.
+#[command("lamport:work", long_running)]
+async fn work(
+    /// Work only this declared context; repeat it for several. Every declared context by default.
+    #[arg(long = "context", value_name = "CONTEXT")]
+    contexts: Vec<String>,
+    /// The seconds to wait when no command is available.
+    #[arg(long, value_name = "SECONDS", default_value_t = 3)]
+    sleep: u64,
+    /// Stop once no command is available, instead of waiting.
+    #[arg(long)]
+    stop_when_empty: bool,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let shutdown = console.trap_shutdown()?;
+    let contexts = if contexts.is_empty() {
+        declared()?
+    } else {
+        // An undeclared context fails here, before any command runs.
+        for context in &contexts {
+            running(Some(context.clone())).await?;
+        }
+        contexts
+    };
+    loop {
+        let mut idle = true;
+        let mut failures = Vec::new();
+        // One command from each context in turn, so a busy context doesn't starve the others,
+        // and a failing one doesn't stop them.
+        for context in &contexts {
+            match crate::work().context(context.as_str()).await {
+                Ok(Some(worked)) => {
+                    idle = false;
+                    console.line(format!("{context} {}", describe(&worked)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    console.error(format!("{context}: {error}"));
+                    failures.push(error);
+                }
+            }
+            if shutdown.is_requested() {
+                return Ok(());
+            }
+        }
+        if failures.len() == contexts.len() || (idle && stop_when_empty) {
+            return failures.into_iter().next().map_or(Ok(()), |error| Err(error.into()));
+        }
+        if idle {
+            task::select! {
+                () = task::sleep(Duration::from_secs(sleep)) => {}
+                () = shutdown.wait() => return Ok(()),
+            }
+        }
+    }
+}
+
+/// List the dead durable commands of a context.
+#[command("lamport:dead-letters")]
+async fn dead_letters(
+    /// The declared context; the default context if not given.
+    #[arg(long)]
+    context: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let Running { context, store, .. } = running(context).await?;
+    let letters = store.dead_letters(&context).await?;
+    if letters.is_empty() {
+        console.info(format!("The context `{context}` has no dead letters."));
+        return Ok(());
+    }
+    console.table(
+        ["Command", "Name", "Attempts", "Failed at", "Error"],
+        letters.iter().map(row),
+    );
+    Ok(())
+}
+
+/// Run a dead durable command again, with all its attempts.
+#[command("lamport:retry")]
+async fn retry(
+    /// The dead command's id, as `lamport:dead-letters` lists it.
+    id: i64,
+    /// The declared context; the default context if not given.
+    #[arg(long)]
+    context: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let Running { context, store, .. } = running(context).await?;
+    if store.retry(&context, CommandId::new(id)).await? {
+        console.success(format!("The command {id} will run again."));
+        Ok(0)
+    } else {
+        console.error(format!("The context `{context}` has no dead command {id}."));
+        Ok(1)
+    }
+}
+
+/// Works the inbox of every declared context, in a queue worker's tick.
+///
+/// A context whose inbox fails is logged and left for the next tick, and the others are worked.
+///
+/// # Errors
+///
+/// Returns an error if Lamport's config is not set, and the first context's error, after
+/// working the others, if the store fails.
+pub(crate) async fn tick() -> laravel::Result<()> {
+    let mut failed = None;
+    for context in declared()? {
+        for _ in 0..TICK_BATCH {
+            match crate::work().context(context.as_str()).await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::error!(context = %context, error = %error, "working a context's durable commands failed");
+                    failed.get_or_insert(error);
+                    break;
+                }
+            }
+        }
+    }
+    failed.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Returns the names of the contexts Lamport's config declares.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the config is not set.
+fn declared() -> Result<Vec<String>, Error> {
+    laravel::config()
+        .get::<Lamport>()
+        .map(|config| config.contexts.keys().cloned().collect())
+        .ok_or_else(|| Error::Invalid("Lamport's config is not set: install LamportServiceProvider".to_owned()))
+}
+
+/// Describes how an attempt left its command, for `lamport:work`'s output.
+fn describe(worked: &Worked) -> String {
+    let ended = match (&worked.outcome, worked.settled) {
+        (_, None) => "its lease ran out, so the worker that claimed it again decides".to_owned(),
+        (Attempted::Failed(error), Some(CommandStatus::Rejected)) => format!("rejected: {error}"),
+        (Attempted::Failed(error), Some(CommandStatus::Pending)) => format!("failed, to run again: {error}"),
+        (Attempted::Failed(error), Some(CommandStatus::Dead)) => format!("dead: {error}"),
+        (_, Some(status)) => status.to_string(),
+    };
+    format!("#{} {}, attempt {}: {ended}", worked.id, worked.name, worked.attempts)
+}
+
+/// Returns a dead letter's cells, its failure time in UTC to the second.
+fn row(letter: &DeadLetter) -> [String; 5] {
+    let failed_at = Timestamp::try_from(letter.failed_at).map_or_else(
+        |_| "?".to_owned(),
+        |time| time.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+    );
+    [
+        letter.command.to_string(),
+        letter.name.to_string(),
+        letter.attempts.to_string(),
+        failed_at,
+        letter.error.clone(),
+    ]
+}

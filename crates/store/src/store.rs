@@ -3,11 +3,14 @@
 #[cfg(feature = "database-postgres")]
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
-use lamport_core::{Append, AppendId, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
+use lamport_core::{
+    Append, AppendId, Appended, Attempted, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
+    MemoryEngine, NewCommand, Position, Result, Selection, Submitted, SubmittedCommand,
+};
 
 #[cfg(feature = "database-postgres")]
 use crate::postgres::{self, ContextTables};
@@ -27,6 +30,8 @@ enum Engine {
 #[derive(Debug, Clone)]
 pub struct Store {
     engine: Engine,
+    /// The clock the memory engine's inbox reads; the PostgreSQL engine reads Laravel's.
+    clock: fn() -> SystemTime,
 }
 
 impl Store {
@@ -35,6 +40,31 @@ impl Store {
     pub fn memory() -> Self {
         Self {
             engine: Engine::Memory(Arc::default()),
+            clock: SystemTime::now,
+        }
+    }
+
+    /// Returns the store with the memory engine's inbox reading its times from `clock`.
+    ///
+    /// Lamport's provider gives the memory store Laravel's clock, so leases and backoffs follow
+    /// the application's time, travel in tests included. The `PostgreSQL` engine always reads
+    /// Laravel's clock.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __with_clock(mut self, clock: fn() -> SystemTime) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Returns the commands submitted to `context` of a memory store, for the test helpers;
+    /// `None` on `PostgreSQL`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __memory_submitted(&self, context: &ContextName) -> Option<Vec<SubmittedCommand>> {
+        match &self.engine {
+            Engine::Memory(engine) => Some(engine.submitted(context)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(_) => None,
         }
     }
 
@@ -89,6 +119,7 @@ impl Store {
         }
         Ok(Self {
             engine: Engine::Postgres(Arc::new(configured)),
+            clock: SystemTime::now,
         })
     }
 
@@ -163,6 +194,175 @@ impl Store {
             Engine::Memory(engine) => Ok(engine.receipt(context, id)),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, id).await,
+        }
+    }
+
+    /// Submits a durable command to the inbox of `context`, once per idempotency key.
+    ///
+    /// The first submission under a key stores the command as pending, available now by
+    /// Laravel's clock. A later one under the same key stores nothing and is answered with the
+    /// first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the key was submitted before
+    /// for another command (another name, or a payload of another JSON value),
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.submit", skip_all, fields(context = %context, command = %command.name))]
+    pub async fn submit(&self, context: &ContextName, command: &NewCommand) -> Result<Submitted> {
+        match &self.engine {
+            Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::submit(tables(contexts, context)?, command).await,
+        }
+    }
+
+    /// Claims the oldest available pending command of `context` for one attempt, under a lease.
+    ///
+    /// A pending command is available once its `available_at` has come, by Laravel's clock, and
+    /// no unexpired lease holds it. The claim commits at once: it counts the attempt and holds
+    /// the command for `lease`, so other workers skip it, and a worker that dies mid-attempt
+    /// leaves it to be claimed again, on the next attempt, when the lease runs out. Workers
+    /// claiming at once each take a different command. Returns `None` when no command is
+    /// available.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `lease` is zero or reaches past
+    /// the latest time Laravel's clock holds,
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.claim", skip_all, fields(context = %context))]
+    pub async fn claim(&self, context: &ContextName, lease: Duration) -> Result<Option<Claimed>> {
+        match &self.engine {
+            Engine::Memory(engine) => engine.claim(context, lease, (self.clock)()),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::claim(tables(contexts, context)?, lease).await,
+        }
+    }
+
+    /// Runs `attempt` at the claimed command `claimed` of `context`, and marks it done in the same
+    /// transaction.
+    ///
+    /// The transaction is on the context's connection, and what `attempt` writes through this
+    /// store joins it, so the command's events and its completion commit together or not at
+    /// all. The command is marked done only where its id and claims still match the claim: if
+    /// its lease ran out and another worker claimed it again, everything rolls back, and that
+    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.complete", skip_all, fields(context = %context, command = %claimed.id))]
+    pub async fn complete<T, E>(
+        &self,
+        context: &ContextName,
+        claimed: &Claimed,
+        attempt: impl AsyncFnOnce() -> std::result::Result<T, E>,
+    ) -> Result<Attempted<T, E>> {
+        match &self.engine {
+            // ponytail: the memory engine has no transactions, so an attempt whose lease ran out
+            // and was claimed again meanwhile keeps what it appended, and the next attempt
+            // appends again; leases run out only when a test moves the clock mid-attempt.
+            Engine::Memory(engine) => Ok(match attempt().await {
+                Err(error) => Attempted::Failed(error),
+                Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
+                Ok(_) => Attempted::LeaseLost,
+            }),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
+        }
+    }
+
+    /// Records how an attempt at the claimed command `claimed` of `context` that did not succeed
+    /// leaves it, and returns whether the claim still held.
+    ///
+    /// A rejection marks the command `rejected`. A retry leaves it pending, available again after
+    /// its delay by Laravel's clock. A dead command is marked `dead` and gets a dead letter in the
+    /// same statement; its row stays, so its idempotency key stays taken. Each releases the
+    /// lease and keeps the error as the command's last. Nothing changes, and this returns `false`,
+    /// if the command's id and claims no longer match the claim, because its lease ran out and
+    /// another worker claimed it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if a retry's delay reaches past
+    /// the latest time Laravel's clock holds,
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.fail", skip_all, fields(context = %context, command = %claimed.id))]
+    pub async fn fail(&self, context: &ContextName, claimed: &Claimed, failure: &Failure) -> Result<bool> {
+        match &self.engine {
+            Engine::Memory(engine) => engine.fail(context, claimed, failure, (self.clock)()),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::fail(tables(contexts, context)?, claimed, failure).await,
+        }
+    }
+
+    /// Returns the dead letters of `context`, the earliest failure first.
+    ///
+    /// A command gets a dead letter when its last attempt fails; [`retry`](Self::retry) removes
+    /// it. Each names the command and its last error, never its payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.dead_letters", skip_all, fields(context = %context))]
+    pub async fn dead_letters(&self, context: &ContextName) -> Result<Vec<DeadLetter>> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.dead_letters(context)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::dead_letters(tables(contexts, context)?).await,
+        }
+    }
+
+    /// Makes the dead command `id` of `context` pending again, with all its attempts, and
+    /// returns whether it was dead.
+    ///
+    /// One statement removes its dead letter and makes it available at once, by Laravel's clock,
+    /// with no attempts counted, so a worker runs it again. A command
+    /// that is not dead, or not in the inbox, is left as it is, and this returns `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database
+    /// fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.retry", skip_all, fields(context = %context, command = %id))]
+    pub async fn retry(&self, context: &ContextName, id: CommandId) -> Result<bool> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.retry(context, id, (self.clock)())),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::retry(tables(contexts, context)?, id).await,
         }
     }
 

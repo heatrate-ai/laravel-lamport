@@ -1,0 +1,346 @@
+//! The inbox of durable commands: submitting, once per idempotency key, and claiming under a
+//! lease.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::indexing_slicing
+)]
+
+use std::time::{Duration, SystemTime};
+
+use lamport_core::{
+    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, DeadLetter, Error, Failure, NewCommand,
+    Payload, Result, Submitted,
+};
+
+use laravel::time::Timestamp;
+
+use super::ContextTables;
+use super::statement::{Statement, connection, storage};
+
+/// Submits `command` to the inbox in `tables`, once per idempotency key.
+///
+/// The insert skips a key the inbox holds; a later statement then reads the row that holds it,
+/// since under `READ COMMITTED` a statement does not see a row a concurrent submission committed
+/// after the statement began, as the insert's skip may have waited for.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the key was submitted before for another command (another name
+/// or payload), and [`Error::Storage`] if the database fails.
+pub(crate) async fn submit(tables: &ContextTables, command: &NewCommand) -> Result<Submitted> {
+    let connection = connection(tables)?;
+    let inserted = insert(tables, command)
+        .on(&connection)
+        .select_one_as::<(i64,)>()
+        .await
+        .map_err(storage)?;
+    if let Some((id,)) = inserted {
+        return Ok(Submitted {
+            id: CommandId::new(id),
+            status: CommandStatus::Pending,
+            deduplicated: false,
+        });
+    }
+    let Some((id, status, same)) = earlier(tables, command)
+        .on(&connection)
+        .select_one_as::<(i64, String, bool)>()
+        .await
+        .map_err(storage)?
+    else {
+        lamport_core::internal!(
+            "the inbox skipped the key {} but holds no command under it",
+            command.key
+        );
+    };
+    if !same {
+        return Err(Error::Invalid(format!(
+            "the idempotency key {} was submitted before for another command",
+            command.key
+        )));
+    }
+    Ok(Submitted {
+        id: CommandId::new(id),
+        status: status.parse()?,
+        deduplicated: true,
+    })
+}
+
+/// Builds the insert of `command` as pending, available now, unless its key is taken.
+fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
+    let mut insert = Statement::default();
+    let key = insert.text(command.key.as_str());
+    let name = insert.text(command.name.as_str());
+    let payload = insert.text(command.payload.as_json());
+    let now = insert.timestamp(laravel::now());
+    insert.sql = format!(
+        r#"INSERT INTO "{}" (idempotency_key, name, payload, status, attempts, available_at, created_at, updated_at)
+           VALUES ({key}, {name}, {payload}::json, 'pending', 0, {now}, {now}, {now})
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING id"#,
+        tables.commands
+    );
+    insert
+}
+
+/// Builds the read of the command under `command`'s key: its id, its status, and whether it is
+/// the same command: the same name, and a payload of the same JSON value, whatever the order of
+/// its keys.
+fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
+    let mut earlier = Statement::default();
+    let key = earlier.text(command.key.as_str());
+    let name = earlier.text(command.name.as_str());
+    let payload = earlier.text(command.payload.as_json());
+    earlier.sql = format!(
+        r#"SELECT id, status, name = {name} AND payload::jsonb = {payload}::jsonb
+           FROM "{}" WHERE idempotency_key = {key}"#,
+        tables.commands
+    );
+    earlier
+}
+
+/// Claims the oldest available pending command in `tables` for one attempt, under `lease`.
+///
+/// One statement, committed at once: it locks the command with `SKIP LOCKED`, so workers
+/// claiming at once each take another, counts the attempt, and holds the command until the lease
+/// ends. A later statement that completes the attempt is fenced on `(id, claims)`, a count of
+/// the command's claims that a retry, unlike its attempts, never resets.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if `lease` is zero or too long for Laravel's clock, and
+/// [`Error::Storage`] if the database fails.
+pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Option<Claimed>> {
+    if lease.is_zero() {
+        return Err(Error::Invalid("a command's lease must be longer than zero".to_owned()));
+    }
+    let now = laravel::now();
+    let until = now
+        .checked_add(lease)
+        .map_err(|error| Error::Invalid(format!("a command's lease is too long: {error}")))?;
+    let mut claim = Statement::default();
+    let now = claim.timestamp(now);
+    let until = claim.timestamp(until);
+    claim.sql = format!(
+        r#"UPDATE "{commands}" SET attempts = attempts + 1, claims = claims + 1, locked_until = {until}, updated_at = {now}
+           WHERE id = (
+               SELECT id FROM "{commands}"
+               WHERE status = 'pending' AND available_at <= {now}
+                 AND (locked_until IS NULL OR locked_until <= {now})
+               ORDER BY available_at, id
+               LIMIT 1
+               FOR UPDATE SKIP LOCKED
+           )
+           RETURNING id, idempotency_key, name, payload::text, attempts, claims"#,
+        commands = tables.commands
+    );
+    let claimed = claim
+        .on(&connection(tables)?)
+        .select_one_as::<(i64, String, String, String, i32, i32)>()
+        .await
+        .map_err(storage)?;
+    let Some((id, key, name, payload, attempts, claims)) = claimed else {
+        return Ok(None);
+    };
+    let attempts = u32::try_from(attempts)
+        .map_err(|error| lamport_core::internal_err!("the command {id} has {attempts} attempts: {error}"))?;
+    let claims = u32::try_from(claims)
+        .map_err(|error| lamport_core::internal_err!("the command {id} has {claims} claims: {error}"))?;
+    Ok(Some(Claimed {
+        id: CommandId::new(id),
+        key: AppendId::new(key)?,
+        name: CommandName::new(name)?,
+        payload: Payload::from_json(payload)?,
+        attempts,
+        claims,
+    }))
+}
+
+/// Runs `attempt` in one transaction on the connection of `tables`, then marks `claimed` done in
+/// it where its id and claims still match.
+///
+/// What the attempt writes on the connection joins the transaction, so it commits with the
+/// command marked done, or not at all: a failed attempt rolls back, and so does one whose lease
+/// another worker took over by claiming the command again.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn complete<T, E>(
+    tables: &ContextTables,
+    claimed: &Claimed,
+    attempt: impl AsyncFnOnce() -> std::result::Result<T, E>,
+) -> Result<Attempted<T, E>> {
+    // Why the transaction rolled back, when the attempt or the fence did it rather than the
+    // database.
+    let mut ended = None;
+    let slot = &mut ended;
+    let committed = connection(tables)?
+        .transaction(async move |tx| match attempt().await {
+            Err(error) => {
+                *slot = Some(Attempted::Failed(error));
+                Err(laravel::Error::msg("the attempt failed"))
+            }
+            Ok(value) => {
+                #[cfg(feature = "failure_injection")]
+                fail::fail_point!(lamport_core::failpoints::BEFORE_DONE);
+                let done = done(tables, claimed).within(tx).statement().await?;
+                if done.rows_affected() == 1 {
+                    Ok(value)
+                } else {
+                    *slot = Some(Attempted::LeaseLost);
+                    Err(laravel::Error::msg("the attempt's lease was lost"))
+                }
+            }
+        })
+        .await;
+    match (committed, ended) {
+        (Ok(value), _) => Ok(Attempted::Done(value)),
+        (Err(_), Some(ended)) => Ok(ended),
+        (Err(error), None) => Err(storage(error)),
+    }
+}
+
+/// Builds the update that marks `claimed` done, where its id and claims still match.
+fn done(tables: &ContextTables, claimed: &Claimed) -> Statement {
+    let mut done = Statement::default();
+    let now = done.timestamp(laravel::now());
+    let id = done.integer(claimed.id.value());
+    let claims = done.integer(i64::from(claimed.claims));
+    done.sql = format!(
+        r#"UPDATE "{}" SET status = 'done', locked_until = NULL, updated_at = {now}
+           WHERE id = {id} AND claims = {claims} AND status = 'pending'"#,
+        tables.commands
+    );
+    done
+}
+
+/// Records how an attempt at `claimed` that did not succeed leaves it, where its id and claims
+/// still match, and returns whether they did.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if a retry's delay is too long for Laravel's clock, and
+/// [`Error::Storage`] if the database fails.
+pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Failure) -> Result<bool> {
+    let now = laravel::now();
+    let mut fail = Statement::default();
+    let updated_at = fail.timestamp(now.clone());
+    let id = fail.integer(claimed.id.value());
+    let claims = fail.integer(i64::from(claimed.claims));
+    let claim = format!("id = {id} AND claims = {claims} AND status = 'pending'");
+    let commands = &tables.commands;
+    fail.sql = match failure {
+        Failure::Rejected(reason) => {
+            let reason = fail.text(reason.as_str());
+            format!(
+                r#"UPDATE "{commands}" SET status = 'rejected', last_error = {reason}, locked_until = NULL,
+                       updated_at = {updated_at}
+                   WHERE {claim}"#
+            )
+        }
+        Failure::Retry { error, delay } => {
+            let available_at = now
+                .checked_add(*delay)
+                .map_err(|error| Error::Invalid(format!("a command's backoff is too long: {error}")))?;
+            let available_at = fail.timestamp(available_at);
+            let error = fail.text(error.as_str());
+            format!(
+                r#"UPDATE "{commands}" SET available_at = {available_at}, last_error = {error}, locked_until = NULL,
+                       updated_at = {updated_at}
+                   WHERE {claim}"#
+            )
+        }
+        // One statement marks the command dead and writes its dead letter, so neither is ever
+        // left without the other.
+        Failure::Dead(error) => {
+            let error = fail.text(error.as_str());
+            format!(
+                r#"WITH dead AS (
+                       UPDATE "{commands}" SET status = 'dead', last_error = {error}, locked_until = NULL,
+                           updated_at = {updated_at}
+                       WHERE {claim}
+                       RETURNING id, attempts
+                   )
+                   INSERT INTO "{}" (command_id, attempts, error, failed_at)
+                   SELECT id, attempts, {error}, {updated_at} FROM dead"#,
+                tables.dead_letters
+            )
+        }
+    };
+    let failed = fail.on(&connection(tables)?).statement().await.map_err(storage)?;
+    Ok(failed.rows_affected() == 1)
+}
+
+/// Returns the dead letters in `tables`, the earliest failure first, each with its command's
+/// name.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn dead_letters(tables: &ContextTables) -> Result<Vec<DeadLetter>> {
+    let list = Statement {
+        sql: format!(
+            r#"SELECT d.command_id, c.name, d.attempts, d.error, d.failed_at
+           FROM "{}" d JOIN "{}" c ON c.id = d.command_id
+           ORDER BY d.failed_at, d.command_id"#,
+            tables.dead_letters, tables.commands
+        ),
+        binds: Vec::new(),
+    };
+    let rows = list
+        .on(&connection(tables)?)
+        .select_as::<(i64, String, i32, String, Timestamp)>()
+        .await
+        .map_err(storage)?;
+    rows.into_iter()
+        .map(|(id, name, attempts, error, failed_at)| {
+            Ok(DeadLetter {
+                command: CommandId::new(id),
+                name: CommandName::new(name)?,
+                attempts: u32::try_from(attempts).map_err(|error| {
+                    lamport_core::internal_err!("the dead command {id} has {attempts} attempts: {error}")
+                })?,
+                error,
+                failed_at: SystemTime::try_from(failed_at).map_err(|error| {
+                    lamport_core::internal_err!("the dead command {id} failed at {failed_at}: {error}")
+                })?,
+            })
+        })
+        .collect()
+}
+
+/// Makes the dead command `id` in `tables` pending again, available now with no attempts, and
+/// removes its dead letter, in one statement; returns whether it was dead.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn retry(tables: &ContextTables, id: CommandId) -> Result<bool> {
+    let mut retry = Statement::default();
+    let now = retry.timestamp(laravel::now());
+    let id = retry.integer(id.value());
+    // Both data-modifying parts run whatever the outer query reads, so the dead letter goes
+    // with the command's revival or not at all.
+    retry.sql = format!(
+        r#"WITH retried AS (
+               UPDATE "{}" SET status = 'pending', attempts = 0, available_at = {now}, locked_until = NULL,
+                   updated_at = {now}
+               WHERE id = {id} AND status = 'dead'
+               RETURNING id
+           ), removed AS (
+               DELETE FROM "{}" WHERE command_id IN (SELECT id FROM retried)
+           )
+           SELECT count(*) FROM retried"#,
+        tables.commands, tables.dead_letters
+    );
+    let retried = retry
+        .on(&connection(tables)?)
+        .select_one_as::<(i64,)>()
+        .await
+        .map_err(storage)?;
+    Ok(matches!(retried, Some((1,))))
+}

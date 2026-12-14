@@ -1,25 +1,33 @@
 //! The service provider that installs Lamport in an application.
 
+use std::time::SystemTime;
+
 use lamport_commands::{Commands, RegistersCommands};
 use lamport_core::{Error, Result};
 use lamport_store::Store;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
-use laravel::foundation::ServiceProvider;
+use laravel::foundation::{Host, ServiceProvider};
+use laravel::time::ToSpan;
 
 use crate::config::{Lamport, StoreKind};
+use crate::console;
 
 /// The name `schedule:list` shows for the daily pruning of append receipts.
 const PRUNE_TASK: &str = "lamport:prune-receipts";
 
-/// Installs Lamport: its config section, the [`Store`], and the daily pruning of receipts.
+/// Installs Lamport: its config section, the [`Store`], its console commands, and its background work.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
-/// [`prune_receipts`] daily. Boot fails if the config is not usable: a context or table name
+/// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
+/// commands until stopped, `lamport:dead-letters`, and `lamport:retry`. On the `PostgreSQL`
+/// store, every queue worker also works durable commands, in a tick named `lamport:work` that
+/// runs every three seconds. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
-/// declared, or the `postgres` store without the `database-postgres` feature. It also fails if
-/// two registered commands share a name.
+/// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
+/// without the `database-postgres` feature. It also fails if two registered commands share a
+/// name.
 ///
 /// # Examples
 ///
@@ -41,6 +49,15 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        app.commands().discover(env!("CARGO_CRATE_NAME"));
+        // Only the PostgreSQL store has an inbox to work.
+        if app.config().section::<Lamport>().store == StoreKind::Postgres {
+            app.ticks()
+                .every(3.seconds(), console::tick)
+                .name(console::TICK)
+                .jitter(1.second())
+                .when(Host::is_worker);
+        }
         // Binds the registry even in an application that registers no commands.
         app.lamport_commands();
     }
@@ -74,6 +91,15 @@ pub async fn prune_receipts() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Returns the time by Laravel's clock inside an application, travel included, and by the
+/// system's outside one, for the memory store's inbox.
+pub(crate) fn laravel_clock() -> SystemTime {
+    if laravel::context::Context::current().is_none() {
+        return SystemTime::now();
+    }
+    SystemTime::try_from(laravel::now().timestamp()).unwrap_or_else(|_| SystemTime::now())
+}
+
 /// Returns the store `config` chooses, after checking every declared context.
 ///
 /// # Errors
@@ -81,6 +107,17 @@ pub async fn prune_receipts() -> laravel::Result<()> {
 /// Returns [`Error::Invalid`] for a config the store refuses, as [`LamportServiceProvider`]
 /// lists.
 fn build_store(config: &Lamport) -> Result<Store> {
+    // A zero lease fails every claim, and zero attempts makes every command dead unrun.
+    if config.command_lease.is_zero() {
+        return Err(Error::Invalid(
+            "LAMPORT_COMMAND_LEASE must be at least one second".to_owned(),
+        ));
+    }
+    if config.command_max_attempts == 0 {
+        return Err(Error::Invalid(
+            "LAMPORT_COMMAND_MAX_ATTEMPTS must be at least 1".to_owned(),
+        ));
+    }
     if !config.contexts.contains_key(&config.default_context) {
         return Err(Error::Invalid(format!(
             "the default context `{}` is not declared",
@@ -93,13 +130,13 @@ fn build_store(config: &Lamport) -> Result<Store> {
         // under the memory store too, before it reaches a deployment on PostgreSQL.
         let postgres = Store::postgres(postgres::contexts(config)?)?;
         Ok(match config.store {
-            StoreKind::Memory => Store::memory(),
+            StoreKind::Memory => Store::memory().__with_clock(laravel_clock),
             StoreKind::Postgres => postgres,
         })
     }
     #[cfg(not(feature = "database-postgres"))]
     match config.store {
-        StoreKind::Memory => Ok(Store::memory()),
+        StoreKind::Memory => Ok(Store::memory().__with_clock(laravel_clock)),
         StoreKind::Postgres => Err(Error::Invalid(
             "the `postgres` store needs the `database-postgres` feature of laravel-lamport".to_owned(),
         )),
@@ -140,6 +177,8 @@ mod postgres {
             tags: TableName::new(context.tags_table.as_str())?,
             append_receipts: TableName::new(context.append_receipts_table.as_str())?,
             head: TableName::new(context.head_table.as_str())?,
+            commands: TableName::new(context.commands_table.as_str())?,
+            dead_letters: TableName::new(context.dead_letters_table.as_str())?,
         })
     }
 }

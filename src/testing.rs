@@ -17,6 +17,7 @@ mod fake;
 mod run;
 
 pub use fake::{StoreFake, fake};
+pub use lamport_core::SubmittedCommand;
 pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 
 /// A test of one command: the events that exist, the command, and what it should decide.
