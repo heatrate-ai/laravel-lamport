@@ -31,7 +31,7 @@ async fn work(
     /// Work only this declared context; repeat it for several. Every declared context by default.
     #[arg(long = "context", value_name = "CONTEXT")]
     contexts: Vec<String>,
-    /// The seconds to wait when no command is available.
+    /// The seconds to wait when no command is available, at least 1.
     #[arg(long, value_name = "SECONDS", default_value_t = 3)]
     sleep: u64,
     /// Stop once no command is available, instead of waiting.
@@ -39,6 +39,10 @@ async fn work(
     stop_when_empty: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
+    // Without a wait, an idle worker would query the inbox without pause.
+    if sleep == 0 {
+        return Err(Error::Invalid("--sleep must be at least 1 second".to_owned()).into());
+    }
     let shutdown = console.trap_shutdown()?;
     let contexts = if contexts.is_empty() {
         declared()?

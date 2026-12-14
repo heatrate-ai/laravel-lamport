@@ -50,7 +50,7 @@ impl ServiceProvider for LamportServiceProvider {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
-        // Only the PostgreSQL store has an inbox to work.
+        // A memory store's inbox lives in its own process, which queue workers are not.
         if app.config().section::<Lamport>().store == StoreKind::Postgres {
             app.ticks()
                 .every(3.seconds(), console::tick)
