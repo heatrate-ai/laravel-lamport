@@ -80,6 +80,59 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
     processed
 }
 
+/// Empties the read model of the processor named `name` and builds it again from the first
+/// event, in `store`.
+///
+/// The processor's [`reset`](crate::Processor::reset) and the rewind of its checkpoint to the
+/// first event commit together, after any batch a worker is applying; a failed reset changes
+/// nothing and is reported as [`Progress::Failed`]. The processor then runs until it is caught
+/// up, however many batches that takes. A processor without a context reads `default`.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
+/// and an error if the store fails to rewind.
+pub async fn replay(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Processed> {
+    let Some((context, processor)) = processors.find(name) else {
+        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+    };
+    let name = ProcessorName::new(name)?;
+    let context_name = context.map(ContextName::new).transpose()?;
+    let context_name = context_name.as_ref().unwrap_or(default);
+    if let Err(error) = store
+        .rewind(context_name, &name, async || processor.reset().await)
+        .await?
+    {
+        return Ok(Processed {
+            processor: name,
+            progress: Progress::Failed {
+                error: error.to_string(),
+            },
+        });
+    }
+    let mut total: Option<(Position, Position, usize)> = None;
+    let progress = loop {
+        match run(store, name.as_str(), context, default, processor).await? {
+            Progress::Advanced { from, to, applied } => {
+                let (first, _, sum) = total.unwrap_or((from, from, 0));
+                total = Some((first, to, sum.saturating_add(applied)));
+                // A run stops at its cap only after full batches; fewer means caught up.
+                if applied < BATCH.saturating_mul(MAX_BATCHES) {
+                    break match total {
+                        Some((from, to, applied)) => Progress::Advanced { from, to, applied },
+                        None => Progress::Busy,
+                    };
+                }
+            }
+            other => break other,
+        }
+    };
+    Ok(Processed {
+        processor: name,
+        progress,
+    })
+}
+
 /// Runs one processor until it is caught up, or for at most [`MAX_BATCHES`] batches.
 ///
 /// # Errors

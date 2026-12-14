@@ -1,5 +1,6 @@
 //! Running durable commands: `lamport:work`, the tick in queue workers, and the dead letters'
-//! commands `lamport:dead-letters` and `lamport:retry`.
+//! commands `lamport:dead-letters` and `lamport:retry`; and event processors: their tick and
+//! `lamport:replay`.
 #![expect(
     clippy::missing_errors_doc,
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
@@ -128,6 +129,35 @@ async fn retry(
     } else {
         console.error(format!("The context `{context}` has no dead command {id}."));
         Ok(1)
+    }
+}
+
+/// Empty an event processor's read model and build it again from the first event.
+#[command("lamport:replay")]
+async fn replay(
+    /// The processor's name.
+    processor: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    let replayed = crate::replay(&processor).await?;
+    match replayed.progress {
+        Progress::Advanced { to, applied, .. } => {
+            console.success(format!(
+                "Replayed `{processor}`: {applied} events applied, up to position {}.",
+                to.value()
+            ));
+            Ok(0)
+        }
+        Progress::Busy => {
+            console.info(format!(
+                "Rewound `{processor}`; a queue worker is building its read model again."
+            ));
+            Ok(0)
+        }
+        Progress::Failed { error } => {
+            console.error(format!("Replaying `{processor}` failed: {error}"));
+            Ok(1)
+        }
     }
 }
 

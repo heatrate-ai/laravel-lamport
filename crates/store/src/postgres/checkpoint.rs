@@ -74,6 +74,63 @@ pub(crate) async fn process<E>(
     }
 }
 
+/// Empties `processor`'s read model with `reset` and sets its checkpoint in `tables` to the
+/// first event, in one transaction on the tables' connection.
+///
+/// The checkpoint is locked without `SKIP LOCKED`, so the rewind waits for a worker's batch to
+/// end. If `reset` fails, nothing changes and its error is returned inside `Ok`.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
+pub(crate) async fn rewind<E>(
+    tables: &ContextTables,
+    processor: &ProcessorName,
+    reset: impl AsyncFnOnce() -> std::result::Result<(), E>,
+) -> Result<std::result::Result<(), E>> {
+    let connection = connection(tables)?;
+    start(tables, processor)
+        .on(&connection)
+        .statement()
+        .await
+        .map_err(storage)?;
+    // Why the transaction rolled back, when `reset` did it rather than the database.
+    let mut failed = None;
+    let slot = &mut failed;
+    let committed = connection
+        .transaction(async move |tx| {
+            // Without SKIP LOCKED: the rewind waits for a worker's batch to end.
+            hold(tables, processor).within(tx).statement().await?;
+            if let Err(error) = reset().await {
+                *slot = Some(error);
+                return Err(laravel::Error::msg("the processor failed to reset its read model"));
+            }
+            advance(tables, processor, Position::ZERO)
+                .within(tx)
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await;
+    match (committed, failed) {
+        (Ok(()), _) => Ok(Ok(())),
+        (Err(_), Some(error)) => Ok(Err(error)),
+        (Err(error), None) => Err(error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error))),
+    }
+}
+
+/// Builds the read of `processor`'s checkpoint that locks it, waiting for another worker's
+/// batch to end.
+fn hold(tables: &ContextTables, processor: &ProcessorName) -> Statement {
+    let mut hold = Statement::default();
+    let processor = hold.text(processor.as_str());
+    hold.sql = format!(
+        r#"SELECT position FROM "{}" WHERE processor = {processor} FOR UPDATE"#,
+        tables.checkpoints
+    );
+    hold
+}
+
 /// Builds the insert of `processor`'s checkpoint at the first event, unless it exists.
 fn start(tables: &ContextTables, processor: &ProcessorName) -> Statement {
     let mut start = Statement::default();

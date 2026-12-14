@@ -417,6 +417,44 @@ impl Store {
         }
     }
 
+    /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back
+    /// to the first event, in one transaction.
+    ///
+    /// The checkpoint is locked first, so a rewind waits for a worker's batch to end, and no
+    /// batch starts until the rewind commits. What `reset` writes on the context's connection
+    /// joins the transaction: if `reset` fails, it returns its error inside `Ok` and nothing
+    /// changes. A missing checkpoint is created at the first event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine,
+    /// and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.rewind", skip_all, fields(context = %context, processor = %processor))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(
+            unused_variables,
+            reason = "only the PostgreSQL engine rewinds, until the memory runner"
+        )
+    )]
+    pub async fn rewind<E>(
+        &self,
+        context: &ContextName,
+        processor: &ProcessorName,
+        reset: impl AsyncFnOnce() -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        match &self.engine {
+            Engine::Memory(_) => lamport_core::unsupported!("event processors on the memory store"),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::rewind(tables(contexts, context)?, processor, reset).await,
+        }
+    }
+
     /// Removes the append receipts older than `window` from every context, and returns how many.
     ///
     /// Once its receipt is gone, an append repeated under its identifier is appended again.

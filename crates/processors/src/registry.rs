@@ -24,7 +24,6 @@ pub(crate) trait Erased: Send + Sync {
     /// Applies `event` to the read model.
     fn apply<'a>(&'a self, event: &'a StoredEvent) -> Run<'a>;
     /// Empties the read model.
-    #[expect(dead_code, reason = "replay resets the read model")]
     fn reset(&self) -> Run<'_>;
 }
 
@@ -95,6 +94,14 @@ impl Processors {
         self.registered
             .iter()
             .map(|registered| (registered.name, registered.context, registered.processor.as_ref()))
+    }
+
+    /// Returns the processor named `name`, with its context.
+    pub(crate) fn find(&self, name: &str) -> Option<(Option<&'static str>, &dyn Erased)> {
+        self.registered
+            .iter()
+            .find(|registered| registered.name == name)
+            .map(|registered| (registered.context, registered.processor.as_ref()))
     }
 
     /// Returns the names of the registered processors, in the order they were added.

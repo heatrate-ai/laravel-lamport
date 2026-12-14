@@ -17,4 +17,4 @@ mod run;
 
 pub use processor::Processor;
 pub use registry::{Processors, RegistersProcessors};
-pub use run::{Processed, Progress, process};
+pub use run::{Processed, Progress, process, replay};

@@ -1,7 +1,7 @@
 //! `lamport::process`: each processor applies the events after its checkpoint, in batches, each
 //! in one transaction with its checkpoint.
 
-mod slow {
+pub mod slow {
     use lamport::config::Lamport;
     use lamport::{
         Append, ContextName, Criterion, EventName, LamportServiceProvider, Position, Processed, Processor,
@@ -14,7 +14,7 @@ mod slow {
     use crate::support::{configure, event};
 
     /// The student an event is tagged with.
-    fn student(event: &StoredEvent) -> String {
+    pub fn student(event: &StoredEvent) -> String {
         event
             .tags
             .iter()
@@ -24,7 +24,7 @@ mod slow {
     }
 
     /// Criteria selecting the events named `name`.
-    fn named(name: &str) -> lamport::Result<Vec<Criterion>> {
+    pub fn named(name: &str) -> lamport::Result<Vec<Criterion>> {
         Ok(vec![Criterion {
             names: vec![EventName::new(name)?],
             tags: Vec::new(),
@@ -32,7 +32,7 @@ mod slow {
     }
 
     /// Adds `student` to the read model `table`.
-    async fn insert(table: &str, student: String) -> laravel::Result<()> {
+    pub async fn insert(table: &str, student: String) -> laravel::Result<()> {
         db::default_connection()?
             .query(AssertSqlSafe(format!("INSERT INTO {table} (student) VALUES ($1)")))
             .bind(student)
@@ -42,7 +42,7 @@ mod slow {
     }
 
     /// Keeps the roster of enrolled students, in `roster`.
-    struct Roster;
+    pub struct Roster;
 
     impl Processor for Roster {
         const NAME: &'static str = "Roster";
@@ -106,7 +106,7 @@ mod slow {
 
     /// The test app on `PostgreSQL`, with the `billing` context and the processors `register`
     /// adds.
-    fn with(register: fn(&mut lamport::Processors)) -> ApplicationBuilder {
+    pub fn with(register: fn(&mut lamport::Processors)) -> ApplicationBuilder {
         configure()
             .with_providers(|providers| {
                 providers.add(LamportServiceProvider);
@@ -117,7 +117,7 @@ mod slow {
             .with_services(move |app| register(app.lamport_processors()))
     }
 
-    fn roster() -> Application {
+    pub fn roster() -> Application {
         with(|processors| {
             processors.add(Roster);
         })
@@ -139,7 +139,7 @@ mod slow {
     }
 
     /// Creates the read models' tables in the test's database.
-    async fn read_models() {
+    pub async fn read_models() {
         for table in ["roster", "broken", "ledger"] {
             db::default_connection()
                 .unwrap()
@@ -153,7 +153,7 @@ mod slow {
     }
 
     /// The students in the read model `table`, in the order they were added.
-    async fn students(table: &str) -> Vec<String> {
+    pub async fn students(table: &str) -> Vec<String> {
         db::default_connection()
             .unwrap()
             .query(AssertSqlSafe(format!("SELECT student FROM {table} ORDER BY id")))
@@ -163,7 +163,7 @@ mod slow {
     }
 
     /// The checkpoints in `table`, by processor.
-    async fn checkpoints(table: &str) -> Vec<(String, i64)> {
+    pub async fn checkpoints(table: &str) -> Vec<(String, i64)> {
         db::default_connection()
             .unwrap()
             .query(AssertSqlSafe(format!(
@@ -175,7 +175,7 @@ mod slow {
     }
 
     /// Appends `events`, each `(name, student)`, to `context`.
-    async fn append(app: &Application, context: &str, events: &[(&str, &str)]) {
+    pub async fn append(app: &Application, context: &str, events: &[(&str, &str)]) {
         let store = app.resolve::<Store>().await;
         store
             .append(
@@ -193,7 +193,7 @@ mod slow {
             .unwrap();
     }
 
-    fn advanced(processor: &str, from: u64, to: u64, applied: usize) -> Processed {
+    pub fn advanced(processor: &str, from: u64, to: u64, applied: usize) -> Processed {
         Processed {
             processor: ProcessorName::new(processor).unwrap(),
             progress: Progress::Advanced {

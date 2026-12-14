@@ -9,7 +9,7 @@ mod statement;
 mod tables;
 
 pub(crate) use append::{append, receipt};
-pub(crate) use checkpoint::process;
+pub(crate) use checkpoint::{process, rewind};
 pub(crate) use inbox::{claim, complete, dead_letters, fail, retry, submit};
 pub(crate) use prune::prune_receipts;
 pub(crate) use read::read;
