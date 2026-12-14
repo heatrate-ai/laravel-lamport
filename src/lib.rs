@@ -19,6 +19,7 @@
 pub mod config;
 mod execute;
 mod foundation;
+mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -27,12 +28,14 @@ pub use execute::{Execution, execute};
 #[doc(inline)]
 pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
-pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands};
+pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError};
+pub use submit::{Submission, submit};
 
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Command, Condition, ContextName, Criterion, Error, Event, EventName, Events, NewEvent,
-    Payload, Position, Result, Selection, StoredEvent, Tag, TagKey, TagValue,
+    Append, AppendId, Appended, Command, CommandId, CommandName, CommandStatus, Condition, ContextName, Criterion,
+    Error, Event, EventName, Events, NewCommand, NewEvent, Payload, Position, Result, Selection, StoredEvent,
+    Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_macros::Event;

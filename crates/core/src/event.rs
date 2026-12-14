@@ -150,7 +150,7 @@ impl StoredEvent {
 }
 
 /// Names the kind of a JSON error without its text, which may quote the data.
-fn category(error: &serde_json::Error) -> &'static str {
+pub(crate) fn category(error: &serde_json::Error) -> &'static str {
     match error.classify() {
         serde_json::error::Category::Io => "I/O",
         serde_json::error::Category::Syntax => "syntax",

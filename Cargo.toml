@@ -26,6 +26,11 @@ path = "tests/suite_commands.rs"
 name = "foundation"
 path = "tests/suite_foundation.rs"
 
+[[test]]
+name = "durable"
+path = "tests/suite_durable.rs"
+required-features = ["database-postgres"]
+
 [[bench]]
 name = "execute"
 harness = false
@@ -42,6 +47,7 @@ lamport_core.workspace = true
 lamport_macros.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+serde.workspace = true
 futures-util = { workspace = true, optional = true }
 tracing.workspace = true
 

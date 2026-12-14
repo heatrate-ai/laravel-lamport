@@ -7,7 +7,10 @@ use std::time::Duration;
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
-use lamport_core::{Append, AppendId, Appended, ContextName, Criterion, MemoryEngine, Position, Result, Selection};
+use lamport_core::{
+    Append, AppendId, Appended, ContextName, Criterion, MemoryEngine, NewCommand, Position, Result, Selection,
+    Submitted,
+};
 
 #[cfg(feature = "database-postgres")]
 use crate::postgres::{self, ContextTables};
@@ -163,6 +166,38 @@ impl Store {
             Engine::Memory(engine) => Ok(engine.receipt(context, id)),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, id).await,
+        }
+    }
+
+    /// Submits a durable command to the inbox of `context`, once per idempotency key.
+    ///
+    /// The first submission under a key stores the command as pending, available now by
+    /// Laravel's clock. A later one under the same key stores nothing and is answered with the
+    /// first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the key was submitted before
+    /// for another command (another name or payload),
+    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, which has no
+    /// inbox, and [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.submit", skip_all, fields(context = %context, command = %command.name))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine has an inbox")
+    )]
+    pub async fn submit(&self, context: &ContextName, command: &NewCommand) -> Result<Submitted> {
+        match &self.engine {
+            Engine::Memory(_) => Err(lamport_core::Error::Unsupported(
+                "durable commands need the PostgreSQL store".to_owned(),
+            )),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::submit(tables(contexts, context)?, command).await,
         }
     }
 

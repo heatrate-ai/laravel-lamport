@@ -13,6 +13,8 @@
 
 mod execute;
 mod registry;
+mod submit;
 
 pub use execute::{CommandError, Executed, execute};
 pub use registry::{Commands, RegistersCommands};
+pub use submit::SubmitError;

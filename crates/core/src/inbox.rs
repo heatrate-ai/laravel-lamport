@@ -1,0 +1,125 @@
+//! Durable commands as the inbox keeps them: submitted under an idempotency key, run later.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::Serialize;
+
+use crate::event::category;
+use crate::{AppendId, Command, CommandName, Error, Payload, Result};
+
+/// The identifier the inbox gives a submitted command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommandId(i64);
+
+impl CommandId {
+    /// Returns the identifier with the given number.
+    #[must_use]
+    pub const fn new(value: i64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the identifier's number.
+    #[must_use]
+    pub const fn value(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Where a submitted command stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandStatus {
+    /// Waiting to run, or running under a lease.
+    Pending,
+    /// Ran and appended what it decided.
+    Done,
+    /// Ran and refused.
+    Rejected,
+    /// Kept failing, and has a dead letter.
+    Dead,
+}
+
+impl CommandStatus {
+    /// Returns the status as the inbox stores it: `pending`, `done`, `rejected`, or `dead`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Rejected => "rejected",
+            Self::Dead => "dead",
+        }
+    }
+}
+
+impl fmt::Display for CommandStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CommandStatus {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "done" => Ok(Self::Done),
+            "rejected" => Ok(Self::Rejected),
+            "dead" => Ok(Self::Dead),
+            _ => Err(Error::Internal(format!("the inbox holds the unknown status `{value}`"))),
+        }
+    }
+}
+
+/// A command to submit to the inbox: its idempotency key, its name, and its JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCommand {
+    /// The key that names the request; the inbox holds one command per key.
+    pub key: AppendId,
+    /// The command's name, which the worker runs it by.
+    pub name: CommandName,
+    /// The command's fields.
+    pub payload: Payload,
+}
+
+impl NewCommand {
+    /// Returns `command` as the inbox keeps it, under `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if the
+    /// command does not serialize to JSON.
+    pub fn from_command<C: Command + Serialize>(command: &C, key: AppendId) -> Result<Self> {
+        let name = CommandName::new(C::NAME)?;
+        // The error's text is left out: it may quote the command's data.
+        let json = serde_json::to_string(command).map_err(|error| {
+            Error::Invalid(format!(
+                "the command `{name}` does not serialize to JSON ({})",
+                category(&error)
+            ))
+        })?;
+        Ok(Self {
+            key,
+            name,
+            payload: Payload::from_json(json)?,
+        })
+    }
+}
+
+/// What submitting a command did: the inbox's identifier for it, and where it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Submitted {
+    /// The inbox's identifier for the command.
+    pub id: CommandId,
+    /// Where the command stands: `Pending` when it was just submitted.
+    pub status: CommandStatus,
+    /// Whether the key was submitted before, so this answer is the earlier submission's.
+    pub deduplicated: bool,
+}

@@ -1,0 +1,89 @@
+//! `lamport::submit`: puts a durable command in the application's inbox, once per key.
+
+use std::pin::Pin;
+
+use lamport_commands::{Commands, SubmitError};
+use lamport_core::{AppendId, Command, Error, NewCommand, Submitted};
+use serde::Serialize;
+
+use crate::execute::{Running, running};
+
+/// Submits `command` to the inbox of the default context under the idempotency key `key`, when
+/// awaited.
+///
+/// The inbox keeps one command per key. The first submission stores the command as pending, for
+/// a worker to run later; a repeat under the same key, such as a client's retry, stores nothing
+/// and is answered with the first's identifier and current status,
+/// [`deduplicated`](Submitted::deduplicated). Name another context with
+/// [`context`](Submission::context). Durable commands need the `PostgreSQL` store, and the
+/// command type must be registered, so that a worker can run it.
+///
+/// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
+/// invalid key, or one submitted before for another command, and `500` otherwise.
+///
+/// # Examples
+///
+/// ```ignore
+/// async fn subscribe(Params(course): Params<String>, headers: HeaderMap) -> laravel::Result<StatusCode> {
+///     let key = headers["Idempotency-Key"].to_str()?;
+///     lamport::submit(Subscribe { course, student: "s1".into() }, key).await?;
+///     Ok(StatusCode::ACCEPTED)
+/// }
+/// ```
+pub fn submit<C: Command + Serialize>(command: C, key: impl Into<String>) -> Submission<C> {
+    Submission {
+        command,
+        key: key.into(),
+        context: None,
+    }
+}
+
+/// A durable command waiting to be submitted: [`submit`] returns it, and awaiting it submits.
+#[derive(Debug)]
+#[must_use = "a command is submitted only when awaited"]
+pub struct Submission<C> {
+    command: C,
+    key: String,
+    context: Option<String>,
+}
+
+impl<C> Submission<C> {
+    /// Submits the command to the inbox of the declared context `context`, not the default
+    /// one. An undeclared context fails the submission.
+    pub fn context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+}
+
+impl<C> IntoFuture for Submission<C>
+where
+    C: Command + Serialize + Send + Sync + 'static,
+{
+    type Output = Result<Submitted, SubmitError>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let Running { context, store, .. } = running(self.context).await.map_err(SubmitError::Failed)?;
+            let key = AppendId::new(self.key).map_err(SubmitError::Invalid)?;
+            let registered = laravel::container::resolve::<Commands>()
+                .await
+                .map_err(|error| SubmitError::Failed(Error::Internal(format!("the command registry: {error}"))))?
+                .contains::<C>();
+            if !registered {
+                return Err(SubmitError::Failed(Error::Invalid(format!(
+                    "the command `{}` is not registered, so no worker could run it: add it with \
+                     `app.lamport_commands().add::<{}>()`",
+                    C::NAME,
+                    std::any::type_name::<C>()
+                ))));
+            }
+            let command = NewCommand::from_command(&self.command, key).map_err(SubmitError::Failed)?;
+            store.submit(&context, &command).await.map_err(|error| match error {
+                Error::Invalid(_) => SubmitError::Invalid(error),
+                error => SubmitError::Failed(error),
+            })
+        })
+    }
+}

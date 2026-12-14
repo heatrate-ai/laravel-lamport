@@ -75,6 +75,7 @@ output.
 | D28 | Laravel for Rust is the unreleased framework in `../rust-framework`, a path dependency next to `version = "0.3"` (at commit `b20a52dc` when chosen), not crates.io 0.3.0. The demo app depends on it the same way | The owner's decision. The command registry (3.3) needs `Registrar::builder` (#976), which 0.3.0 lacks. Publishing waits for a release that has what the package uses |
 | D29 | Contexts are declared in code, as Laravel's extra cache stores are. The provider sets the `Lamport` section from `Lamport::from_env(env)` (the store, the default context and its tables, the receipt window), and the application declares each further context in its `with_config` callback: `config.section_mut::<Lamport>().add_context(env, "billing")`. A declared context starts from D13's defaults, overridden by `LAMPORT_<CONTEXT>_CONNECTION`, `LAMPORT_<CONTEXT>_EVENTS_TABLE`, and so on, so environment variables change a declared context's settings but never declare one. `migration!()` creates the tables the config names, and refuses a context it does not declare | The owner's decision. The provider cannot learn which contexts exist from per-context variables alone; declaring them in code is the framework's own pattern, and the code is where the application already names its contexts. `#[config::section]` takes only the framework's sections, so a package section is changed with `section_mut`, as `docs/packages.md` shows |
 | D30 | An idempotency key names one request. A run under a key whose receipt is kept is answered from it (`Store::receipt`) without reading or deciding, so a repeat gets the first run's positions even though the command, deciding again, would now refuse. A command deciding nothing under a key still leaves a receipt. A run racing another under its key, refused because the other appended other events under it, is answered from the other's receipt too | A repeated `Subscribe` would otherwise see its own subscription and reject. Extends D6 |
+| D31 | The inbox's SQL lives with the store's PostgreSQL engine and is reached through `Store` (`Store::submit`, and the claim and completion to come); `crates/commands` holds the durable worker's logic. `lamport::submit(command, key)` stores a command once per key: a repeat is answered with the first's id and current status, and a key submitted before for another command (name or payload) is refused as `Invalid` (422), as D25 refuses an append id. A command must be registered to be submitted, so no worker meets a command it cannot run. The memory engine has no inbox until the fake inbox (4.8) | All SQL stays in the PostgreSQL modules, which hold the statement builder and the contexts' connections, and the engine enum stays the one place that branches on the engine. A durable command's body must not be silently dropped for an older one under the same key |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -102,8 +103,8 @@ laravel-lamport/
   crates/
     core/                 laravel-lamport-core: errors, types, criteria, decide, memory engine,
                           Event and Command traits. No Laravel dependency
-    store/                laravel-lamport-store: Store, Postgres engine (`database-postgres`)
-    commands/             laravel-lamport-commands: executor; durable inbox (`database-postgres`)
+    store/                laravel-lamport-store: Store, Postgres engine and inbox SQL (`database-postgres`)
+    commands/             laravel-lamport-commands: executor; durable worker (`database-postgres`)
     processors/           laravel-lamport-processors: processors, checkpoints, runner
   macros/
     core/                 laravel-lamport-macros: #[derive(Event)] (as Laravel's macros/core)
@@ -496,7 +497,11 @@ and end in a dead-letter table when they keep failing.
       attempts, error, failed_at)`, the command row keeping its name and payload.
       `drop_context_tables` drops every table of a context, for tests and benchmarks that create
       their own.
-- [ ] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
+- [x] **4.2 Submit.** `INSERT … ON CONFLICT DO NOTHING`. A repeat returns the existing id and status.
+      `lamport::submit(command, key)`, with `.context(name)`, through `Store::submit` (D31):
+      pending, available at Laravel's now. A repeat reads the row in a statement of its own,
+      which sees a racing submission's commit. *Tests:* `tests/suite_durable.rs` (`submit`), with
+      twenty submissions racing on one key a hundred times on a committed database.
 - [ ] **4.3 Claim (deny-panics module).** A short committed lease taken with `SKIP LOCKED` and
       fenced on `(id, attempts)`, the trick Laravel's database queue driver uses. Lease times come
       from Laravel's clock.

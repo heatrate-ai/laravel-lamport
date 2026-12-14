@@ -47,6 +47,13 @@ impl Commands {
         self
     }
 
+    /// Returns whether the command type `C` is registered.
+    #[must_use]
+    pub fn contains<C: 'static>(&self) -> bool {
+        let type_id = TypeId::of::<C>();
+        self.registered.iter().any(|registered| registered.type_id == type_id)
+    }
+
     /// Returns the names of the registered commands, in the order they were added.
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
         self.registered.iter().map(|registered| registered.name)
