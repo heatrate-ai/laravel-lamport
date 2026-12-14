@@ -569,8 +569,15 @@ and end in a dead-letter table when they keep failing.
       available, returning each `Worked`), and `assert_dead_lettered::<C>()`. *Tests:*
       `tests/suite_durable.rs` (`memory_inbox`, `fake_inbox`); `docs/testing.md` gains
       "Durable commands".
-- [ ] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
+- [x] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains
       the inbox.
+      `POST /api/courses/{course}/subscriptions` with an `Idempotency-Key` header submits
+      `Subscribe`, now `add_durable` and serde, and answers 202 with `{ command, status }`; a
+      repeat under the key answers with where the command stands, and a key reused for another
+      student is a 422. Without the header it runs at once, as before. *Tests* (the demo's
+      `tests/courses.rs`, on the fake and with `LAMPORT_STORE=postgres`): drained with
+      `lamport:work --stop-when-empty`, a subscription is carried out once and its key then
+      answers `done`; one the course refuses answers `rejected`.
 - [ ] **4.10 Guide:** `docs/durable-commands.md`.
 
 **Exit:** every failpoint test passes; the demo's durable path works on real Postgres.
