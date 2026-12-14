@@ -30,8 +30,6 @@ There are no aggregates. The criteria are the consistency boundary: two commands
 A command is a struct marked `#[lamport::command]`, and it decides for itself: it implements `lamport::Decider`, which says which events it reads, how it folds them into a state, and what it decides. Keep them in `src/commands/`. This command subscribes a student to a course that exists, has a seat left, and doesn't have the student already:
 
 ```rust
-use std::fmt;
-
 use lamport::{Decider, Criterion, Event, EventName, Events, StoredEvent, Tag};
 
 use crate::events::{CourseDefined, StudentSubscribed};
@@ -48,23 +46,14 @@ pub struct Seats {
     students: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum SubscriptionRefused {
+    #[error("there is no course {0}")]
     NoCourse(String),
+    #[error("the course {0} is full")]
     Full(String),
+    #[error("{student} is already subscribed to {course}")]
     AlreadySubscribed { course: String, student: String },
-}
-
-impl fmt::Display for SubscriptionRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoCourse(course) => write!(f, "there is no course {course}"),
-            Self::Full(course) => write!(f, "the course {course} is full"),
-            Self::AlreadySubscribed { course, student } => {
-                write!(f, "{student} is already subscribed to {course}")
-            }
-        }
-    }
 }
 
 impl Decider for Subscribe {
@@ -116,6 +105,8 @@ impl Decider for Subscribe {
 `#[lamport::command]` derives `Debug`, `Clone`, and `lamport::Command`, which writes the command's fields as JSON, one key per field, as [`#[lamport::event]`](events.md#defining-events) does for an event. So any command marked with it can also be registered as [durable](durable-commands.md), and each field's type needs serde's `Serialize` and `Deserialize`. Add other derives below it; deriving one of those three beside it is a compile error. A command whose fields can't be stored, such as one holding a service handle, leaves the attribute out: implementing `lamport::Decider` is all `lamport::execute` needs.
 
 `NAME` identifies the command in logs, and two registered commands may not share one. `Rejection` is the type `decide` refuses with. Its `Display` output is the message the client sees, so write it for them.
+
+The example derives `Display` with the [thiserror](https://docs.rs/thiserror) crate, which new Laravel applications include: `#[error("...")]` is a variant's message, and it can name the variant's fields. `PartialEq` is for tests, which [compare rejections](testing.md#testing-a-command). A rejection is always answered with `422`, so `#[status(..)]` on one has no effect.
 
 <a name="criteria"></a>
 ### Criteria

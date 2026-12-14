@@ -1,7 +1,5 @@
 //! Subscribing a student to a course.
 
-use std::fmt;
-
 use lamport::{Criterion, Decider, Event, EventName, Events, StoredEvent, Tag};
 
 use crate::workbench::events::{CourseDefined, StudentSubscribed};
@@ -23,21 +21,14 @@ pub struct Seats {
 }
 
 /// Why a student was not subscribed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SubscriptionRefused {
+    #[error("there is no course {0}")]
     NoCourse(String),
+    #[error("the course {0} is full")]
     Full(String),
+    #[error("{student} is already subscribed to {course}")]
     AlreadySubscribed { course: String, student: String },
-}
-
-impl fmt::Display for SubscriptionRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoCourse(course) => write!(f, "there is no course {course}"),
-            Self::Full(course) => write!(f, "the course {course} is full"),
-            Self::AlreadySubscribed { course, student } => write!(f, "{student} is already subscribed to {course}"),
-        }
-    }
 }
 
 impl Decider for Subscribe {

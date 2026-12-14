@@ -88,6 +88,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # The workbench's `start` runs its PostgreSQL in a container.
 testcontainers.workspace = true
+# The workbench's rejections derive their messages with it, as an application's do.
+thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 trybuild.workspace = true
 

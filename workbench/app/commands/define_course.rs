@@ -1,7 +1,5 @@
 //! Defining a course.
 
-use std::fmt;
-
 use lamport::{Criterion, Decider, Event, EventName, Events, StoredEvent, Tag};
 
 use crate::workbench::events::CourseDefined;
@@ -14,19 +12,12 @@ pub struct DefineCourse {
 }
 
 /// Why a course was not defined.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CourseRefused {
+    #[error("the course {0} is already defined")]
     AlreadyDefined(String),
+    #[error("a course needs at least one seat")]
     NoSeats,
-}
-
-impl fmt::Display for CourseRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AlreadyDefined(course) => write!(f, "the course {course} is already defined"),
-            Self::NoSeats => f.write_str("a course needs at least one seat"),
-        }
-    }
 }
 
 impl Decider for DefineCourse {
