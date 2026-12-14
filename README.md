@@ -121,7 +121,7 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 6. [Metrics](docs/metrics.md)
 7. [Configuration](docs/configuration.md)
 
-[UPGRADE.md](UPGRADE.md) lists the changes each new version asks of your application.
+[ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 
 ## License
 

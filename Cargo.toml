@@ -10,7 +10,7 @@ documentation.workspace = true
 readme.workspace = true
 # Only what a build needs: the internal crates are published on their own, and the guides are
 # linked from the README on GitHub.
-include = ["/src", "/README.md", "/LICENSE.md", "/UPGRADE.md"]
+include = ["/src", "/README.md", "/LICENSE.md", "/UPGRADE.md", "/CHANGELOG.md"]
 keywords.workspace = true
 categories.workspace = true
 # Integration tests are grouped into `tests/suite_*.rs` binaries, declared as `[[test]]` targets.
