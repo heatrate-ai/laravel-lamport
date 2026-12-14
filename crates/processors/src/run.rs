@@ -110,17 +110,35 @@ pub async fn replay(store: &Store, processors: &Processors, default: &ContextNam
             },
         });
     }
+    catch_up(store, processors, default, name.as_str()).await
+}
+
+/// Runs the processor named `name` in `store` until it is caught up, however many batches that
+/// takes.
+///
+/// A processor without a context reads `default`. It stops early if another worker holds the
+/// processor's checkpoint, or a batch fails; its [`Processed`] says so.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
+/// and an error if the processor's criteria break a rule or the store fails.
+pub async fn catch_up(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Processed> {
+    let Some((context, processor)) = processors.find(name) else {
+        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+    };
     let mut total: Option<(Position, Position, usize)> = None;
     let progress = loop {
-        match run(store, name.as_str(), context, default, processor).await? {
+        match run(store, name, context, default, processor).await? {
             Progress::Advanced { from, to, applied } => {
                 let (first, _, sum) = total.unwrap_or((from, from, 0));
                 total = Some((first, to, sum.saturating_add(applied)));
                 // A run stops at its cap only after full batches; fewer means caught up.
                 if applied < BATCH.saturating_mul(MAX_BATCHES) {
-                    break match total {
-                        Some((from, to, applied)) => Progress::Advanced { from, to, applied },
-                        None => Progress::Busy,
+                    break Progress::Advanced {
+                        from: first,
+                        to,
+                        applied: sum.saturating_add(applied),
                     };
                 }
             }
@@ -128,7 +146,7 @@ pub async fn replay(store: &Store, processors: &Processors, default: &ContextNam
         }
     };
     Ok(Processed {
-        processor: name,
+        processor: ProcessorName::new(name)?,
         progress,
     })
 }

@@ -9,6 +9,7 @@
     reason = "test processors that change nothing keep the `async fn` an application writes"
 )]
 
+mod memory_processors;
 mod process;
 mod processor_registry;
 mod replay;

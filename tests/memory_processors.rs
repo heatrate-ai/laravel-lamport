@@ -1,0 +1,359 @@
+//! Event processors on the memory store, and `lamport::testing::{project, replay}`.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use lamport::{
+    Append, Batch, ContextName, Criterion, EventName, LamportServiceProvider, Position, Processed, ProcessorName,
+    Progress, RegistersProcessors, Store, StoredEvent,
+};
+use laravel::testing::prelude::*;
+
+use crate::support::event;
+
+/// The read models of the test's processors: the students each one saw, by processor.
+#[derive(Default)]
+struct Seen(Mutex<HashMap<&'static str, Vec<String>>>);
+
+impl Seen {
+    fn of(&self, processor: &str) -> Vec<String> {
+        self.0.lock().unwrap().get(processor).cloned().unwrap_or_default()
+    }
+}
+
+/// Adds the student `event` is tagged with to `processor`'s read model.
+async fn see(processor: &'static str, event: &StoredEvent) -> laravel::Result<()> {
+    let student = event
+        .tags
+        .iter()
+        .find(|tag| tag.key.as_str() == "student")
+        .map(|tag| tag.value.as_str().to_owned())
+        .unwrap_or_default();
+    let seen = laravel::container::resolve::<Seen>().await?;
+    seen.0.lock().unwrap().entry(processor).or_default().push(student);
+    Ok(())
+}
+
+fn enrolled() -> lamport::Result<Vec<Criterion>> {
+    Ok(vec![Criterion {
+        names: vec![EventName::new("Enrolled")?],
+        tags: Vec::new(),
+    }])
+}
+
+/// Keeps the enrolled students.
+struct Roster;
+
+impl lamport::Processor for Roster {
+    const NAME: &'static str = "Roster";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+        see(Self::NAME, event).await
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        laravel::container::resolve::<Seen>()
+            .await?
+            .0
+            .lock()
+            .unwrap()
+            .remove(Self::NAME);
+        Ok(())
+    }
+}
+
+/// Keeps the enrolled students, but fails on `bob`.
+struct Broken;
+
+impl lamport::Processor for Broken {
+    const NAME: &'static str = "Broken";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+        see(Self::NAME, event).await?;
+        if event.tags.iter().any(|tag| tag.value.as_str() == "bob") {
+            return Err(laravel::Error::msg("bob does not fit"));
+        }
+        Ok(())
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// Never registered.
+struct Waitlist;
+
+impl lamport::Processor for Waitlist {
+    const NAME: &'static str = "Waitlist";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, _event: &StoredEvent) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// An application on the memory store with `Roster` and `Broken`, and their read models.
+fn in_memory() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.instance(Seen::default());
+            app.lamport_processors().add(Broken).add(Roster);
+        })
+        .create()
+}
+
+/// Appends an `Enrolled` event to the default context for each of `students`.
+async fn enroll(app: &Application, students: &[&str]) {
+    let store = app.resolve::<Store>().await;
+    store
+        .append(
+            &ContextName::default(),
+            &Append {
+                events: students
+                    .iter()
+                    .map(|student| event("Enrolled", &[("student", student)]))
+                    .collect(),
+                condition: None,
+                id: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn seen(app: &Application, processor: &str) -> Vec<String> {
+    app.resolve::<Seen>().await.of(processor)
+}
+
+fn advanced(processor: &str, from: u64, to: u64, applied: usize) -> Processed {
+    Processed {
+        processor: ProcessorName::new(processor).unwrap(),
+        progress: Progress::Advanced {
+            from: Position::new(from),
+            to: Position::new(to),
+            applied,
+        },
+    }
+}
+
+#[laravel::test(app = in_memory)]
+async fn on_the_memory_store_processors_apply_new_events_and_a_failing_one_keeps_its_checkpoint(app: Application) {
+    enroll(&app, &["ada", "bob"]).await;
+
+    let first = lamport::process().await.unwrap();
+    enroll(&app, &["cy"]).await;
+    let second = lamport::process().await.unwrap();
+
+    assert!(
+        matches!(&first[0].progress, Progress::Failed { error } if error.contains("bob does not fit")),
+        "{first:?}"
+    );
+    assert_eq!(first[1], advanced("Roster", 0, 2, 2));
+    assert!(matches!(&second[0].progress, Progress::Failed { .. }), "{second:?}");
+    assert_eq!(second[1], advanced("Roster", 2, 3, 1), "only the new event");
+    assert_eq!(seen(&app, "Roster").await, ["ada", "bob", "cy"]);
+    assert_eq!(
+        seen(&app, "Broken").await,
+        ["ada", "bob", "ada", "bob"],
+        "the memory store keeps what a failed batch wrote, and retries it from the checkpoint"
+    );
+}
+
+/// The first event of a context: `ada`'s enrollment.
+async fn one_event(store: &Store) -> (ContextName, ProcessorName) {
+    let context = ContextName::default();
+    store
+        .append(
+            &context,
+            &Append {
+                events: vec![event("Enrolled", &[("student", "ada")])],
+                condition: None,
+                id: None,
+            },
+        )
+        .await
+        .unwrap();
+    (context, ProcessorName::new("Roster").unwrap())
+}
+
+#[tokio::test]
+async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
+    let store = Store::memory();
+    let (context, processor) = one_event(&store).await;
+    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+
+    let first = store.process(&context, &processor, &[], 10, async move |_| {
+        locked.send(()).unwrap();
+        released.await.unwrap();
+        Ok::<_, String>(())
+    });
+    let second = async {
+        holding.await.unwrap();
+        let second = store
+            .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+            .await;
+        release.send(()).unwrap();
+        second
+    };
+    let (first, second) = tokio::join!(first, second);
+
+    assert_eq!(second, Ok(Batch::Busy));
+    assert_eq!(
+        first,
+        Ok(Batch::Applied {
+            from: Position::ZERO,
+            to: Position::new(1),
+            applied: 1
+        })
+    );
+}
+
+#[tokio::test]
+async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_the_processor_over() {
+    let store = Store::memory();
+    let (context, processor) = one_event(&store).await;
+    let order = Mutex::new(Vec::new());
+    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+
+    let batch = store.process(&context, &processor, &[], 10, async |_| {
+        locked.send(()).unwrap();
+        released.await.unwrap();
+        order.lock().unwrap().push("applied");
+        Ok::<_, String>(())
+    });
+    let rewind = async {
+        holding.await.unwrap();
+        let rewind = store.rewind(&context, &processor, async || {
+            order.lock().unwrap().push("reset");
+            Ok::<_, String>(())
+        });
+        let releasing = async {
+            tokio::task::yield_now().await;
+            release.send(()).unwrap();
+        };
+        tokio::join!(rewind, releasing).0
+    };
+    let (batch, rewind) = tokio::join!(batch, rewind);
+    let again = store
+        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .await;
+
+    assert!(matches!(batch, Ok(Batch::Applied { .. })), "{batch:?}");
+    assert_eq!(rewind, Ok(Ok(())));
+    assert_eq!(
+        *order.lock().unwrap(),
+        ["applied", "reset"],
+        "the rewind waited for the batch"
+    );
+    assert_eq!(
+        again,
+        Ok(Batch::Applied {
+            from: Position::ZERO,
+            to: Position::new(1),
+            applied: 1
+        }),
+        "the processor starts over"
+    );
+}
+
+#[tokio::test]
+async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
+    let store = Store::memory();
+    let (context, processor) = one_event(&store).await;
+    store
+        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .await
+        .unwrap();
+
+    let rewind = store
+        .rewind(&context, &processor, async || Err::<(), _>("in use"))
+        .await;
+    let again = store
+        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .await;
+
+    assert_eq!(rewind, Ok(Err("in use")));
+    assert_eq!(
+        again,
+        Ok(Batch::Applied {
+            from: Position::new(1),
+            to: Position::new(1),
+            applied: 0
+        })
+    );
+}
+
+/// An application on the memory store with `Roster` only.
+fn roster_only() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.instance(Seen::default());
+            app.lamport_processors().add(Roster);
+        })
+        .create()
+}
+
+#[laravel::test(app = roster_only)]
+async fn project_runs_a_processor_on_the_fake_until_it_is_caught_up_past_the_cap_of_one_run(app: Application) {
+    let _lamport = lamport::testing::fake(&app);
+    let students: Vec<String> = (0..10_050).map(|index| format!("s{index}")).collect();
+    enroll(&app, &students.iter().map(String::as_str).collect::<Vec<_>>()).await;
+
+    let projected = lamport::testing::project::<Roster>().await;
+
+    assert_eq!(projected, advanced("Roster", 0, 10_050, 10_050));
+    assert_eq!(seen(&app, "Roster").await, students);
+}
+
+#[laravel::test(app = roster_only)]
+async fn replay_builds_a_read_model_again_from_the_first_event(app: Application) {
+    enroll(&app, &["ada", "bob"]).await;
+    lamport::testing::project::<Roster>().await;
+
+    let replayed = lamport::testing::replay::<Roster>().await;
+
+    assert_eq!(replayed, advanced("Roster", 0, 2, 2));
+    assert_eq!(seen(&app, "Roster").await, ["ada", "bob"], "emptied, then built again");
+}
+
+#[laravel::test(app = roster_only)]
+#[should_panic(expected = "the processor `Waitlist` is not registered")]
+async fn project_panics_for_a_processor_that_is_not_registered(_app: Application) {
+    lamport::testing::project::<Waitlist>().await;
+}
+
+#[laravel::test(app = in_memory)]
+#[should_panic(expected = "the processor `Broken` failed: bob does not fit")]
+async fn project_panics_when_the_processor_fails(app: Application) {
+    enroll(&app, &["bob"]).await;
+
+    lamport::testing::project::<Broken>().await;
+}
