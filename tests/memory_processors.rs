@@ -225,7 +225,8 @@ async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
         Ok(Batch::Applied {
             from: Position::ZERO,
             to: Position::new(1),
-            applied: 1
+            applied: 1,
+            head: Position::new(1)
         })
     );
 }
@@ -273,7 +274,8 @@ async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_th
         Ok(Batch::Applied {
             from: Position::ZERO,
             to: Position::new(1),
-            applied: 1
+            applied: 1,
+            head: Position::new(1)
         }),
         "the processor starts over"
     );
@@ -301,7 +303,8 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
         Ok(Batch::Applied {
             from: Position::new(1),
             to: Position::new(1),
-            applied: 0
+            applied: 0,
+            head: Position::new(1)
         })
     );
 }

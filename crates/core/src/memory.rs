@@ -94,7 +94,12 @@ impl MemoryEngine {
             return Batch::Failed(error);
         }
         *position = to;
-        Batch::Applied { from, to, applied }
+        Batch::Applied {
+            from,
+            to,
+            applied,
+            head: selection.head,
+        }
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back to
@@ -254,6 +259,13 @@ impl MemoryEngine {
     /// Returns [`Error::Invalid`](crate::Error::Invalid) if a retry's delay is too long.
     pub fn fail(&self, context: &ContextName, claimed: &Claimed, failure: &Failure, now: SystemTime) -> Result<bool> {
         self.inbox(context, |inbox| inbox.fail(claimed, failure, now))
+    }
+
+    /// Returns how many commands are pending in the inbox of `context`, whether they can run now
+    /// or not.
+    #[must_use]
+    pub fn inbox_depth(&self, context: &ContextName) -> u64 {
+        self.inbox(context, |inbox| inbox.depth())
     }
 
     /// Returns the dead letters of `context`, the earliest failure first.

@@ -281,6 +281,31 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails.
+/// Returns how many commands are pending, whether they can run now or not.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the count is
+/// negative.
+pub(crate) async fn inbox_depth(tables: &ContextTables) -> Result<u64> {
+    let count = Statement {
+        sql: format!(r#"SELECT count(*) FROM "{}" WHERE status = 'pending'"#, tables.commands),
+        binds: Vec::new(),
+    };
+    let (depth,) = count
+        .on(&connection(tables)?)
+        .select_one_as::<(i64,)>()
+        .await
+        .map_err(storage)?
+        .unwrap_or((0,));
+    u64::try_from(depth).map_err(|error| lamport_core::internal_err!("the inbox holds {depth} commands: {error}"))
+}
+
+/// Returns the dead letters, the earliest failure first.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails.
 pub(crate) async fn dead_letters(tables: &ContextTables) -> Result<Vec<DeadLetter>> {
     let list = Statement {
         sql: format!(

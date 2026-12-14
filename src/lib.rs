@@ -43,6 +43,7 @@ pub use work::{Work, work};
 pub use lamport_core::__private;
 #[doc(hidden)]
 pub use lamport_core::failpoints;
+pub use lamport_core::metrics;
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,

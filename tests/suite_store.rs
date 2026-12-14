@@ -11,6 +11,7 @@ mod concurrency;
 mod contract;
 mod criteria;
 mod events;
+mod metrics;
 mod model;
 mod names;
 mod payloads;

@@ -15,6 +15,9 @@ pub enum Batch<E> {
         to: Position,
         /// How many selected events were applied.
         applied: usize,
+        /// The context's head when the batch read its events: the position the next appended
+        /// event gets.
+        head: Position,
     },
     /// Applying an event failed: the batch rolled back, and the checkpoint stayed.
     Failed(E),

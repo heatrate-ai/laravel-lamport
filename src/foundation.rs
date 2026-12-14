@@ -61,6 +61,11 @@ impl ServiceProvider for LamportServiceProvider {
                 .name(console::TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
+            app.ticks()
+                .every(15.seconds(), console::measure_tick)
+                .name(console::MEASURE_TICK)
+                .jitter(1.second())
+                .when(Host::is_worker);
             // ponytail: ticks poll every three seconds; LISTEN/NOTIFY if processors' latency
             // matters.
             app.ticks()

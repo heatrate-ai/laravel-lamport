@@ -72,6 +72,7 @@ Lamport is in early development and not yet published.
 - [Durable commands](docs/durable-commands.md)
 - [Event processors](docs/processors.md)
 - [Testing](docs/testing.md)
+- [Metrics](docs/metrics.md)
 - [Configuration](docs/configuration.md)
 
 ## License

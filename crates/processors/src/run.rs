@@ -239,7 +239,7 @@ async fn run(
                 stopped = Stopped::Failed(error.to_string());
                 break;
             }
-            Batch::Applied { from, to, applied } => {
+            Batch::Applied { from, to, applied, .. } => {
                 let (first, _, total) = advanced.unwrap_or((from, from, 0));
                 advanced = Some((first, to, total.saturating_add(applied)));
                 if applied < BATCH {

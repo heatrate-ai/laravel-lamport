@@ -65,7 +65,12 @@ pub(crate) async fn process<E>(
             if to != from {
                 advance(tables, processor, to).within(tx).statement().await?;
             }
-            Ok(Some(Batch::Applied { from, to, applied }))
+            Ok(Some(Batch::Applied {
+                from,
+                to,
+                applied,
+                head: selection.head,
+            }))
         })
         .await;
     match (committed, failed) {

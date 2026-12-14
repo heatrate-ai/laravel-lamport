@@ -3,10 +3,11 @@
 #[cfg(feature = "database-postgres")]
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
+use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS};
 use lamport_core::{
     Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
     MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, SubmittedCommand,
@@ -171,11 +172,24 @@ impl Store {
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.append", skip_all, fields(context = %context, events = append.events.len()))]
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
-        match &self.engine {
+        let started = Instant::now();
+        let appended = match &self.engine {
             Engine::Memory(engine) => engine.append(context, append),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
-        }
+        };
+        let outcome = match &appended {
+            Ok(_) => "appended",
+            Err(lamport_core::Error::ConditionFailed) => "conflict",
+            Err(_) => "failed",
+        };
+        metrics::histogram!(
+            APPEND_DURATION_SECONDS,
+            "context" => context.as_str().to_owned(),
+            "outcome" => outcome,
+        )
+        .record(started.elapsed());
+        appended
     }
 
     /// Returns the positions the append made to `context` under `id` got, while its receipt is kept.
@@ -341,6 +355,37 @@ impl Store {
         }
     }
 
+    /// Returns how many durable commands wait in the inbox of `context`.
+    ///
+    /// It counts the pending commands, whether they can run now or wait out a failed attempt's
+    /// backoff, including those a worker holds, and records the count as
+    /// [`INBOX_DEPTH`](lamport_core::metrics::INBOX_DEPTH). `lamport:work` and a tick in queue
+    /// workers call it every 15 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.inbox_depth", skip_all, fields(context = %context))]
+    pub async fn inbox_depth(&self, context: &ContextName) -> Result<u64> {
+        let depth = match &self.engine {
+            Engine::Memory(engine) => engine.inbox_depth(context),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::inbox_depth(tables(contexts, context)?).await?,
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a gauge is a float; a depth past 2^53 commands rounds"
+        )]
+        let gauge = depth as f64;
+        metrics::gauge!(INBOX_DEPTH, "context" => context.as_str().to_owned()).set(gauge);
+        Ok(depth)
+    }
+
     /// Makes the dead command `id` of `context` pending again, with all its attempts, and
     /// returns whether it was dead.
     ///
@@ -401,13 +446,27 @@ impl Store {
                 "a processor's batch must hold at least one event".to_owned(),
             ));
         }
-        match &self.engine {
-            Engine::Memory(engine) => Ok(engine.process(context, processor, criteria, limit, apply).await),
+        let batch = match &self.engine {
+            Engine::Memory(engine) => engine.process(context, processor, criteria, limit, apply).await,
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => {
-                postgres::process(tables(contexts, context)?, processor, criteria, limit, apply).await
+                postgres::process(tables(contexts, context)?, processor, criteria, limit, apply).await?
             }
+        };
+        if let Batch::Applied { to, head, .. } = &batch {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a gauge is a float; a lag past 2^53 events rounds"
+            )]
+            let behind = head.value().saturating_sub(to.value()) as f64;
+            metrics::gauge!(
+                PROCESSOR_LAG_EVENTS,
+                "context" => context.as_str().to_owned(),
+                "processor" => processor.as_str().to_owned(),
+            )
+            .set(behind);
         }
+        Ok(batch)
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back

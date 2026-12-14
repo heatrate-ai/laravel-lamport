@@ -6,7 +6,7 @@
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lamport_commands::Worked;
 use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
@@ -23,6 +23,13 @@ pub(crate) const TICK: &str = "lamport:work";
 
 /// The name of the tick that runs the event processors in queue workers.
 pub(crate) const PROCESS_TICK: &str = "lamport:process";
+
+/// The name of the tick that records each context's inbox depth in queue workers.
+pub(crate) const MEASURE_TICK: &str = "lamport:measure";
+
+/// How often the inbox depth is counted, by the tick and by `lamport:work`: each count is a
+/// query.
+pub(crate) const MEASURE_EVERY: Duration = Duration::from_secs(15);
 
 /// The most commands a tick works in one context, so a tick ends even while commands keep
 /// arriving.
@@ -58,7 +65,16 @@ async fn work(
         }
         contexts
     };
+    let mut measured: Option<Instant> = None;
     loop {
+        if measured.is_none_or(|at| at.elapsed() >= MEASURE_EVERY) {
+            measured = Some(Instant::now());
+            for context in &contexts {
+                if let Err(error) = measure(context).await {
+                    console.error(format!("{context}: counting the inbox failed: {error}"));
+                }
+            }
+        }
         let mut idle = true;
         let mut failures = Vec::new();
         // One command from each context in turn, so a busy context doesn't starve the others,
@@ -209,6 +225,36 @@ pub(crate) async fn tick() -> laravel::Result<()> {
         }
     }
     failed.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Records the inbox depth of every declared context, in a queue worker's tick.
+///
+/// A context whose count fails is logged, and the others are counted.
+///
+/// # Errors
+///
+/// Returns an error if Lamport's config is not set, and the first context's error, after
+/// counting the others.
+pub(crate) async fn measure_tick() -> laravel::Result<()> {
+    let mut failed = None;
+    for context in declared()? {
+        if let Err(error) = measure(&context).await {
+            tracing::error!(context = %context, error = %error, "counting a context's inbox failed");
+            failed.get_or_insert(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// Counts the inbox of `context`, which records its depth.
+///
+/// # Errors
+///
+/// Returns an error if `context` is not declared or the store fails.
+async fn measure(context: &str) -> laravel::Result<()> {
+    let Running { context, store, .. } = running(Some(context.to_owned())).await?;
+    store.inbox_depth(&context).await?;
+    Ok(())
 }
 
 /// Runs every registered event processor, in a queue worker's tick.

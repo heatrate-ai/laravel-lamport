@@ -23,6 +23,7 @@ mod fields;
 mod inbox;
 mod memory;
 mod memory_inbox;
+pub mod metrics;
 mod names;
 
 pub use checkpoint::Batch;

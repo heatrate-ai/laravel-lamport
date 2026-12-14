@@ -55,6 +55,7 @@ lamport_macros.workspace = true
 lamport_processors.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+metrics.workspace = true
 serde.workspace = true
 futures-util = { workspace = true, optional = true }
 tracing.workspace = true
@@ -64,6 +65,7 @@ tracing.workspace = true
 criterion.workspace = true
 laravel = { workspace = true, features = ["database-postgres"] }
 fail = { workspace = true, features = ["failpoints"] }
+metrics-util.workspace = true
 laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -96,6 +98,8 @@ laravel = { package = "laravel-rust", version = "0.3", path = "../rust-framework
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
 fail = "0.5"
+metrics = "0.25"
+metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1"
