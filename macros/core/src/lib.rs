@@ -422,16 +422,13 @@ impl Declared {
         let input: DeriveInput = syn::parse2(item)
             .map_err(|error| syn::Error::new(error.span(), format!("{attribute} goes on a struct")))?;
         self.shape.named_fields(&input)?;
-        for attr in input.attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
-            let paths = attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
-            for path in paths {
-                let Some(last) = path.segments.last() else { continue };
-                if let Some(derived) = self.derived.iter().find(|derived| last.ident == **derived) {
-                    return Err(syn::Error::new(
-                        last.ident.span(),
-                        format!("{attribute} derives `{derived}` itself; remove it"),
-                    ));
-                }
+        for path in derived_paths(&input.attrs)? {
+            let Some(last) = path.segments.last() else { continue };
+            if let Some(derived) = self.derived.iter().find(|derived| last.ident == **derived) {
+                return Err(syn::Error::new(
+                    last.ident.span(),
+                    format!("{attribute} derives `{derived}` itself; remove it"),
+                ));
             }
         }
         let derive = &self.derive;
@@ -440,6 +437,32 @@ impl Declared {
             #input
         })
     }
+}
+
+/// Returns the paths every `#[derive(..)]` among `attrs` names, including those inside a
+/// `#[cfg_attr(.., derive(..))]`.
+///
+/// # Errors
+///
+/// Returns an error at a `derive` or `cfg_attr` whose arguments do not parse.
+fn derived_paths(attrs: &[syn::Attribute]) -> syn::Result<Vec<syn::Path>> {
+    let mut paths = Vec::new();
+    for attr in attrs {
+        if attr.path().is_ident("derive") {
+            paths.extend(attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?);
+        } else if attr.path().is_ident("cfg_attr") {
+            let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+            // The first is the condition; the rest are the attributes it applies.
+            for meta in metas.iter().skip(1) {
+                if let Meta::List(list) = meta
+                    && list.path.is_ident("derive")
+                {
+                    paths.extend(list.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?);
+                }
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// What a derive accepts: a struct with named fields, or none.
@@ -531,7 +554,7 @@ fn payload(stored: &[(&Field, Stored)], name: &TokenStream2) -> TokenStream2 {
     }
 }
 
-/// Returns `encode` and `decode` for a unit struct, kept as `null` as serde kept it.
+/// Returns `encode` and `decode` for a unit struct, which is kept as `null`.
 fn unit_payload() -> TokenStream2 {
     quote! {
         fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
@@ -636,15 +659,24 @@ fn refuse_serde(attrs: &[syn::Attribute], derive: &str) -> syn::Result<()> {
     }
 }
 
-/// Returns the struct's generics with `Serialize` and `DeserializeOwned` required of each type
-/// parameter, as serde's own derive requires them.
+/// Returns the struct's generics with `Serialize` and `DeserializeOwned` required of each field's
+/// type, when the struct has type parameters.
+///
+/// The bounds go on the fields' types, not on the parameters, so a parameter only named in a
+/// field such as `PhantomData<M>` needs no serde of its own.
 fn serde_bounds(input: &DeriveInput) -> syn::Generics {
     let mut generics = input.generics.clone();
-    let params: Vec<syn::Ident> = generics.type_params().map(|param| param.ident.clone()).collect();
+    if generics.type_params().next().is_none() {
+        return generics;
+    }
+    let types: Vec<&syn::Type> = match &input.data {
+        Data::Struct(data) => data.fields.iter().map(|field| &field.ty).collect(),
+        Data::Enum(_) | Data::Union(_) => Vec::new(),
+    };
     let where_clause = generics.make_where_clause();
-    for param in params {
-        where_clause.predicates.push(syn::parse_quote! {
-            #param: ::lamport::__private::serde::Serialize + ::lamport::__private::serde::de::DeserializeOwned
+    for ty in types {
+        where_clause.predicates.push(syn::parse_quote_spanned! {ty.span()=>
+            #ty: ::lamport::__private::serde::Serialize + ::lamport::__private::serde::de::DeserializeOwned
         });
     }
     generics

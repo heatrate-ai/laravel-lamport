@@ -113,7 +113,7 @@ pub struct CourseLevelSet {
 }
 ```
 
-`level` is stored as `"Beginner"` or `"Advanced"`. A field whose type lacks serde's traits is a compile error at that field.
+`level` is stored as `"Beginner"` or `"Advanced"`. A field whose type lacks serde's traits is a compile error at that field. A value that wouldn't read back from the JSON it writes, such as an `f64` that is NaN or infinite, which JSON writes as `null`, fails the command that appends it, so every stored event can be read.
 
 The event struct itself doesn't derive serde. `#[serde(..)]` attributes on it or on its fields are refused, since they wouldn't change what Lamport stores; use the `#[lamport(..)]` attributes in [Changing events](#changing-events) instead.
 

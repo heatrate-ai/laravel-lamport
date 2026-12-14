@@ -143,8 +143,7 @@ async fn a_waiting_command_that_does_not_decode_fails_naming_the_field_not_its_v
     assert_eq!(
         worked.outcome,
         Attempted::Failed(CommandError::Failed(Error::Invalid(
-            "the command `Remind` does not decode: the field `urgent` of `Remind` does not fit its type (data error)"
-                .to_owned()
+            "its payload does not decode: the field `urgent` of `Remind` does not fit its type (data error)".to_owned()
         )))
     );
     assert_eq!(reminded(&app).await, []);

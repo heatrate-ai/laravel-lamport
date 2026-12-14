@@ -150,9 +150,7 @@ where
     Box::pin(async move {
         let command = C::decode(payload).map_err(|error| {
             CommandError::Failed(match error {
-                Error::Invalid(message) => {
-                    Error::Invalid(format!("the command `{}` does not decode: {message}", C::NAME))
-                }
+                Error::Invalid(message) => Error::Invalid(format!("its payload does not decode: {message}")),
                 other => other,
             })
         })?;

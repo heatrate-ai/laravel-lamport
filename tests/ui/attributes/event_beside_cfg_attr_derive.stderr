@@ -1,0 +1,5 @@
+error: `#[lamport::event]` derives `Debug` itself; remove it
+ --> tests/ui/attributes/event_beside_cfg_attr_derive.rs:2:37
+  |
+2 | #[cfg_attr(all(), derive(PartialEq, Debug))]
+  |                                     ^^^^^

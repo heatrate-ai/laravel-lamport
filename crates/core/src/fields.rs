@@ -2,9 +2,13 @@
 //! object, one key per field.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fmt;
+use std::marker::PhantomData;
 
+use serde::Deserialize;
 use serde::Serialize;
-use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
+use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::event::{Payload, category};
@@ -31,9 +35,11 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] naming the field if `value` does not serialize to JSON, without
-    /// the error's text, which may quote its data.
-    pub fn field<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) -> Result<()> {
+    /// Returns [`Error::Invalid`] naming the field if `value` does not serialize to JSON, or if
+    /// the JSON it serializes to does not read back as a `T`, such as a float that is not finite,
+    /// which JSON writes as `null`. A payload that is stored can always be read. The message
+    /// leaves out the error's text, which may quote the data.
+    pub fn field<T: Serialize + DeserializeOwned>(&mut self, key: &str, value: &T) -> Result<()> {
         let invalid = |error: &serde_json::Error| {
             Error::Invalid(format!(
                 "the field `{key}` of `{}` does not serialize to JSON ({})",
@@ -43,6 +49,15 @@ impl Writer {
         };
         let key_json = serde_json::to_string(key).map_err(|error| invalid(&error))?;
         let value_json = serde_json::to_string(value).map_err(|error| invalid(&error))?;
+        // ponytail: every field is read back once as it is written. A serializer that refuses
+        // non-finite floats would save the read if encoding ever shows in a profile.
+        if serde_json::from_str::<T>(&value_json).is_err() {
+            return Err(Error::Invalid(format!(
+                "the field `{key}` of `{}` does not read back from the JSON it writes, as a float that is \
+                 not finite would not",
+                self.name
+            )));
+        }
         if self.json.len() > 1 {
             self.json.push(',');
         }
@@ -72,12 +87,21 @@ impl<'a> Reader<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] if the payload is not a JSON object. A payload is always one
-    /// JSON value, so that is the only way it can fail, and the error's text, which may quote the
-    /// payload, is left out.
+    /// A payload of `null`, as a struct without fields is stored, reads as an object without
+    /// keys, so fields added to the struct later read as missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the payload is neither a JSON object nor `null`, or if it holds
+    /// a key twice. The error's text, which may quote the payload, is left out.
     pub fn new(name: &'static str, payload: &'a Payload) -> Result<Self> {
-        let fields = serde_json::from_str(payload.as_json())
+        let Object { fields, repeated } = serde_json::from_str(payload.as_json())
             .map_err(|_quotes_the_payload| Error::Invalid(format!("the payload of `{name}` is not a JSON object")))?;
+        if let Some(key) = repeated {
+            return Err(Error::Invalid(format!(
+                "the payload of `{name}` holds the key `{key}` twice"
+            )));
+        }
         Ok(Self { name, fields })
     }
 
@@ -120,6 +144,54 @@ impl<'a> Reader<'a> {
                 category(&error)
             ))
         })
+    }
+}
+
+/// A payload's keys and their values as JSON text, and the first key it holds twice.
+struct Object<'a> {
+    fields: HashMap<String, &'a RawValue>,
+    repeated: Option<String>,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Object<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(ObjectVisitor(PhantomData))
+    }
+}
+
+/// Reads a JSON object, or `null` as an object without keys; anything else is refused.
+struct ObjectVisitor<'a>(PhantomData<&'a ()>);
+
+impl<'de: 'a, 'a> Visitor<'de> for ObjectVisitor<'a> {
+    type Value = Object<'a>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+        Ok(Object {
+            fields: HashMap::new(),
+            repeated: None,
+        })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+        let mut object = Object {
+            fields: HashMap::new(),
+            repeated: None,
+        };
+        while let Some((key, value)) = map.next_entry::<String, &'de RawValue>()? {
+            match object.fields.entry(key) {
+                Entry::Occupied(taken) => {
+                    object.repeated.get_or_insert_with(|| taken.key().clone());
+                }
+                Entry::Vacant(free) => {
+                    free.insert(value);
+                }
+            }
+        }
+        Ok(object)
     }
 }
 

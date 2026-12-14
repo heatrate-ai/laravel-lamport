@@ -1,6 +1,8 @@
 //! Payloads as Lamport stored them before the derive wrote them itself: they must still decode,
 //! and the same events must still be written byte for byte the same.
 
+use std::marker::PhantomData;
+
 use lamport::{Error, Event, EventName, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
@@ -218,5 +220,113 @@ fn a_renamed_tag_field_is_tagged_with_its_stored_key_unless_the_tag_names_one() 
             Tag::new("student", "ada").unwrap(),
             Tag::new("class", "rust-101").unwrap()
         ]
+    );
+}
+
+/// `RegistrationClosed` after it gained fields: its events stored as `null` must still read.
+#[derive(Debug, PartialEq, lamport::Event)]
+#[lamport(name = "RegistrationClosed")]
+struct RegistrationClosedWithReason {
+    reason: Option<String>,
+    #[lamport(default)]
+    reopens: bool,
+}
+
+#[test]
+fn an_event_stored_without_fields_reads_fields_added_since() {
+    assert_eq!(
+        stored_as::<RegistrationClosedWithReason>("null")
+            .decode::<RegistrationClosedWithReason>()
+            .unwrap(),
+        Some(RegistrationClosedWithReason {
+            reason: None,
+            reopens: false,
+        })
+    );
+}
+
+#[test]
+fn a_payload_holding_a_key_twice_fails_naming_the_key() {
+    assert_eq!(
+        decode_error::<CourseOpened>(r#"{"course":"rust-101","capacity":2,"capacity":200}"#),
+        "the event at position 1 does not decode: the payload of `CourseDefined` holds the key `capacity` twice"
+    );
+}
+
+#[derive(Debug, lamport::Event)]
+struct FeeSet {
+    #[tag]
+    course: String,
+    fee: f64,
+}
+
+#[test]
+fn a_field_that_would_not_read_back_is_refused_when_written() {
+    for fee in [f64::NAN, f64::INFINITY] {
+        let written = NewEvent::from_event(&FeeSet {
+            course: "rust-101".into(),
+            fee,
+        });
+
+        assert_eq!(
+            written.map(|event| event.payload),
+            Err(Error::Invalid(
+                "the field `fee` of `FeeSet` does not read back from the JSON it writes, as a float that is \
+                 not finite would not"
+                    .to_owned()
+            ))
+        );
+    }
+}
+
+/// A type without serde, which a generic event only names in `PhantomData`.
+#[derive(Debug, PartialEq)]
+struct Online;
+
+#[derive(Debug, PartialEq, lamport::Event)]
+struct Scheduled<M> {
+    #[tag]
+    course: String,
+    seats: u32,
+    mode: PhantomData<M>,
+}
+
+#[derive(Debug, PartialEq, lamport::Event)]
+struct Measured<T> {
+    #[tag]
+    course: String,
+    value: T,
+}
+
+#[test]
+fn a_generic_event_needs_serde_only_of_its_fields_types() {
+    let scheduled = Scheduled::<Online> {
+        course: "rust-101".into(),
+        seats: 2,
+        mode: PhantomData,
+    };
+    let measured = Measured {
+        course: "rust-101".into(),
+        value: 7_u32,
+    };
+
+    let scheduled_json = NewEvent::from_event(&scheduled).unwrap().payload;
+    let measured_json = NewEvent::from_event(&measured).unwrap().payload;
+
+    assert_eq!(
+        scheduled_json.as_json(),
+        r#"{"course":"rust-101","seats":2,"mode":null}"#
+    );
+    assert_eq!(
+        stored_as::<Scheduled<Online>>(scheduled_json.as_json())
+            .decode::<Scheduled<Online>>()
+            .unwrap(),
+        Some(scheduled)
+    );
+    assert_eq!(
+        stored_as::<Measured<u32>>(measured_json.as_json())
+            .decode::<Measured<u32>>()
+            .unwrap(),
+        Some(measured)
     );
 }
