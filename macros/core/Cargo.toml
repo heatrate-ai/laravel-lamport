@@ -1,6 +1,6 @@
 [package]
 name = "laravel-lamport-macros"
-description = "Internal crate of Lamport for Laravel: the Event and Durable derives. Depend on `laravel-lamport` instead"
+description = "Internal crate of Lamport for Laravel: the Event and DurableCommand derives. Depend on `laravel-lamport` instead"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

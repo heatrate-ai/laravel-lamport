@@ -72,7 +72,7 @@ struct Reminded {
 
 /// A command whose rows were stored as `{"student":..}`, before a field was renamed and two
 /// were added.
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 pub struct Remind {
     #[lamport(rename = "student")]
     learner: String,

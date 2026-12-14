@@ -1,4 +1,4 @@
-#[derive(lamport::Durable)]
+#[derive(lamport::DurableCommand)]
 #[lamport(name = "Subscribe")]
 struct Subscribe {
     course: String,

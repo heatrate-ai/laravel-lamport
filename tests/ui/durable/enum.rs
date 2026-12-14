@@ -1,4 +1,4 @@
-#[derive(lamport::Durable)]
+#[derive(lamport::DurableCommand)]
 enum Subscribe {
     Now { course: String },
 }

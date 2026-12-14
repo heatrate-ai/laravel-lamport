@@ -3,7 +3,7 @@
 use std::any::{TypeId, type_name};
 use std::pin::Pin;
 
-use lamport_core::{Command, ContextName, Durable, Error, Payload, Result};
+use lamport_core::{Command, ContextName, DurableCommand, Error, Payload, Result};
 use lamport_store::Store;
 use laravel::container::Registrar;
 
@@ -53,11 +53,11 @@ impl Commands {
     }
 
     /// Registers the command `C` as durable: `lamport::submit` accepts it, and a worker runs it
-    /// from its name and the payload its [`Durable`] impl wrote. Registering a command again keeps
+    /// from its name and the payload its [`DurableCommand`] impl wrote. Registering a command again keeps
     /// it once.
     pub fn add_command<C>(&mut self) -> &mut Self
     where
-        C: Durable + Send + Sync + 'static,
+        C: DurableCommand + Send + Sync + 'static,
     {
         self.register::<C>(Some(run::<C>))
     }
@@ -139,13 +139,13 @@ impl RegistersCommands for Registrar {
     }
 }
 
-/// Runs the durable command `C` from the payload its [`Durable`] impl wrote.
+/// Runs the durable command `C` from the payload its [`DurableCommand`] impl wrote.
 ///
 /// The run appends without a receipt: the transaction that marks the command done makes it
 /// once, and the command's idempotency key may hold a receipt of another command's run.
 fn run<'a, C>(store: &'a Store, context: &'a ContextName, retries: u32, payload: &'a Payload) -> Ran<'a>
 where
-    C: Durable + Send + Sync + 'static,
+    C: DurableCommand + Send + Sync + 'static,
 {
     Box::pin(async move {
         let command = C::decode(payload).map_err(|error| {

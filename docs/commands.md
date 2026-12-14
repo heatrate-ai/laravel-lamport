@@ -157,7 +157,7 @@ Application::configure()
 
 The application refuses to boot if two registered commands share a `NAME`.
 
-A [durable command](durable-commands.md), one submitted to the inbox with `lamport::submit` and run later by a worker, is registered with `add_command` instead, and derives `lamport::Durable`: the inbox keeps its fields as JSON, and the worker runs it by its `NAME`.
+A [durable command](durable-commands.md), one submitted to the inbox with `lamport::submit` and run later by a worker, is registered with `add_command` instead, and derives `lamport::DurableCommand`: the inbox keeps its fields as JSON, and the worker runs it by its `NAME`.
 
 <a name="running-commands"></a>
 ## Running commands

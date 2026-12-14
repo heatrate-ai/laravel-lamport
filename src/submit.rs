@@ -3,7 +3,7 @@
 use std::pin::Pin;
 
 use lamport_commands::{Commands, SubmitError};
-use lamport_core::{AppendId, Durable, Error, NewCommand, Submitted};
+use lamport_core::{AppendId, DurableCommand, Error, NewCommand, Submitted};
 
 use crate::execute::{Running, running};
 
@@ -29,7 +29,7 @@ use crate::execute::{Running, running};
 ///     Ok(StatusCode::ACCEPTED)
 /// }
 /// ```
-pub fn submit<C: Durable>(command: C, key: impl Into<String>) -> Submission<C> {
+pub fn submit<C: DurableCommand>(command: C, key: impl Into<String>) -> Submission<C> {
     Submission {
         command,
         key: key.into(),
@@ -57,7 +57,7 @@ impl<C> Submission<C> {
 
 impl<C> IntoFuture for Submission<C>
 where
-    C: Durable + Send + Sync + 'static,
+    C: DurableCommand + Send + Sync + 'static,
 {
     type Output = Result<Submitted, SubmitError>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;

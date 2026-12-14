@@ -1,4 +1,4 @@
-#[derive(lamport::Durable)]
+#[derive(lamport::DurableCommand)]
 struct Subscribe(String);
 
 impl lamport::Command for Subscribe {

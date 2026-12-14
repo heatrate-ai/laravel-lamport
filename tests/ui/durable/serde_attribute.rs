@@ -1,4 +1,4 @@
-#[derive(serde::Deserialize, lamport::Durable)]
+#[derive(serde::Deserialize, lamport::DurableCommand)]
 struct Subscribe {
     #[serde(default)]
     course: String,

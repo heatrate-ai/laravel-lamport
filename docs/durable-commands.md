@@ -25,10 +25,10 @@ Lamport runs each durable command exactly once, even when a worker stops partway
 <a name="writing-durable-commands"></a>
 ## Writing durable commands
 
-A durable command is an ordinary [command](commands.md#writing-commands) that also derives `lamport::Durable`, because the inbox keeps its fields as JSON until a worker runs it. The derive writes one key per field; each field's type needs serde's `Serialize` and `Deserialize`:
+A durable command is an ordinary [command](commands.md#writing-commands) that also derives `lamport::DurableCommand`, because the inbox keeps its fields as JSON until a worker runs it. The derive writes one key per field; each field's type needs serde's `Serialize` and `Deserialize`:
 
 ```rust
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 pub struct Subscribe {
     pub course: String,
     pub student: String,

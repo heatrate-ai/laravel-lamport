@@ -1,5 +1,5 @@
-//! The `Event` and `Durable` derives of Lamport for Laravel. Applications use them as
-//! `lamport::Event` and `lamport::Durable`.
+//! The `Event` and `DurableCommand` derives of Lamport for Laravel. Applications use them as
+//! `lamport::Event` and `lamport::DurableCommand`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -163,7 +163,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     })
 }
 
-/// Implements [`Durable`](trait@lamport::Durable) for a command struct: how the inbox keeps it.
+/// Implements [`DurableCommand`](trait@lamport::DurableCommand) for a command struct: how the inbox keeps it.
 ///
 /// A durable command waits in the inbox as a JSON object with one key per field, in field order,
 /// each value written by the field type's serde `Serialize` and read by its `Deserialize`, as
@@ -175,14 +175,14 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// `#[serde(..)]` attributes are refused, since they would not change the payload.
 ///
 /// Errors name the command, from its [`Command::NAME`](lamport::Command::NAME), and the field,
-/// never the value. The derive generates the `Durable` impl and nothing else; the command still
+/// never the value. The derive generates the `DurableCommand` impl and nothing else; the command still
 /// implements `Command` itself. A generic struct's type parameters must implement `Serialize`
 /// and `DeserializeOwned`.
 ///
 /// # Examples
 ///
 /// ```
-/// #[derive(lamport::Durable)]
+/// #[derive(lamport::DurableCommand)]
 /// struct Subscribe {
 ///     course: String,
 ///     #[lamport(rename = "student")]
@@ -212,7 +212,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
 /// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
 /// # }
-/// impl ::lamport::Durable for Subscribe {
+/// impl ::lamport::DurableCommand for Subscribe {
 ///     fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
 ///         let mut payload = ::lamport::__private::Writer::new(<Self as ::lamport::Command>::NAME);
 ///         payload.field("course", &self.course)?;
@@ -231,7 +231,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(Durable, attributes(lamport))]
+#[proc_macro_derive(DurableCommand, attributes(lamport))]
 pub fn derive_durable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_durable(&input)
@@ -239,7 +239,7 @@ pub fn derive_durable(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Returns the `Durable` impl for `input`.
+/// Returns the `DurableCommand` impl for `input`.
 ///
 /// # Errors
 ///
@@ -247,15 +247,15 @@ pub fn derive_durable(input: TokenStream) -> TokenStream {
 /// `#[lamport(..)]` on the struct, or an unknown or repeated field attribute.
 fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
-    refuse_serde(&input.attrs, "`#[derive(Durable)]`")?;
+    refuse_serde(&input.attrs, "`#[derive(DurableCommand)]`")?;
     if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("lamport")) {
         return Err(syn::Error::new(
             attr.path().span(),
-            "`#[derive(Durable)]` takes `#[lamport(..)]` on fields only: the command's name is its `Command::NAME`",
+            "`#[derive(DurableCommand)]` takes `#[lamport(..)]` on fields only: the command's name is its `Command::NAME`",
         ));
     }
     let shape = Shape {
-        derive: "`#[derive(Durable)]`",
+        derive: "`#[derive(DurableCommand)]`",
         tuple: "payload keys come from field names",
         enumeration: "make each variant a command of its own",
     };
@@ -269,7 +269,7 @@ fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let generics = serde_bounds(input);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics ::lamport::Durable for #ident #type_generics #where_clause {
+        impl #impl_generics ::lamport::DurableCommand for #ident #type_generics #where_clause {
             #body
         }
     })

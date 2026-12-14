@@ -18,7 +18,7 @@ struct Enrolled {
 }
 
 /// Enrolls a student, durably.
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -56,7 +56,7 @@ impl Command for Enroll {
 }
 
 /// Refuses, always: the course is full.
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 pub struct Refuse;
 
 impl Command for Refuse {
@@ -78,7 +78,7 @@ impl Command for Refuse {
 }
 
 /// Fails, always, before it reads: its criteria break a rule.
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 pub struct Broken;
 
 impl Command for Broken {
@@ -100,7 +100,7 @@ impl Command for Broken {
 }
 
 /// A command registered, but not as durable.
-#[derive(Debug, lamport::Durable)]
+#[derive(Debug, lamport::DurableCommand)]
 struct Forgotten;
 
 impl Command for Forgotten {
