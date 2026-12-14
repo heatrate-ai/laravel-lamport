@@ -162,6 +162,8 @@ where
         // that ever matters.
         match store.append(context, &append).await {
             Ok(appended) => {
+                #[cfg(feature = "failure_injection")]
+                fail::fail_point!(lamport_core::failpoints::AFTER_APPEND);
                 return Ok(Executed {
                     appended,
                     deduplicated: false,

@@ -8,6 +8,7 @@
 
 mod claim;
 mod console;
+mod crashes;
 mod failures;
 mod submit;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]

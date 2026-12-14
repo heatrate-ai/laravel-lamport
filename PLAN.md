@@ -78,6 +78,7 @@ output.
 | D31 | The inbox's SQL lives with the store's PostgreSQL engine and is reached through `Store` (`Store::submit`, and the claim and completion to come); `crates/commands` holds the durable worker's logic. `lamport::submit(command, key)` stores a command once per key: a repeat is answered with the first's id and current status, and a key submitted before for another command (name or payload) is refused as `Invalid` (422), as D25 refuses an append id. A command must be registered to be submitted, so no worker meets a command it cannot run. The memory engine has no inbox until the fake inbox (4.8) | All SQL stays in the PostgreSQL modules, which hold the statement builder and the contexts' connections, and the engine enum stays the one place that branches on the engine. A durable command's body must not be silently dropped for an older one under the same key |
 | D32 | A durable command is registered with `Commands::add_durable::<C>()`, which needs `Serialize + DeserializeOwned` and keeps a type-erased runner that decodes the payload and runs the executor under the command's idempotency key; `add` stays for commands only run directly. A worker's attempt runs in one transaction on the context's connection (`Store::complete`): what the executor reads and appends joins it, as a savepoint, and the command is marked done where `(id, attempts)` still match; otherwise everything rolls back (`Attempted::LeaseLost`). A rejection is carried as its text | Commands run only by `execute` need no serde. Laravel's nested `transaction` makes the executor's own append transaction a savepoint of the worker's, so the executor runs unchanged and its append commits with the done-update or not at all |
 | D33 | Durable commands run in every queue worker, as a tick, on the PostgreSQL store, and in `lamport:work` processes; both work every declared context unless told otherwise. `lamport:retry {id}` gives a dead command all its attempts again and removes its dead letter, so it can die again with a new one. Dead letters are listed without payloads | Queue workers are already running, so an application gets durable commands without a new process; a dedicated `lamport:work` adds throughput, and `SKIP LOCKED` lets both share an inbox. A retried command that kept its attempts would be dead at its next claim, and a kept dead letter would block its next one (`command_id` is unique). Payloads never reach logs or output |
+| D34 | Failpoints use the `fail` crate (as rusty-dev's failure-injection pattern does), and its `FailScenario` guard in place of `serial_test`: it resets every failpoint when dropped and holds a process-wide lock, so crash tests never overlap under plain `cargo test`; nextest gives each test a process of its own anyway | The owner's decision, to add only `fail`. A second crate would only repeat the lock `FailScenario` already takes. `fail` brings `rand` 0.8 beside the `rand` 0.10 in the lock, which `cargo deny` reports as a warning, not an error |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -112,7 +113,7 @@ laravel-lamport/
     core/                 laravel-lamport-macros: #[derive(Event)] (as Laravel's macros/core)
   tests/database/migrations/  the test app's migrations: `lamport::migration!` per context
   tests/
-    support/mod.rs        configure(), create(), Postgres test databases, failpoint guards
+    support/mod.rs        configure(), create(), Postgres test databases
     suite_store.rs        engine contract suite, store and model tests
     suite_commands.rs     executor and command tests
     suite_durable.rs      inbox and failure injection (required-features: database-postgres)
@@ -171,11 +172,12 @@ Rules (rusty-dev, ms-rust):
   need a feature declare `required-features`.
 - **Tags are module paths** inside the suites: `mod serial`, `mod slow`, `mod proptest`.
   `.config/nextest.toml` serializes `serial`, hides `slow` locally (CI runs everything) and never
-  retries `proptest`. Under plain `cargo test`, `serial` tests also carry
-  `#[serial_test::serial]`.
-- **Failpoints.** Their names are `pub const` strings in one module, always compiled; only the
-  call sites are behind the `failure_injection` feature. A drop guard in `tests/support` resets
-  each failpoint.
+  retries `proptest`. Under plain `cargo test`, a `serial` test holds `fail::FailScenario`
+  (D34).
+- **Failpoints.** Their names are `pub const` strings in `lamport::failpoints`, always compiled;
+  only the call sites are behind the `failure_injection` feature, which the package's own
+  dev-dependency on itself enables. Each test holds `fail::FailScenario`, which resets every
+  failpoint when dropped and lets one such test run at a time in a process (D34).
 - **Waiting.** No fixed sleeps: poll with a bound. Proptest regression files are committed.
 - **No tautologies.** Every test fails without the change and asserts behavior a user or the
   store contract depends on (M-TAUTOLOGICAL-TESTS).
@@ -543,10 +545,18 @@ and end in a dead-letter table when they keep failing.
       with no attempts and removes its dead letter, in one statement. `Worked` carries the
       command's name, and each worked command is logged. *Tests:* `tests/suite_durable.rs`
       (`console`).
-- [ ] **4.7 Failure injection** (`tests/suite_durable.rs`, `mod serial`): failpoints after claim,
+- [x] **4.7 Failure injection** (`tests/suite_durable.rs`, `mod serial`): failpoints after claim,
       after append, and before the done-update.
       *Tests:* every crash leads to exactly one append and a completed command; a poison command
       reaches the dead-letter table.
+      `AFTER_CLAIM` fires in the worker, `AFTER_APPEND` in the executor once its append
+      succeeds, `BEFORE_DONE` in `Store::complete`'s transaction. A panic there stands in for a
+      worker that stops: the tests run the worker through the `lamport:work` tick, which catches
+      it as a queue worker would, on a committing database (D22), so the abandoned transaction
+      rolls back on a pooled connection that later attempts reuse. The command keeps its lease
+      until it runs out, then the next worker appends exactly once and marks it done. A command
+      that stops every worker is made dead without running once its attempts are used.
+      *Tests:* `tests/suite_durable.rs` (`crashes::slow::serial`).
 - [ ] **4.8 Test helpers:** the fake inbox, `assert_submitted`, `assert_submitted_with_key`,
       `work()`, `assert_dead_lettered`.
 - [ ] **4.9 Demo app:** `POST` with `Idempotency-Key` returns 202, plus an HTTP test that drains

@@ -180,6 +180,8 @@ pub(crate) async fn complete<T, E>(
                 Err(laravel::Error::msg("the attempt failed"))
             }
             Ok(value) => {
+                #[cfg(feature = "failure_injection")]
+                fail::fail_point!(lamport_core::failpoints::BEFORE_DONE);
                 let done = done(tables, claimed).within(tx).statement().await?;
                 if done.rows_affected() == 1 {
                     Ok(value)

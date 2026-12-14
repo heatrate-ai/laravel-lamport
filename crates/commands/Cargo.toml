@@ -11,7 +11,12 @@ readme.workspace = true
 name = "lamport"
 doc = false
 
+[features]
+## Failpoints in the durable worker, for Lamport's own crash tests.
+failure_injection = ["dep:fail", "fail/failpoints"]
+
 [dependencies]
+fail = { workspace = true, optional = true }
 lamport_core.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true

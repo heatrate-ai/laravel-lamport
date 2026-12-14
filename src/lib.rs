@@ -15,6 +15,7 @@
 //! | --- | --- |
 //! | `database-postgres` | The `PostgreSQL` engine, and [`migration!`] for a context's tables |
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
+//! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 
 pub mod config;
 mod console;
@@ -34,6 +35,8 @@ pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, 
 pub use submit::{Submission, submit};
 pub use work::{Work, work};
 
+#[doc(hidden)]
+pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,

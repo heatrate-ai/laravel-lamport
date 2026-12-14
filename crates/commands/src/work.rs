@@ -87,6 +87,8 @@ pub async fn work(
     let Some(claimed) = store.claim(context, policy.lease).await? else {
         return Ok(None);
     };
+    #[cfg(feature = "failure_injection")]
+    fail::fail_point!(lamport_core::failpoints::AFTER_CLAIM);
     let outcome = if claimed.attempts > policy.max_attempts {
         Attempted::Failed(CommandError::Failed(Error::Internal(format!(
             "the command used its {} attempts: the last ended with its lease, before it finished",

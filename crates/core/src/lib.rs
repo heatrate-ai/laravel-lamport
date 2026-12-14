@@ -16,6 +16,8 @@ mod criteria;
 mod decide;
 mod error;
 mod event;
+#[doc(hidden)]
+pub mod failpoints;
 mod inbox;
 mod memory;
 mod names;
