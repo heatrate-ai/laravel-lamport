@@ -1,4 +1,5 @@
-//! Test helpers for applications: given events, when a command, then what it appended.
+//! Test helpers for applications: given events, when a command, then what it appended; and
+//! event processors run until caught up.
 //!
 //! Enable them in your tests only:
 //!
@@ -14,10 +15,12 @@ use std::fmt::Write as _;
 use lamport_core::{Command, ContextName, Criterion, Events, MemoryEngine, NewEvent, Position, StoredEvent};
 
 mod fake;
+mod project;
 mod run;
 
 pub use fake::{StoreFake, fake};
 pub use lamport_core::SubmittedCommand;
+pub use project::{project, replay};
 pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 
 /// A test of one command: the events that exist, the command, and what it should decide.

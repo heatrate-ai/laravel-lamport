@@ -1,5 +1,6 @@
 //! Running durable commands: `lamport:work`, the tick in queue workers, and the dead letters'
-//! commands `lamport:dead-letters` and `lamport:retry`.
+//! commands `lamport:dead-letters` and `lamport:retry`; and event processors: their tick and
+//! `lamport:replay`.
 #![expect(
     clippy::missing_errors_doc,
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
@@ -9,15 +10,19 @@ use std::time::Duration;
 
 use lamport_commands::Worked;
 use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
+use lamport_processors::{Progress, Replayed};
 use laravel::console::{Console, command};
 use laravel::task;
 use laravel::time::Timestamp;
 
-use crate::config::Lamport;
+use crate::config::{Lamport, StoreKind};
 use crate::execute::{Running, running};
 
 /// The name of the tick that works the inbox in queue workers.
 pub(crate) const TICK: &str = "lamport:work";
+
+/// The name of the tick that runs the event processors in queue workers.
+pub(crate) const PROCESS_TICK: &str = "lamport:process";
 
 /// The most commands a tick works in one context, so a tick ends even while commands keep
 /// arriving.
@@ -31,7 +36,7 @@ async fn work(
     /// Work only this declared context; repeat it for several. Every declared context by default.
     #[arg(long = "context", value_name = "CONTEXT")]
     contexts: Vec<String>,
-    /// The seconds to wait when no command is available.
+    /// The seconds to wait when no command is available, at least 1.
     #[arg(long, value_name = "SECONDS", default_value_t = 3)]
     sleep: u64,
     /// Stop once no command is available, instead of waiting.
@@ -39,6 +44,10 @@ async fn work(
     stop_when_empty: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
+    // Without a wait, an idle worker would query the inbox without pause.
+    if sleep == 0 {
+        return Err(Error::Invalid("--sleep must be at least 1 second".to_owned()).into());
+    }
     let shutdown = console.trap_shutdown()?;
     let contexts = if contexts.is_empty() {
         declared()?
@@ -123,6 +132,59 @@ async fn retry(
     }
 }
 
+/// Empty an event processor's read model and build it again from the first event.
+///
+/// It refuses the memory store: this process's memory store holds none of the events another
+/// process appended, so a replay here would only empty the read model.
+#[command("lamport:replay")]
+async fn replay(
+    /// The processor's name.
+    processor: String,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    if laravel::config()
+        .get::<Lamport>()
+        .is_some_and(|config| config.store == StoreKind::Memory)
+    {
+        return Err(laravel::Error::msg(
+            "`lamport:replay` needs the PostgreSQL store: the memory store keeps its events in the \
+             process that appended them, so call `lamport::replay` there",
+        ));
+    }
+    let replayed = crate::replay(&processor).await?;
+    let progress = match replayed {
+        Replayed::NotRewound { error, .. } => {
+            console.error(format!(
+                "Replaying `{processor}` failed: its reset failed, so nothing changed: {error}"
+            ));
+            return Ok(1);
+        }
+        Replayed::Rewound(processed) => processed.progress,
+    };
+    match progress {
+        Progress::Advanced { to, applied, .. } => {
+            console.success(format!(
+                "Replayed `{processor}`: {applied} events applied, up to position {}.",
+                to.value()
+            ));
+            Ok(0)
+        }
+        Progress::Busy => {
+            console.info(format!(
+                "Rewound `{processor}`; a queue worker is building its read model again."
+            ));
+            Ok(0)
+        }
+        Progress::Failed { error } => {
+            console.error(format!(
+                "Rebuilding `{processor}` failed: {error}. Its read model was emptied and holds the \
+                 events applied before the failure; queue workers go on from there."
+            ));
+            Ok(1)
+        }
+    }
+}
+
 /// Works the inbox of every declared context, in a queue worker's tick.
 ///
 /// A context whose inbox fails is logged and left for the next tick, and the others are worked.
@@ -147,6 +209,29 @@ pub(crate) async fn tick() -> laravel::Result<()> {
         }
     }
     failed.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Runs every registered event processor, in a queue worker's tick.
+///
+/// A processor that fails is logged by the runner and tried again on the next tick; the others
+/// run meanwhile.
+///
+/// # Errors
+///
+/// Returns an error if Lamport's config is not set, and the first processor's error, after
+/// running the others.
+pub(crate) async fn process_tick() -> laravel::Result<()> {
+    let failed = crate::process()
+        .await?
+        .into_iter()
+        .find_map(|processed| match processed.progress {
+            Progress::Failed { error } => Some(format!("the processor `{}` failed: {error}", processed.processor)),
+            Progress::Advanced { .. } | Progress::Busy => None,
+        });
+    match failed {
+        Some(error) => Err(laravel::Error::msg(error)),
+        None => Ok(()),
+    }
 }
 
 /// Returns the names of the contexts Lamport's config declares.

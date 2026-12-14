@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use lamport_commands::{Commands, RegistersCommands};
 use lamport_core::{Error, Result};
+use lamport_processors::{Processors, RegistersProcessors};
 use lamport_store::Store;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
@@ -21,13 +22,16 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
 /// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
-/// commands until stopped, `lamport:dead-letters`, and `lamport:retry`. On the `PostgreSQL`
+/// commands until stopped, `lamport:dead-letters`, `lamport:retry`, and `lamport:replay`,
+/// which builds an event processor's read model again. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
-/// runs every three seconds. Boot fails if the config is not usable: a context or table name
+/// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
+/// as often. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
 /// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
 /// without the `database-postgres` feature. It also fails if two registered commands share a
-/// name.
+/// name, or if a registered processor's name is used twice, breaks the rule for names, or names
+/// a context that is not declared.
 ///
 /// # Examples
 ///
@@ -50,22 +54,35 @@ impl ServiceProvider for LamportServiceProvider {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
-        // Only the PostgreSQL store has an inbox to work.
+        // A memory store's inbox lives in its own process, which queue workers are not.
         if app.config().section::<Lamport>().store == StoreKind::Postgres {
             app.ticks()
                 .every(3.seconds(), console::tick)
                 .name(console::TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
+            // ponytail: ticks poll every three seconds; LISTEN/NOTIFY if processors' latency
+            // matters.
+            app.ticks()
+                .every(3.seconds(), console::process_tick)
+                .name(console::PROCESS_TICK)
+                .jitter(1.second())
+                .when(Host::is_worker);
         }
-        // Binds the registry even in an application that registers no commands.
+        // Binds the registries even in an application that registers no commands or processors.
         app.lamport_commands();
+        app.lamport_processors();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         // Building the store checks the config, so a config it refuses stops the boot.
         app.resolve::<Store>().await?;
         app.resolve::<Commands>().await?.__check()?;
+        let config = app.config();
+        let lamport = config.section::<Lamport>();
+        app.resolve::<Processors>()
+            .await?
+            .__check(|context| lamport.contexts.contains_key(context))?;
         Ok(())
     }
 }
@@ -179,6 +196,7 @@ mod postgres {
             head: TableName::new(context.head_table.as_str())?,
             commands: TableName::new(context.commands_table.as_str())?,
             dead_letters: TableName::new(context.dead_letters_table.as_str())?,
+            checkpoints: TableName::new(context.checkpoints_table.as_str())?,
         })
     }
 }

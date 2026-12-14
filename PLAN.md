@@ -84,6 +84,10 @@ output.
 | D37 | A claim is fenced on `claims`, a count of every claim of the command that nothing resets, not on `attempts`, which `lamport:retry` resets to give the command all its attempts again (D33) | Fenced on `attempts`, a worker that stalled past its lease before a retry could complete its stale attempt once the retried command reached the same attempt number |
 | D38 | A worker works each context on its own: a context whose inbox fails is reported and skipped for the round, and the others go on. The tick fails after trying every context, with the first error; `lamport:work` prints the error and exits with status 1 when every context failed in a round, or, with `--stop-when-empty`, when a context failed in its last round | One context on a connection that is down, or not migrated, would otherwise stop every other context's commands, in every queue worker and `lamport:work` process |
 | D39 | Boot refuses a zero `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS`. A repeated submission is the same command when its name matches and its payload is the same JSON value (`jsonb` equality; parsed values in memory), not the same text | A zero lease fails every claim and zero attempts makes every command dead unrun, so both are mistakes to stop at boot, as D29's checks do. serde writes a `HashMap` in a per-process order, so comparing text refused a client's retry handled by another process |
+| D40 | A processor implements `lamport::Processor`, in `crates/processors`: `const NAME`, `const CONTEXT: Option<&str>` (`None` reads the default context), `criteria`, and async `apply(&self, &StoredEvent)` and `reset(&self)`, both returning `laravel::Result<()>`. An instance is registered with `app.lamport_processors().add(processor)`; adding a type again keeps the first. Names are one namespace across contexts and follow the rule for names (`ProcessorName`). Boot refuses a name used twice, a name breaking the rule, and an undeclared context | As `Command` has `const NAME`. A read model is written through Laravel's database layer, whose queries join the runner's transaction (D10), so `apply` returns Laravel's error, and the trait stays out of `crates/core`, which has no Laravel (D15). An instance, unlike a command type, can hold what its read model needs. The context is fixed per processor because its checkpoint lives in that context's tables, and one namespace lets `lamport:replay {processor}` name a processor alone |
+| D41 | `Store::process(context, processor, criteria, limit, apply)` runs one batch. On PostgreSQL, a statement of its own creates a missing checkpoint at 0; then, in one transaction on the context's connection, it locks the checkpoint with `FOR UPDATE SKIP LOCKED` (`Batch::Busy` if another worker holds it), reads at most `limit` selected events from it with the head in one snapshot, applies them, and moves the checkpoint past the last one if the batch is full, else to the head read, so events the criteria skip are not scanned again. A failed `apply` rolls the batch back and keeps the checkpoint (`Batch::Failed`). `lamport::process()` runs every registered processor in batches of 100 until it is caught up, at most 100 batches a call, each processor on its own: a failing one is reported in its `Processed` and the others go on (as D38). The tick `lamport:process` runs it every three seconds in queue workers on PostgreSQL. The memory store's runner is D43 | Positions become visible in commit order (D3) and the head comes from the read's snapshot, so a checkpoint never passes an event it has not applied. Creating the checkpoint outside the batch keeps a worker from waiting on another's batch to find the row locked. A failing event stops its processor at that event, retried each tick, rather than skipping it and leaving the read model wrong |
+| D42 | `lamport:replay {processor}` (and `lamport::replay(name)`) rewinds, then runs. `Store::rewind` locks the processor's checkpoint with a plain `FOR UPDATE`, waiting for a worker's batch to end, calls `reset`, and sets the checkpoint to 0, in one transaction on the context's connection: a failed `reset` changes nothing. The processor then runs until it is caught up, past the 100-batch cap of one run, and stops as `Busy` if another worker takes its checkpoint between batches. The result tells a reset that failed (`Replayed::NotRewound`: nothing changed) from a rewind whose rebuild did not finish (`Replayed::Rewound` with its `Processed`: the read model is emptied and partly rebuilt), and the command says which. An unknown name fails the command with status 1 | Emptying the read model and rewinding its checkpoint together means no worker ever applies events after the checkpoint to a read model that lost those before it. Waiting, rather than skipping, makes the replay happen even while a worker is busy with the processor |
+| D43 | The memory store runs processors too, from code in the process that appended the events; the console command `lamport:replay` refuses it, since a console process's memory store holds no events and would only empty the read model. Each processor's checkpoint is an async mutex per context: `process` takes it with `try_lock` (`Busy` if a batch holds it), `rewind` waits for it. Without transactions, what a failed `apply` or `reset` wrote before failing stays; only the checkpoint is kept. `lamport::testing::project::<P>()` runs the registered processor `P` until it is caught up, past a run's cap, and `replay::<P>()` rewinds it first; both work on either store, return its `Processed`, and panic if `P` is not registered, fails, or is busy | Tests with `fake` use the memory store, and a read model is what they check. Transactions in memory would mean snapshotting whatever a processor writes, which the store cannot see; a test that needs rollback runs on PostgreSQL. The helpers panic, as the other assertions in `lamport::testing` do |
 | D26 | Postgres tests run against a server, `LAMPORT_TEST_DATABASE_URL`, by default the demo's `compose.yaml` Postgres on 5433, through `refresh_database` (a borrowed copy per test). No testcontainers | The demo already runs the same image; testcontainers would add a dependency and a container start per test binary. `refresh_database` creates and migrates the copies itself |
 
 Open questions, to settle before the first publish (Phase 6): crates.io availability of the
@@ -594,26 +598,73 @@ and end in a dead-letter table when they keep failing.
 
 Goal: read models that track their position, update exactly once, and can be replayed.
 
-- [ ] **5.1 Migration:** each context's checkpoints table `(processor, position)`;
+- [x] **5.1 Migration:** each context's checkpoints table `(processor, position)`;
       `lamport::migration!` gains it. A processor reads one context. Its read model updates
       exactly once only if it is on that context's connection, where the checkpoint commits with
       it; elsewhere it is at least once, and `apply` must be idempotent. The guide says so.
-- [ ] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
+      `create_context_tables` creates `<context>_checkpoints` (`processor text PRIMARY KEY`,
+      `position bigint NOT NULL CHECK (position >= 0)`, the first event not yet applied), and
+      `drop_context_tables` drops it; `LAMPORT_CHECKPOINTS_TABLE` and
+      `LAMPORT_<CONTEXT>_CHECKPOINTS_TABLE` rename it. docs/configuration.md says where a read
+      model updates exactly once; `docs/processors.md` (5.8) will repeat it. *Tests:* the
+      migration creates the table in each context and under a configured name, one checkpoint
+      per processor and no negative position, the config reads the variables.
+- [x] **5.2 The `Processor` trait (create `crates/processors`, re-exported at the root)**
       (`name`, `criteria`, `apply`, `reset`) and a registry builder. A boot check refuses two
       processors with one name.
-- [ ] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
+      As D40 has it: `const NAME`, `const CONTEXT`, `criteria`, async `apply` and `reset`;
+      `app.lamport_processors().add(processor)` fills `Processors` (`Registrar::builder`), which
+      holds each processor type-erased for the runner, and the provider binds it. Boot also
+      refuses a name breaking the rule (`ProcessorName`, in `crates/core`) and an undeclared
+      context. *Tests* (`tests/suite_processors.rs`, `tests/registry.rs`): the registry lists
+      processors in order, each type once, and is empty without any; boot refuses a name used
+      twice (naming both types), an empty name, and an undeclared context.
+- [x] **5.3 Runner (deny-panics module).** In one transaction: lock the checkpoint row with
       `FOR UPDATE SKIP LOCKED` (one ordered consumer per processor across all processes), read a
       batch after it, apply, advance. Runs as a tick.
       `// ponytail: ticks poll; LISTEN/NOTIFY if latency matters`.
-- [ ] **5.4 Console command `lamport:replay {processor}`.** A status command waits until someone
-      asks for it.
-- [ ] **5.5 Memory runner and test helpers:** `project::<P>()` (run until caught up) and
-      `replay::<P>()`.
-- [ ] **5.6 Failure injection** (`tests/suite_processors.rs`): a crash between apply and
+      As D41 has it: `Store::process` (`postgres/checkpoint.rs`) runs one batch and returns a
+      `Batch` (`Applied`, `Busy`, `Failed`); the runner (`crates/processors/src/run.rs`) and
+      `lamport::process()` run each processor until caught up and return a `Processed` per
+      processor (`Progress::Advanced`, `Busy`, `Failed`); the tick `lamport:process` runs in
+      queue workers on PostgreSQL. *Tests* (`tests/process.rs`, PostgreSQL): events applied in
+      order and the checkpoint moved past the skipped ones; only new events applied, and an
+      idle run applies nothing; 250 events over three batches; a failing processor keeps its
+      checkpoint and nothing it applied while another goes on; a processor reads its own
+      context's events and checkpoint; the tick applies events; on a database that commits, a
+      second worker finds a held checkpoint `Busy`.
+- [x] **5.4 Console command `lamport:replay {processor}`.** A status command waits until someone
+      asks for it. As D42 has it: `Store::rewind` locks the checkpoint (waiting for a batch),
+      calls `reset`, and sets the checkpoint to 0 in one transaction; `lamport::replay(name)`
+      then runs the processor until it is caught up. *Tests* (`tests/replay.rs`, PostgreSQL):
+      a replay rebuilds a read model with a stale row into what incremental processing built;
+      a failed reset leaves the read model and checkpoint as they were; the command reports
+      how far it got, exits 1 when the reset fails, and refuses an unknown processor.
+- [x] **5.5 Memory runner and test helpers:** `project::<P>()` (run until caught up) and
+      `replay::<P>()`. As D43 has it: the memory engine keeps each checkpoint behind an async
+      mutex (`process` skips a held one, `rewind` waits), and the runner's `catch_up` runs a
+      processor without a run's cap, for `replay` and the helpers. *Tests*
+      (`tests/memory_processors.rs`): on the memory store, new events applied and a failing
+      processor kept at its checkpoint while another goes on; one task at a time; a rewind
+      waits for the batch applying and starts over; a failed reset keeps the checkpoint;
+      `project` catches up 10,050 events on the fake; `replay` rebuilds; `project` panics for
+      an unregistered or failing processor. `docs/testing.md` gains "Event processors".
+- [x] **5.6 Failure injection** (`tests/suite_processors.rs`): a crash between apply and
       checkpoint leaves nothing applied, because both are in one transaction.
-- [ ] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
-      HTTP test that replay gives the same result.
-- [ ] **5.8 Guide:** `docs/processors.md`.
+      The failpoint `lamport::before-checkpoint` fires after a batch applied, before its
+      checkpoint moves. *Tests* (`tests/processor_crashes.rs`, on a database that commits): a
+      worker stopped there commits nothing and leaves the checkpoint free, and the next run
+      applies each event once; a worker stopped in its second batch keeps the first, and the
+      next run applies the rest. Both fail against a batch that commits its checkpoint before
+      applying.
+- [x] **5.7 Demo app:** a course roster read model in `src/processors/` with its route, and an
+      HTTP test that replay gives the same result. `CourseRoster` keeps `course_roster` (a
+      migration of the demo) from `StudentSubscribed`; `GET /api/courses/{course}/roster` lists
+      a course's students in order. *Tests* (demo `tests/roster.rs`, on the fake and on
+      PostgreSQL): the roster is empty until `project`, then exact; after `replay`, the same.
+- [x] **5.8 Guide:** `docs/processors.md`: writing, registering, and running processors, how a
+      batch runs, failures, `lamport:replay`, the memory store, and testing; linked from the
+      README, `docs/testing.md`, and `docs/configuration.md`.
 
 **Exit:** replay equals incremental processing on both stores; the crash test passes.
 

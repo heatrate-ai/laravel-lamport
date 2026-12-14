@@ -1,0 +1,21 @@
+[package]
+name = "laravel-lamport-processors"
+description = "Internal crate of Lamport for Laravel: event processors that keep read models up to date. Depend on `laravel-lamport` instead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+
+[lib]
+name = "lamport"
+doc = false
+
+[dependencies]
+lamport_core.workspace = true
+lamport_store.workspace = true
+laravel.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

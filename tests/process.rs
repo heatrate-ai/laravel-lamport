@@ -1,0 +1,372 @@
+//! `lamport::process`: each processor applies the events after its checkpoint, in batches, each
+//! in one transaction with its checkpoint.
+
+pub mod slow {
+    use lamport::config::Lamport;
+    use lamport::{
+        Append, ContextName, Criterion, EventName, LamportServiceProvider, Position, Processed, Processor,
+        ProcessorName, Progress, RegistersProcessors, Store, StoredEvent,
+    };
+    use laravel::db::{self, AssertSqlSafe};
+    use laravel::foundation::ApplicationBuilder;
+    use laravel::testing::prelude::*;
+
+    use crate::support::{configure, event};
+
+    /// The student an event is tagged with.
+    pub fn student(event: &StoredEvent) -> String {
+        event
+            .tags
+            .iter()
+            .find(|tag| tag.key.as_str() == "student")
+            .map(|tag| tag.value.as_str().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Criteria selecting the events named `name`.
+    pub fn named(name: &str) -> lamport::Result<Vec<Criterion>> {
+        Ok(vec![Criterion {
+            names: vec![EventName::new(name)?],
+            tags: Vec::new(),
+        }])
+    }
+
+    /// Adds `student` to the read model `table`.
+    pub async fn insert(table: &str, student: String) -> laravel::Result<()> {
+        db::default_connection()?
+            .query(AssertSqlSafe(format!("INSERT INTO {table} (student) VALUES ($1)")))
+            .bind(student)
+            .statement()
+            .await?;
+        Ok(())
+    }
+
+    /// Keeps the roster of enrolled students, in `roster`.
+    pub struct Roster;
+
+    impl Processor for Roster {
+        const NAME: &'static str = "Roster";
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            insert("roster", student(event)).await
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            db::query!("DELETE FROM roster").statement().await?;
+            Ok(())
+        }
+    }
+
+    /// Keeps a roster in `broken`, but fails on `bob`.
+    pub struct Broken;
+
+    impl Processor for Broken {
+        const NAME: &'static str = "Broken";
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            let student = student(event);
+            if student == "bob" {
+                return Err(laravel::Error::msg("bob does not fit"));
+            }
+            insert("broken", student).await
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Keeps the students charged in the `billing` context, in `ledger`.
+    struct Ledger;
+
+    impl Processor for Ledger {
+        const NAME: &'static str = "Ledger";
+        const CONTEXT: Option<&'static str> = Some("billing");
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Charged")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            insert("ledger", student(event)).await
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The test app on `PostgreSQL`, with the `billing` context and the processors `register`
+    /// adds.
+    pub fn with(register: fn(&mut lamport::Processors)) -> ApplicationBuilder {
+        configure()
+            .with_providers(|providers| {
+                providers.add(LamportServiceProvider);
+            })
+            .with_config(|config, env| {
+                config.section_mut::<Lamport>().add_context(env, "billing");
+            })
+            .with_services(move |app| register(app.lamport_processors()))
+    }
+
+    pub fn roster() -> Application {
+        with(|processors| {
+            processors.add(Roster);
+        })
+        .create()
+    }
+
+    fn roster_and_broken() -> Application {
+        with(|processors| {
+            processors.add(Broken).add(Roster);
+        })
+        .create()
+    }
+
+    fn ledger() -> Application {
+        with(|processors| {
+            processors.add(Ledger);
+        })
+        .create()
+    }
+
+    /// Creates the read models' tables in the test's database.
+    pub async fn read_models() {
+        for table in ["roster", "broken", "ledger"] {
+            db::default_connection()
+                .unwrap()
+                .query(AssertSqlSafe(format!(
+                    "CREATE TABLE {table} (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, student text NOT NULL)"
+                )))
+                .statement()
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The students in the read model `table`, in the order they were added.
+    pub async fn students(table: &str) -> Vec<String> {
+        db::default_connection()
+            .unwrap()
+            .query(AssertSqlSafe(format!("SELECT student FROM {table} ORDER BY id")))
+            .select_as::<String>()
+            .await
+            .unwrap()
+    }
+
+    /// The checkpoints in `table`, by processor.
+    pub async fn checkpoints(table: &str) -> Vec<(String, i64)> {
+        db::default_connection()
+            .unwrap()
+            .query(AssertSqlSafe(format!(
+                "SELECT processor, position FROM {table} ORDER BY processor"
+            )))
+            .select_as::<(String, i64)>()
+            .await
+            .unwrap()
+    }
+
+    /// Appends `events`, each `(name, student)`, to `context`.
+    pub async fn append(app: &Application, context: &str, events: &[(&str, &str)]) {
+        let store = app.resolve::<Store>().await;
+        store
+            .append(
+                &ContextName::new(context).unwrap(),
+                &Append {
+                    events: events
+                        .iter()
+                        .map(|(name, student)| event(name, &[("student", student)]))
+                        .collect(),
+                    condition: None,
+                    id: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    pub fn advanced(processor: &str, from: u64, to: u64, applied: usize) -> Processed {
+        Processed {
+            processor: ProcessorName::new(processor).unwrap(),
+            progress: Progress::Advanced {
+                from: Position::new(from),
+                to: Position::new(to),
+                applied,
+            },
+        }
+    }
+
+    #[laravel::test(app = roster)]
+    async fn a_processor_applies_the_selected_events_in_order_and_advances_its_checkpoint(app: Application) {
+        read_models().await;
+        append(
+            &app,
+            "lamport",
+            &[("Enrolled", "ada"), ("Charged", "ada"), ("Enrolled", "bob")],
+        )
+        .await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [advanced("Roster", 0, 3, 2)]);
+        assert_eq!(students("roster").await, ["ada", "bob"]);
+        assert_eq!(checkpoints("lamport_checkpoints").await, [("Roster".to_owned(), 3)]);
+    }
+
+    #[laravel::test(app = roster)]
+    async fn a_processor_applies_only_the_events_after_its_checkpoint(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada")]).await;
+        lamport::process().await.unwrap();
+        append(&app, "lamport", &[("Charged", "ada"), ("Enrolled", "cy")]).await;
+
+        let again = lamport::process().await.unwrap();
+        let idle = lamport::process().await.unwrap();
+
+        assert_eq!(again, [advanced("Roster", 1, 3, 1)]);
+        assert_eq!(idle, [advanced("Roster", 3, 3, 0)], "nothing new is applied");
+        assert_eq!(students("roster").await, ["ada", "cy"]);
+    }
+
+    #[laravel::test(app = roster)]
+    async fn a_processor_catches_up_over_many_batches(app: Application) {
+        read_models().await;
+        let names: Vec<String> = (0..250).map(|index| format!("s{index}")).collect();
+        let events: Vec<(&str, &str)> = names.iter().map(|name| ("Enrolled", name.as_str())).collect();
+        append(&app, "lamport", &events).await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [advanced("Roster", 0, 250, 250)]);
+        assert_eq!(students("roster").await, names);
+    }
+
+    #[laravel::test(app = roster_and_broken)]
+    async fn a_failing_processor_keeps_its_checkpoint_and_nothing_it_applied_and_the_others_go_on(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed.len(), 2);
+        assert_eq!(processed[0].processor.as_str(), "Broken");
+        assert!(
+            matches!(&processed[0].progress, Progress::Failed { error } if error.contains("bob does not fit")),
+            "{processed:?}"
+        );
+        assert_eq!(processed[1], advanced("Roster", 0, 2, 2));
+        assert_eq!(
+            students("broken").await,
+            Vec::<String>::new(),
+            "ada's row rolled back with bob's failure"
+        );
+        assert_eq!(
+            checkpoints("lamport_checkpoints").await,
+            [("Broken".to_owned(), 0), ("Roster".to_owned(), 2)]
+        );
+    }
+
+    #[laravel::test(app = ledger)]
+    async fn a_processor_reads_its_own_context(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Charged", "ada")]).await;
+        append(&app, "billing", &[("Charged", "bob")]).await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [advanced("Ledger", 0, 1, 1)]);
+        assert_eq!(students("ledger").await, ["bob"]);
+        assert_eq!(checkpoints("billing_checkpoints").await, [("Ledger".to_owned(), 1)]);
+        assert_eq!(checkpoints("lamport_checkpoints").await, []);
+    }
+
+    #[laravel::test(app = roster)]
+    async fn queue_workers_run_the_processors_in_a_tick(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada")]).await;
+
+        app.tick("lamport:process").await.unwrap();
+
+        assert_eq!(students("roster").await, ["ada"]);
+    }
+
+    mod committed {
+        use lamport::{Batch, ContextName, ContextTables, LamportServiceProvider, Position, ProcessorName, Store};
+        use laravel::testing::prelude::*;
+
+        use crate::support::committed::{COMMITTED, committed_database, drop_tables};
+        use crate::support::committing_config;
+
+        /// The context of this test process, so test processes running at once never drop each
+        /// other's tables.
+        fn context() -> String {
+            format!("process_{}", std::process::id())
+        }
+
+        fn racing() -> Application {
+            committing_config()
+                .with_env("LAMPORT_CONTEXT", context())
+                .with_env("LAMPORT_CONNECTION", COMMITTED)
+                .with_providers(|providers| {
+                    providers.add(LamportServiceProvider);
+                })
+                .create()
+        }
+
+        #[laravel::test(app = racing)]
+        async fn one_worker_at_a_time_applies_a_processors_events(app: Application) {
+            committed_database(&app).await;
+            let tables = ContextTables {
+                connection: Some(COMMITTED.to_owned()),
+                ..ContextTables::new(&ContextName::new(context()).unwrap()).unwrap()
+            };
+            drop_tables(&tables).await;
+            laravel::db::connection(COMMITTED)
+                .unwrap()
+                .transaction(async |tx| lamport::create_context_tables(tx, &tables).await)
+                .await
+                .unwrap();
+            let store = app.resolve::<Store>().await;
+            let (context, processor) = (
+                ContextName::new(context()).unwrap(),
+                ProcessorName::new("Roster").unwrap(),
+            );
+            let (locked, holding) = tokio::sync::oneshot::channel::<()>();
+            let (release, released) = tokio::sync::oneshot::channel::<()>();
+
+            let first = store.process(&context, &processor, &[], 10, async move |_| {
+                locked.send(()).unwrap();
+                released.await.unwrap();
+                Ok::<_, String>(())
+            });
+            let second = async {
+                holding.await.unwrap();
+                let second = store
+                    .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+                    .await;
+                release.send(()).unwrap();
+                second
+            };
+            let (first, second) = tokio::join!(first, second);
+
+            assert_eq!(second, Ok(Batch::Busy), "the second worker finds the checkpoint held");
+            assert_eq!(
+                first,
+                Ok(Batch::Applied {
+                    from: Position::ZERO,
+                    to: Position::ZERO,
+                    applied: 0
+                })
+            );
+            drop_tables(&tables).await;
+        }
+    }
+}

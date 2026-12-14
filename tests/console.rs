@@ -13,6 +13,14 @@ async fn lamport_dead_letters_lists_the_memory_stores_too(app: Application) {
         .assert_error_output_contains("The context `lamport` has no dead letters.");
 }
 
+#[laravel::test(app = in_memory)]
+async fn lamport_work_refuses_to_sleep_zero_seconds(app: Application) {
+    app.command("lamport:work --sleep 0 --stop-when-empty")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("--sleep must be at least 1 second");
+}
+
 mod slow {
     use std::time::SystemTime;
 

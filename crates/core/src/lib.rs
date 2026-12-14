@@ -11,6 +11,7 @@
     )
 )]
 
+mod checkpoint;
 mod command;
 mod criteria;
 mod decide;
@@ -23,6 +24,7 @@ mod memory;
 mod memory_inbox;
 mod names;
 
+pub use checkpoint::Batch;
 pub use command::{Command, Events};
 pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};
@@ -32,4 +34,4 @@ pub use inbox::{
     Attempted, Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };
 pub use memory::{MemoryEngine, Selection};
-pub use names::{AppendId, CommandName, ContextName, EventName, Position, Tag, TagKey, TagValue};
+pub use names::{AppendId, CommandName, ContextName, EventName, Position, ProcessorName, Tag, TagKey, TagValue};

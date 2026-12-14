@@ -102,6 +102,12 @@ name!(
 );
 
 name!(
+    /// The name of an event processor, such as `CourseRoster`, which its checkpoint is kept
+    /// under.
+    ProcessorName,
+    "a" "processor name"
+);
+name!(
     /// The name of a context: a sequence of events with positions of its own.
     ContextName,
     "a" "context name"

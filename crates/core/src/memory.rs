@@ -1,16 +1,17 @@
 //! The memory engine: contexts kept in this process, for tests and development.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::Result;
+use crate::checkpoint::Batch;
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
 use crate::event::{Appended, NewEvent, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::memory_inbox::Inbox;
-use crate::names::{AppendId, ContextName, Position};
+use crate::names::{AppendId, ContextName, Position, ProcessorName};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,15 +49,82 @@ impl Context {
     }
 }
 
+/// A processor's checkpoint, held while a batch or a rewind runs.
+type Checkpoint = Arc<tokio::sync::Mutex<Position>>;
+
 /// Contexts kept in memory, each with its events and the receipts of its identified appends.
 #[derive(Debug, Default)]
 pub struct MemoryEngine {
     // ponytail: one lock for every context; a lock per context if tests ever contend on it.
     contexts: Mutex<HashMap<ContextName, Context>>,
     inboxes: Mutex<HashMap<ContextName, Inbox>>,
+    /// Each processor's checkpoint, by context, held while a batch or a rewind runs.
+    checkpoints: Mutex<HashMap<(ContextName, ProcessorName), Checkpoint>>,
 }
 
 impl MemoryEngine {
+    /// Applies one batch of the events `criteria` select after `processor`'s checkpoint in
+    /// `context`, and advances the checkpoint unless `apply` fails.
+    ///
+    /// A batch another task is applying holds the checkpoint, and this one is [`Batch::Busy`].
+    /// Nothing is rolled back: what a failed `apply` wrote stays, and only the checkpoint is kept.
+    pub async fn process<E>(
+        &self,
+        context: &ContextName,
+        processor: &ProcessorName,
+        criteria: &[Criterion],
+        limit: usize,
+        apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
+    ) -> Batch<E> {
+        let checkpoint = self.checkpoint(context, processor);
+        let Ok(mut position) = checkpoint.try_lock() else {
+            return Batch::Busy;
+        };
+        let from = *position;
+        // ponytail: no transactions, so a failed batch keeps what `apply` wrote and only the
+        // checkpoint stays; a test that needs the rollback runs on PostgreSQL.
+        let selection = self.read(context, criteria, from, Some(limit));
+        let applied = selection.events.len();
+        // As on PostgreSQL: past the last event of a full batch, else to the head read.
+        let to = match selection.events.last() {
+            Some(last) if applied == limit => Position::new(last.position.value().saturating_add(1)),
+            _ => selection.head,
+        };
+        if let Err(error) = apply(&selection.events).await {
+            return Batch::Failed(error);
+        }
+        *position = to;
+        Batch::Applied { from, to, applied }
+    }
+
+    /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back to
+    /// the first event, once any batch applying has ended.
+    ///
+    /// If `reset` fails, the checkpoint stays; what it wrote stays too.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `reset` if it fails.
+    pub async fn rewind<E>(
+        &self,
+        context: &ContextName,
+        processor: &ProcessorName,
+        reset: impl AsyncFnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let checkpoint = self.checkpoint(context, processor);
+        let mut position = checkpoint.lock().await;
+        // ponytail: no transactions, so what a failed `reset` removed stays removed.
+        reset().await?;
+        *position = Position::ZERO;
+        Ok(())
+    }
+
+    /// Returns `processor`'s checkpoint in `context`, starting at the first event.
+    fn checkpoint(&self, context: &ContextName, processor: &ProcessorName) -> Checkpoint {
+        let mut checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(checkpoints.entry((context.clone(), processor.clone())).or_default())
+    }
+
     /// Returns the events of `context` that `criteria` select, from position `from` on, at most
     /// `limit` of them, with the context's head.
     #[must_use]

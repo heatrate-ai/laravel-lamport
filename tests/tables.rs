@@ -6,7 +6,7 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 6] {
+fn names(tables: &ContextTables) -> [&str; 7] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
@@ -14,6 +14,7 @@ fn names(tables: &ContextTables) -> [&str; 6] {
         tables.head.as_str(),
         tables.commands.as_str(),
         tables.dead_letters.as_str(),
+        tables.checkpoints.as_str(),
     ]
 }
 
@@ -29,7 +30,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "billing_append_receipts",
             "billing_head",
             "billing_commands",
-            "billing_dead_letters"
+            "billing_dead_letters",
+            "billing_checkpoints"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -41,7 +43,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "lamport_append_receipts",
             "lamport_head",
             "lamport_commands",
-            "lamport_dead_letters"
+            "lamport_dead_letters",
+            "lamport_checkpoints"
         ]
     );
 }
@@ -115,6 +118,7 @@ mod slow {
             tables_like("lamport\\_%").await,
             [
                 "lamport_append_receipts",
+                "lamport_checkpoints",
                 "lamport_commands",
                 "lamport_dead_letters",
                 "lamport_events",
@@ -126,6 +130,7 @@ mod slow {
             tables_like("billing\\_%").await,
             [
                 "billing_append_receipts",
+                "billing_checkpoints",
                 "billing_commands",
                 "billing_dead_letters",
                 "billing_events",
@@ -174,6 +179,29 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn a_checkpoint_holds_each_processors_position_once(_app: Application) {
+        let insert = |processor: &str, position: i64| {
+            format!("INSERT INTO lamport_checkpoints (processor, position) VALUES ('{processor}', {position})")
+        };
+        let run =
+            async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
+
+        assert_eq!(columns("lamport_checkpoints").await, ["processor", "position"]);
+        run(insert("roster", 0)).await.unwrap();
+        let repeated = run(insert("roster", 3)).await.unwrap_err().to_string();
+        let negative = run(insert("waitlist", -1)).await.unwrap_err().to_string();
+
+        assert!(
+            repeated.contains("violates unique constraint") || repeated.contains("duplicate key"),
+            "a processor has one checkpoint: {repeated}"
+        );
+        assert!(
+            negative.contains("violates check constraint"),
+            "a position is never negative: {negative}"
+        );
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn the_inbox_takes_each_idempotency_key_once_and_known_statuses_only(_app: Application) {
         let insert = |key: &str, status: &str| {
             format!(
@@ -204,7 +232,7 @@ mod slow {
         db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
             .await
             .unwrap();
-        assert_eq!(tables_like("courses\\_%").await.len(), 6);
+        assert_eq!(tables_like("courses\\_%").await.len(), 7);
 
         db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
             .await

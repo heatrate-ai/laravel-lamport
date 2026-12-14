@@ -131,7 +131,7 @@ It takes one command from each declared context in turn, so a busy context doesn
 | Option | Effect |
 | --- | --- |
 | `--context billing` | Works only that context; repeat it for several. Every declared context by default |
-| `--sleep 1` | Waits that many seconds when no command is available. Three by default |
+| `--sleep 1` | Waits that many seconds, at least one, when no command is available. Three by default |
 | `--stop-when-empty` | Exits once no command is available, instead of waiting |
 
 On Ctrl+C or `SIGTERM`, the worker finishes the command it is running and exits. A command that fails doesn't stop the worker. If a context's database fails, the worker prints the error and goes on with the other contexts; once every context it works has failed in one round, it exits with status `1`, for the process manager to start it again. With `--stop-when-empty`, it also exits with status `1` when a context failed in its last round.

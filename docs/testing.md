@@ -8,6 +8,7 @@
     - [Durable commands](#durable-commands)
 - [Running commands in tests](#running-commands-in-tests)
 - [Racing commands](#racing-commands)
+- [Event processors](#event-processors)
 - [Testing on PostgreSQL](#testing-on-postgresql)
 
 <a name="introduction"></a>
@@ -188,6 +189,26 @@ assert_eq!(subscribed, 1);
 ```
 
 The runs interleave at each await, so a run's condition fails when another appended between its read and its append, and the command runs again, as with racing requests in production. On a test database from `refresh_database`, every run shares the test's one connection, so they never wait on each other's locks in `PostgreSQL`; the next section shows how to race at the database.
+
+<a name="event-processors"></a>
+## Event processors
+
+Queue workers run [event processors](processors.md) in the background. In a test, run a registered processor yourself with `project`, after the requests or commands that append, and then check its read model:
+
+```rust
+app.post("/courses/rust-101/subscriptions")
+    .json(json!({ "student": "ada" }))
+    .await
+    .assert_created();
+
+lamport::testing::project::<CourseRoster>().await;
+
+app.get("/courses/rust-101/roster").await.assert_exact_json(json!(["ada"]));
+```
+
+`project::<P>()` applies every event after the processor's checkpoint, however many there are, and returns its `Processed`. `replay::<P>()` empties the read model with the processor's `reset` and builds it again from the first event, as `lamport:replay` does. Both work on the application's store, the fake included, and panic if the processor is not registered or fails.
+
+The memory store has no transactions. A batch that fails there keeps its checkpoint, but what the processor wrote before failing stays, and the next run applies those events again. To test that a failed batch leaves the read model as it was, test on PostgreSQL.
 
 <a name="testing-on-postgresql"></a>
 ## Testing on PostgreSQL
