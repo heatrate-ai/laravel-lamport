@@ -9,7 +9,7 @@ processors keep read models up to date with checkpoints. The store runs in memor
 PostgreSQL.
 
 ```rust
-use lamport::{Command, Criterion, Event, EventName, Events, StoredEvent, Tag};
+use lamport::{Decider, Criterion, Event, EventName, Events, StoredEvent, Tag};
 
 /// A student took a seat in a course.
 #[lamport::event]
@@ -27,7 +27,7 @@ pub struct Subscribe {
     pub student: String,
 }
 
-impl Command for Subscribe {
+impl Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = Vec<String>;
     type Rejection = String;

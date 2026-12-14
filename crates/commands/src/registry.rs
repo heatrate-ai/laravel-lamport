@@ -3,7 +3,7 @@
 use std::any::{TypeId, type_name};
 use std::pin::Pin;
 
-use lamport_core::{Command, ContextName, DurableCommand, Error, Payload, Result};
+use lamport_core::{Command, ContextName, Decider, Error, Payload, Result};
 use lamport_store::Store;
 use laravel::container::Registrar;
 
@@ -28,7 +28,7 @@ struct Registered {
 ///
 /// Service providers and the application add to it while they register, through
 /// [`RegistersCommands`]; afterwards it is a service of the application. Each command is known
-/// by its [`Command::NAME`], which must be its own: boot fails if two commands share one. A
+/// by its [`Decider::NAME`], which must be its own: boot fails if two commands share one. A
 /// durable command, one submitted to the inbox to run later, is added with
 /// [`add_command`](Self::add_command), so that a worker can run it from its name and payload.
 ///
@@ -48,22 +48,22 @@ pub struct Commands {
 
 impl Commands {
     /// Registers the command `C`. Registering a command again keeps it once.
-    pub fn add<C: Command + 'static>(&mut self) -> &mut Self {
+    pub fn add<C: Decider + 'static>(&mut self) -> &mut Self {
         self.register::<C>(None)
     }
 
     /// Registers the command `C` as durable: `lamport::submit` accepts it, and a worker runs it
-    /// from its name and the payload its [`DurableCommand`] impl wrote. Registering a command again keeps
+    /// from its name and the payload its [`Command`] impl wrote. Registering a command again keeps
     /// it once.
     pub fn add_command<C>(&mut self) -> &mut Self
     where
-        C: DurableCommand + Send + Sync + 'static,
+        C: Command + Send + Sync + 'static,
     {
         self.register::<C>(Some(run::<C>))
     }
 
     /// Registers `C`, keeping a durable runner once either registration gives one.
-    fn register<C: Command + 'static>(&mut self, runner: Option<Runner>) -> &mut Self {
+    fn register<C: Decider + 'static>(&mut self, runner: Option<Runner>) -> &mut Self {
         let type_id = TypeId::of::<C>();
         match self
             .registered
@@ -139,13 +139,13 @@ impl RegistersCommands for Registrar {
     }
 }
 
-/// Runs the durable command `C` from the payload its [`DurableCommand`] impl wrote.
+/// Runs the durable command `C` from the payload its [`Command`] impl wrote.
 ///
 /// The run appends without a receipt: the transaction that marks the command done makes it
 /// once, and the command's idempotency key may hold a receipt of another command's run.
 fn run<'a, C>(store: &'a Store, context: &'a ContextName, retries: u32, payload: &'a Payload) -> Ran<'a>
 where
-    C: DurableCommand + Send + Sync + 'static,
+    C: Command + Send + Sync + 'static,
 {
     Box::pin(async move {
         let command = C::decode(payload).map_err(|error| {

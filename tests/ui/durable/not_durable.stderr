@@ -2,21 +2,21 @@ error[E0277]: `Subscribe` can't be kept in Lamport's inbox
   --> tests/ui/durable/not_durable.rs:16:48
    |
 16 |     lamport::Commands::default().add_command::<Subscribe>();
-   |                                  -----------   ^^^^^^^^^ not `lamport::DurableCommand`
+   |                                  -----------   ^^^^^^^^^ not `lamport::Command`
    |                                  |
    |                                  required by a bound introduced by this call
    |
-help: the trait `DurableCommand` is not implemented for `Subscribe`
+help: the trait `lamport::Command` is not implemented for `Subscribe`
   --> tests/ui/durable/not_durable.rs:2:1
    |
  2 | struct Subscribe {
    | ^^^^^^^^^^^^^^^^
-   = note: add `#[derive(lamport::DurableCommand)]` to `Subscribe`
+   = note: add `#[derive(lamport::Command)]` to `Subscribe`
 note: required by a bound in `Commands::add_command`
   --> crates/commands/src/registry.rs
    |
    |     pub fn add_command<C>(&mut self) -> &mut Self
    |            ----------- required by a bound in this associated function
    |     where
-   |         C: DurableCommand + Send + Sync + 'static,
-   |            ^^^^^^^^^^^^^^ required by this bound in `Commands::add_command`
+   |         C: Command + Send + Sync + 'static,
+   |            ^^^^^^^ required by this bound in `Commands::add_command`

@@ -1,6 +1,6 @@
 //! The command registry: what providers and the application register, and names used twice.
 
-use lamport::{Command, Commands, Criterion, Events, LamportServiceProvider, RegistersCommands, StoredEvent};
+use lamport::{Commands, Criterion, Decider, Events, LamportServiceProvider, RegistersCommands, StoredEvent};
 use laravel::container::Registrar;
 use laravel::testing::prelude::*;
 
@@ -14,7 +14,7 @@ struct Impostor;
 
 macro_rules! deciding_nothing {
     ($command:ty, $name:literal) => {
-        impl Command for $command {
+        impl Decider for $command {
             const NAME: &'static str = $name;
             type State = ();
             type Rejection = Refused;

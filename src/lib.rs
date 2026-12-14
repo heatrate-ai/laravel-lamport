@@ -46,11 +46,11 @@ pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{
     Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
-    ContextName, Criterion, DeadLetter, DurableCommand, Error, Event, EventName, Events, Failure, NewCommand, NewEvent,
+    ContextName, Criterion, DeadLetter, Decider, Error, Event, EventName, Events, Failure, NewCommand, NewEvent,
     Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
-pub use lamport_macros::{DurableCommand, Event, command, event};
+pub use lamport_macros::{Command, Event, command, event};
 #[doc(inline)]
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]

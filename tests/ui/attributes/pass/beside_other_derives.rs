@@ -25,7 +25,7 @@ struct Subscribe {
     notify: bool,
 }
 
-impl lamport::Command for Subscribe {
+impl lamport::Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = ();
     type Rejection = String;
@@ -37,7 +37,7 @@ impl lamport::Command for Subscribe {
 #[lamport::command]
 struct Close;
 
-impl lamport::Command for Close {
+impl lamport::Decider for Close {
     const NAME: &'static str = "Close";
     type State = ();
     type Rejection = String;
@@ -46,7 +46,7 @@ impl lamport::Command for Close {
     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
 }
 
-fn durable<C: lamport::DurableCommand + Clone + std::fmt::Debug>(command: &C) -> C {
+fn durable<C: lamport::Command + Clone + std::fmt::Debug>(command: &C) -> C {
     command.clone()
 }
 

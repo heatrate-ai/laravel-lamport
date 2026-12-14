@@ -4,7 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use crate::{AppendId, Command, CommandName, Error, Payload, Result};
+use crate::{AppendId, CommandName, Decider, Error, Payload, Result};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -93,8 +93,8 @@ impl NewCommand {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if its
-    /// [`encode`](DurableCommand::encode) fails.
-    pub fn from_command<C: DurableCommand>(command: &C, key: AppendId) -> Result<Self> {
+    /// [`encode`](Command::encode) fails.
+    pub fn from_command<C: Command>(command: &C, key: AppendId) -> Result<Self> {
         Ok(Self {
             key,
             name: CommandName::new(C::NAME)?,
@@ -103,10 +103,10 @@ impl NewCommand {
     }
 }
 
-/// A command the inbox can keep: it writes itself as a payload and reads itself back.
+/// A command as Lamport stores it: it writes itself as a payload and reads itself back.
 ///
-/// [`lamport::submit`] stores a durable command's payload, and a worker reads it back to run the
-/// command, perhaps after a later release changed the type. `#[derive(DurableCommand)]` writes both,
+/// A `Command` is a [`Decider`] that can also wait in the inbox. [`lamport::submit`] stores a durable command's payload, and a worker reads it back to run the
+/// command, perhaps after a later release changed the type. `#[derive(Command)]` writes both,
 /// one JSON key per field, as `#[derive(Event)]` does for events; by hand, any JSON will do.
 /// `Commands::add_command` registers only commands that implement it.
 ///
@@ -115,12 +115,12 @@ impl NewCommand {
 /// # Examples
 ///
 /// ```
-/// use lamport::{DurableCommand, Error, Payload};
+/// use lamport::{Command, Error, Payload};
 ///
 /// struct Subscribe {
 ///     course: String,
 /// }
-/// # impl lamport::Command for Subscribe {
+/// # impl lamport::Decider for Subscribe {
 /// #     const NAME: &'static str = "Subscribe";
 /// #     type State = ();
 /// #     type Rejection = String;
@@ -129,7 +129,7 @@ impl NewCommand {
 /// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
 /// # }
 ///
-/// impl DurableCommand for Subscribe {
+/// impl Command for Subscribe {
 ///     fn encode(&self) -> lamport::Result<Payload> {
 ///         Payload::from_json(serde_json::json!({ "course": self.course }).to_string())
 ///     }
@@ -144,10 +144,10 @@ impl NewCommand {
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be kept in Lamport's inbox",
-    label = "not `lamport::DurableCommand`",
-    note = "add `#[derive(lamport::DurableCommand)]` to `{Self}`"
+    label = "not `lamport::Command`",
+    note = "add `#[derive(lamport::Command)]` to `{Self}`"
 )]
-pub trait DurableCommand: Command + Sized {
+pub trait Command: Decider + Sized {
     /// Returns the command as the inbox keeps it.
     ///
     /// # Errors
@@ -156,7 +156,7 @@ pub trait DurableCommand: Command + Sized {
     /// quotes the command's data.
     fn encode(&self) -> Result<Payload>;
 
-    /// Returns the command that `payload` holds, as [`encode`](DurableCommand::encode) wrote it.
+    /// Returns the command that `payload` holds, as [`encode`](Command::encode) wrote it.
     ///
     /// # Errors
     ///

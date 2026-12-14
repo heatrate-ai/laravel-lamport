@@ -2,7 +2,7 @@
 
 use lamport::config::Lamport;
 use lamport::{
-    Command, Criterion, Error, EventName, Events, LamportServiceProvider, RegistersCommands, StoredEvent, SubmitError,
+    Criterion, Decider, Error, EventName, Events, LamportServiceProvider, RegistersCommands, StoredEvent, SubmitError,
     Tag,
 };
 use laravel::foundation::ApplicationBuilder;
@@ -19,7 +19,7 @@ struct Enrolled {
 
 /// Enrolls a student, durably. It has no `Debug`, so every path it runs through, `submit`,
 /// `work`, and `execute`, shows that Lamport never formats a command with it.
-#[derive(lamport::DurableCommand)]
+#[derive(lamport::Command)]
 pub struct Enroll {
     course: String,
     student: String,
@@ -32,7 +32,7 @@ pub fn enroll(student: &str) -> Enroll {
     }
 }
 
-impl Command for Enroll {
+impl Decider for Enroll {
     const NAME: &'static str = "Enroll";
     type State = ();
     type Rejection = String;
@@ -57,10 +57,10 @@ impl Command for Enroll {
 }
 
 /// Refuses, always: the course is full.
-#[derive(Debug, lamport::DurableCommand)]
+#[derive(Debug, lamport::Command)]
 pub struct Refuse;
 
-impl Command for Refuse {
+impl Decider for Refuse {
     const NAME: &'static str = "Refuse";
     type State = ();
     type Rejection = String;
@@ -79,10 +79,10 @@ impl Command for Refuse {
 }
 
 /// Fails, always, before it reads: its criteria break a rule.
-#[derive(Debug, lamport::DurableCommand)]
+#[derive(Debug, lamport::Command)]
 pub struct Broken;
 
-impl Command for Broken {
+impl Decider for Broken {
     const NAME: &'static str = "Broken";
     type State = ();
     type Rejection = String;
@@ -101,10 +101,10 @@ impl Command for Broken {
 }
 
 /// A command registered, but not as durable.
-#[derive(Debug, lamport::DurableCommand)]
+#[derive(Debug, lamport::Command)]
 struct Forgotten;
 
-impl Command for Forgotten {
+impl Decider for Forgotten {
     const NAME: &'static str = "Forgotten";
     type State = ();
     type Rejection = String;

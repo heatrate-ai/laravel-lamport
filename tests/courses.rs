@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use lamport::{Command, Criterion, EventName, Events, StoredEvent, Tag};
+use lamport::{Criterion, Decider, EventName, Events, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, lamport::Event)]
@@ -56,7 +56,7 @@ pub fn subscribe(student: &'static str) -> Subscribe {
     }
 }
 
-impl Command for Subscribe {
+impl Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = Seats;
     type Rejection = Refused;

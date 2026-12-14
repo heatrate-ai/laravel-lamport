@@ -3,7 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use lamport_commands::Worked;
-use lamport_core::{Append, Command, ContextName, Event, Events, Position, StoredEvent, SubmittedCommand};
+use lamport_core::{Append, ContextName, Decider, Event, Events, Position, StoredEvent, SubmittedCommand};
 use lamport_store::Store;
 use laravel::Application;
 
@@ -194,7 +194,7 @@ impl StoreFake {
     ///
     /// Panics if no submitted command is a `C`.
     #[track_caller]
-    pub fn assert_submitted<C: Command>(&self) -> &Self {
+    pub fn assert_submitted<C: Decider>(&self) -> &Self {
         let submitted = self.submitted();
         assert!(
             submitted.iter().any(|command| command.name.as_str() == C::NAME),
@@ -212,7 +212,7 @@ impl StoreFake {
     ///
     /// Panics if no `C` was submitted under `key`.
     #[track_caller]
-    pub fn assert_submitted_with_key<C: Command>(&self, key: &str) -> &Self {
+    pub fn assert_submitted_with_key<C: Decider>(&self, key: &str) -> &Self {
         let submitted = self.submitted();
         assert!(
             submitted
@@ -256,7 +256,7 @@ impl StoreFake {
     ///
     /// Panics if no `C` has a dead letter.
     #[track_caller]
-    pub fn assert_dead_lettered<C: Command>(&self) -> &Self {
+    pub fn assert_dead_lettered<C: Decider>(&self) -> &Self {
         let dead = at_once(self.store.dead_letters(&self.context))
             .unwrap_or_else(|error| panic!("the memory store failed to list its dead letters: {error}"));
         if dead.iter().any(|letter| letter.name.as_str() == C::NAME) {

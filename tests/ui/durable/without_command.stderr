@@ -1,29 +1,29 @@
-error[E0277]: the trait bound `Subscribe: lamport::Command` is not satisfied
+error[E0277]: the trait bound `Subscribe: Decider` is not satisfied
  --> tests/ui/durable/without_command.rs:2:8
   |
 2 | struct Subscribe {
   |        ^^^^^^^^^ unsatisfied trait bound
   |
-help: the trait `lamport::Command` is not implemented for `Subscribe`
+help: the trait `Decider` is not implemented for `Subscribe`
  --> tests/ui/durable/without_command.rs:2:1
   |
 2 | struct Subscribe {
   | ^^^^^^^^^^^^^^^^
-note: required by a bound in `DurableCommand`
+note: required by a bound in `lamport::Command`
  --> crates/core/src/inbox.rs
   |
-  | pub trait DurableCommand: Command + Sized {
-  |                           ^^^^^^^ required by this bound in `DurableCommand`
+  | pub trait Command: Decider + Sized {
+  |                    ^^^^^^^ required by this bound in `Command`
 
-error[E0277]: the trait bound `Subscribe: lamport::Command` is not satisfied
+error[E0277]: the trait bound `Subscribe: Decider` is not satisfied
  --> tests/ui/durable/without_command.rs:1:10
   |
-1 | #[derive(lamport::DurableCommand)]
-  |          ^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+1 | #[derive(lamport::Command)]
+  |          ^^^^^^^^^^^^^^^^ unsatisfied trait bound
   |
-help: the trait `lamport::Command` is not implemented for `Subscribe`
+help: the trait `Decider` is not implemented for `Subscribe`
  --> tests/ui/durable/without_command.rs:2:1
   |
 2 | struct Subscribe {
   | ^^^^^^^^^^^^^^^^
-  = note: this error originates in the derive macro `lamport::DurableCommand` (in Nightly builds, run with -Z macro-backtrace for more info)
+  = note: this error originates in the derive macro `lamport::Command` (in Nightly builds, run with -Z macro-backtrace for more info)

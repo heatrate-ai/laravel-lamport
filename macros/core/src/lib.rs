@@ -1,5 +1,5 @@
 //! The derives and attributes of Lamport for Laravel. Applications use them as `lamport::Event`,
-//! `lamport::DurableCommand`, `#[lamport::event]`, and `#[lamport::command]`.
+//! `lamport::Command`, `#[lamport::event]`, and `#[lamport::command]`.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -164,7 +164,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     })
 }
 
-/// Implements [`DurableCommand`](trait@lamport::DurableCommand) for a command struct: how the inbox keeps it.
+/// Implements [`Command`](trait@lamport::Command) for a command struct: how the inbox keeps it.
 ///
 /// A durable command waits in the inbox as a JSON object with one key per field, in field order,
 /// each value written by the field type's serde `Serialize` and read by its `Deserialize`, as
@@ -175,15 +175,15 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// error otherwise; keys the struct lacks are ignored. A struct without fields is kept as `null`.
 /// `#[serde(..)]` attributes are refused, since they would not change the payload.
 ///
-/// Errors name the command, from its [`Command::NAME`](lamport::Command::NAME), and the field,
-/// never the value. The derive generates the `DurableCommand` impl and nothing else; the command still
-/// implements `Command` itself. A generic struct's type parameters must implement `Serialize`
+/// Errors name the command, from its [`Decider::NAME`](lamport::Decider::NAME), and the field,
+/// never the value. The derive generates the `Command` impl and nothing else; the command still
+/// implements `Decider` itself. A generic struct's type parameters must implement `Serialize`
 /// and `DeserializeOwned`.
 ///
 /// # Examples
 ///
 /// ```
-/// #[derive(lamport::DurableCommand)]
+/// #[derive(lamport::Command)]
 /// struct Subscribe {
 ///     course: String,
 ///     #[lamport(rename = "student")]
@@ -191,7 +191,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///     #[lamport(default)]
 ///     notify: bool,
 /// }
-/// # impl lamport::Command for Subscribe {
+/// # impl lamport::Decider for Subscribe {
 /// #     const NAME: &'static str = "Subscribe";
 /// #     type State = ();
 /// #     type Rejection = String;
@@ -205,7 +205,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///
 /// ```
 /// # struct Subscribe { course: String, student_id: String, notify: bool }
-/// # impl lamport::Command for Subscribe {
+/// # impl lamport::Decider for Subscribe {
 /// #     const NAME: &'static str = "Subscribe";
 /// #     type State = ();
 /// #     type Rejection = String;
@@ -213,9 +213,9 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
 /// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
 /// # }
-/// impl ::lamport::DurableCommand for Subscribe {
+/// impl ::lamport::Command for Subscribe {
 ///     fn encode(&self) -> ::lamport::Result<::lamport::Payload> {
-///         let mut payload = ::lamport::__private::Writer::new(<Self as ::lamport::Command>::NAME);
+///         let mut payload = ::lamport::__private::Writer::new(<Self as ::lamport::Decider>::NAME);
 ///         payload.field("course", &self.course)?;
 ///         payload.field("student", &self.student_id)?;
 ///         payload.field("notify", &self.notify)?;
@@ -223,7 +223,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///     }
 ///
 ///     fn decode(payload: &::lamport::Payload) -> ::lamport::Result<Self> {
-///         let fields = ::lamport::__private::Reader::new(<Self as ::lamport::Command>::NAME, payload)?;
+///         let fields = ::lamport::__private::Reader::new(<Self as ::lamport::Decider>::NAME, payload)?;
 ///         ::core::result::Result::Ok(Self {
 ///             course: fields.field("course")?,
 ///             student_id: fields.field("student")?,
@@ -232,7 +232,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(DurableCommand, attributes(lamport))]
+#[proc_macro_derive(Command, attributes(lamport))]
 pub fn derive_durable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_durable(&input)
@@ -240,7 +240,7 @@ pub fn derive_durable(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Returns the `DurableCommand` impl for `input`.
+/// Returns the `Command` impl for `input`.
 ///
 /// # Errors
 ///
@@ -248,29 +248,29 @@ pub fn derive_durable(input: TokenStream) -> TokenStream {
 /// `#[lamport(..)]` on the struct, or an unknown or repeated field attribute.
 fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
-    refuse_serde(&input.attrs, "`#[derive(DurableCommand)]`")?;
+    refuse_serde(&input.attrs, "`#[derive(Command)]`")?;
     if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("lamport")) {
         return Err(syn::Error::new(
             attr.path().span(),
-            "`#[derive(DurableCommand)]` takes `#[lamport(..)]` on fields only: the command's name is its `Command::NAME`",
+            "`#[derive(Command)]` takes `#[lamport(..)]` on fields only: the command's name is its `Decider::NAME`",
         ));
     }
     let shape = Shape {
-        derive: "`#[derive(DurableCommand)]`",
+        derive: "`#[derive(Command)]`",
         tuple: "payload keys come from field names",
         enumeration: "make each variant a command of its own",
     };
     let body = match shape.named_fields(input)? {
         Some(fields) => payload(
             &stored_fields(&fields, shape.derive)?,
-            &quote!(<Self as ::lamport::Command>::NAME),
+            &quote!(<Self as ::lamport::Decider>::NAME),
         ),
         None => unit_payload(),
     };
     let generics = serde_bounds(input);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics ::lamport::DurableCommand for #ident #type_generics #where_clause {
+        impl #impl_generics ::lamport::Command for #ident #type_generics #where_clause {
             #body
         }
     })
@@ -329,14 +329,14 @@ pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Declares a command: derives `Debug`, `Clone`, and [`DurableCommand`](macro@DurableCommand) on
+/// Declares a command: derives `Debug`, `Clone`, and [`Command`](macro@Command) on
 /// a struct, so it can be run at once or registered with `add_command`.
 ///
-/// Put it first among the struct's attributes, and implement `Command` for the struct as usual.
+/// Put it first among the struct's attributes, and implement `Decider` for the struct as usual.
 /// The fields' `#[lamport(..)]` and every other derive stay as written; a `Debug`, `Clone`, or
-/// `DurableCommand` derive beside it is refused, since the attribute derives them itself. A
+/// `Command` derive beside it is refused, since the attribute derives them itself. A
 /// command whose fields cannot all be stored, such as one holding a service handle, skips the
-/// attribute and implements `Command` alone.
+/// attribute and implements `Decider` alone.
 ///
 /// The derived `Debug` shows the command's fields. Lamport itself never formats a command with
 /// it, outside the assertions of `lamport::testing`.
@@ -349,7 +349,7 @@ pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
 ///     course: String,
 ///     student: String,
 /// }
-/// # impl lamport::Command for Subscribe {
+/// # impl lamport::Decider for Subscribe {
 /// #     const NAME: &'static str = "Subscribe";
 /// #     type State = ();
 /// #     type Rejection = String;
@@ -362,12 +362,12 @@ pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
 /// expands to
 ///
 /// ```
-/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::DurableCommand)]
+/// #[derive(::core::fmt::Debug, ::core::clone::Clone, ::lamport::Command)]
 /// struct Subscribe {
 ///     course: String,
 ///     student: String,
 /// }
-/// # impl lamport::Command for Subscribe {
+/// # impl lamport::Decider for Subscribe {
 /// #     const NAME: &'static str = "Subscribe";
 /// #     type State = ();
 /// #     type Rejection = String;
@@ -380,9 +380,9 @@ pub fn event(args: TokenStream, item: TokenStream) -> TokenStream {
 pub fn command(args: TokenStream, item: TokenStream) -> TokenStream {
     let declared = Declared {
         attribute: "`#[lamport::command]`",
-        derive: quote!(::lamport::DurableCommand),
-        derived: &["Debug", "Clone", "DurableCommand"],
-        arguments: "the command's name is its `Command::NAME`",
+        derive: quote!(::lamport::Command),
+        derived: &["Debug", "Clone", "Command"],
+        arguments: "the command's name is its `Decider::NAME`",
         shape: Shape {
             derive: "`#[lamport::command]`",
             tuple: "payload keys come from field names",

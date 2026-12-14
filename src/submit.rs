@@ -4,7 +4,7 @@ use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{Commands, SubmitError};
-use lamport_core::{AppendId, DurableCommand, Error, NewCommand, Submitted};
+use lamport_core::{AppendId, Command, Error, NewCommand, Submitted};
 
 use crate::execute::{Running, running};
 
@@ -30,7 +30,7 @@ use crate::execute::{Running, running};
 ///     Ok(StatusCode::ACCEPTED)
 /// }
 /// ```
-pub fn submit<C: DurableCommand>(command: C, key: impl Into<String>) -> Submission<C> {
+pub fn submit<C: Command>(command: C, key: impl Into<String>) -> Submission<C> {
     Submission {
         command,
         key: key.into(),
@@ -56,7 +56,7 @@ impl<C> Submission<C> {
 }
 
 /// Shows the command's name, never its fields: they may hold personal data.
-impl<C: DurableCommand> fmt::Debug for Submission<C> {
+impl<C: Command> fmt::Debug for Submission<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Submission")
             .field("command", &format_args!("{}", C::NAME))
@@ -68,7 +68,7 @@ impl<C: DurableCommand> fmt::Debug for Submission<C> {
 
 impl<C> IntoFuture for Submission<C>
 where
-    C: DurableCommand + Send + Sync + 'static,
+    C: Command + Send + Sync + 'static,
 {
     type Output = Result<Submitted, SubmitError>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;

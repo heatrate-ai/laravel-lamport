@@ -1,4 +1,4 @@
-error: `#[derive(DurableCommand)]` needs named fields: payload keys come from field names
+error: `#[derive(Command)]` needs named fields: payload keys come from field names
  --> tests/ui/durable/tuple_struct.rs:2:17
   |
 2 | struct Subscribe(String);

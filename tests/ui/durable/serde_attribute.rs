@@ -1,10 +1,10 @@
-#[derive(serde::Deserialize, lamport::DurableCommand)]
+#[derive(serde::Deserialize, lamport::Command)]
 struct Subscribe {
     #[serde(default)]
     course: String,
 }
 
-impl lamport::Command for Subscribe {
+impl lamport::Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = ();
     type Rejection = String;

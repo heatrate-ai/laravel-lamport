@@ -10,7 +10,7 @@ use crate::event::{Event, NewEvent, StoredEvent};
 ///
 /// Events are turned into [`NewEvent`]s as they are added; an event that fails to (a tag that
 /// breaks the rule for names, a payload that does not serialize) fails the command when it is
-/// run, not in [`Command::decide`].
+/// run, not in [`Decider::decide`].
 #[derive(Debug, Default)]
 pub struct Events(Vec<Result<NewEvent>>);
 
@@ -44,14 +44,21 @@ impl Events {
     }
 }
 
-/// A decision against the event store, made on the events the command's criteria select.
+/// A command's decision against the event store, made on the events its criteria select.
 ///
-/// To run a command, Lamport reads the events [`criteria`](Command::criteria) select, folds
-/// them into a [`State`](Command::State) with [`evolve`](Command::evolve), asks
-/// [`decide`](Command::decide), and appends the events it returns on condition that no event
+/// A command decides for itself, so a command type implements `Decider`: an initial state,
+/// [`evolve`](Decider::evolve) to fold events into it, and [`decide`](Decider::decide). That is
+/// all [`lamport::execute`] needs; a command that can also wait in the inbox implements
+/// [`Command`](crate::Command) too, usually through `#[lamport::command]`.
+///
+/// [`lamport::execute`]: https://docs.rs/laravel-lamport/latest/lamport/fn.execute.html
+///
+/// To run a command, Lamport reads the events [`criteria`](Decider::criteria) select, folds
+/// them into a [`State`](Decider::State) with [`evolve`](Decider::evolve), asks
+/// [`decide`](Decider::decide), and appends the events it returns on condition that no event
 /// the criteria select was appended in the meantime. There are no aggregates: the criteria are
 /// the consistency boundary.
-pub trait Command {
+pub trait Decider {
     /// The command's name, used in logs and as the name of its durable form.
     const NAME: &'static str;
 
@@ -81,6 +88,6 @@ pub trait Command {
     ///
     /// # Errors
     ///
-    /// Returns the command's [`Rejection`](Command::Rejection) if it refuses.
+    /// Returns the command's [`Rejection`](Decider::Rejection) if it refuses.
     fn decide(&self, state: &Self::State) -> std::result::Result<Events, Self::Rejection>;
 }

@@ -2,7 +2,7 @@
 //! written byte for byte the same, and rows already waiting still run.
 
 use lamport::{
-    AppendId, Attempted, Command, CommandError, CommandName, ContextName, Criterion, Error, Events, NewCommand,
+    AppendId, Attempted, CommandError, CommandName, ContextName, Criterion, Decider, Error, Events, NewCommand,
     Payload, Position, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
@@ -82,7 +82,7 @@ pub struct Remind {
     urgent: bool,
 }
 
-impl Command for Remind {
+impl Decider for Remind {
     const NAME: &'static str = "Remind";
     type State = ();
     type Rejection = String;

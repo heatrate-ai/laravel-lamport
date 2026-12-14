@@ -4,7 +4,7 @@ use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{CommandError, Executed};
-use lamport_core::Command;
+use lamport_core::Decider;
 use laravel::Application;
 
 use crate::execute::Execution;
@@ -13,11 +13,11 @@ use crate::execute::Execution;
 /// application.
 pub trait RunsCommands {
     /// Prepares a run of `command`; await it to run the command and get its result.
-    fn lamport_command<C: Command>(&self, command: C) -> TestCommandRun<C>;
+    fn lamport_command<C: Decider>(&self, command: C) -> TestCommandRun<C>;
 }
 
 impl RunsCommands for Application {
-    fn lamport_command<C: Command>(&self, command: C) -> TestCommandRun<C> {
+    fn lamport_command<C: Decider>(&self, command: C) -> TestCommandRun<C> {
         TestCommandRun {
             application: self.clone(),
             execution: crate::execute(command),
@@ -35,7 +35,7 @@ pub struct TestCommandRun<C> {
     execution: Execution<C>,
 }
 
-impl<C: Command> fmt::Debug for TestCommandRun<C> {
+impl<C: Decider> fmt::Debug for TestCommandRun<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TestCommandRun")
             .field("application", &self.application)
@@ -60,7 +60,7 @@ impl<C> TestCommandRun<C> {
 
 impl<C> IntoFuture for TestCommandRun<C>
 where
-    C: Command + Send + Sync + 'static,
+    C: Decider + Send + Sync + 'static,
 {
     type Output = CommandRunResult<C>;
     type IntoFuture = Pin<Box<dyn Future<Output = CommandRunResult<C>> + Send>>;
@@ -76,11 +76,11 @@ where
 
 /// How a command run in a test ended, from awaiting a [`TestCommandRun`].
 #[derive(Debug)]
-pub struct CommandRunResult<C: Command> {
+pub struct CommandRunResult<C: Decider> {
     result: Result<Executed, CommandError<C::Rejection>>,
 }
 
-impl<C: Command> CommandRunResult<C> {
+impl<C: Decider> CommandRunResult<C> {
     /// Returns how the run ended, for checks the assertions do not make.
     pub fn result(&self) -> &Result<Executed, CommandError<C::Rejection>> {
         &self.result

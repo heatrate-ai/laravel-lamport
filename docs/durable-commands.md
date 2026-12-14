@@ -26,7 +26,7 @@ Lamport runs each durable command exactly once, even when a worker stops partway
 <a name="writing-durable-commands"></a>
 ## Writing durable commands
 
-A durable command is an ordinary [command](commands.md#writing-commands) marked `#[lamport::command]`. The attribute derives `lamport::DurableCommand`, which writes the command's fields to the inbox as JSON, one key per field, and reads them back when a worker runs it. Each field's type needs serde's `Serialize` and `Deserialize`:
+A durable command is an ordinary [command](commands.md#writing-commands) marked `#[lamport::command]`. The attribute derives `lamport::Command`, which writes the command's fields to the inbox as JSON, one key per field, and reads them back when a worker runs it. Each field's type needs serde's `Serialize` and `Deserialize`:
 
 ```rust
 #[lamport::command]
@@ -36,7 +36,7 @@ pub struct Subscribe {
 }
 ```
 
-The attribute also derives `Debug` and `Clone`. To leave those out, derive `lamport::DurableCommand` alone with `#[derive(lamport::DurableCommand)]`.
+The attribute also derives `Debug` and `Clone`. To leave those out, derive `lamport::Command` alone with `#[derive(lamport::Command)]`.
 
 Register it with `add_command` instead of `add`. A durable command can still be run at once with `lamport::execute`:
 
@@ -49,7 +49,7 @@ Application::configure()
     })
 ```
 
-Registering a command without `lamport::DurableCommand` this way is a compile error that says to add the derive.
+Registering a command without `lamport::Command` this way is a compile error that says to add the derive.
 
 <a name="changing-a-waiting-command"></a>
 ### Changing a waiting command

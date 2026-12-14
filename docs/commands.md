@@ -27,12 +27,12 @@ There are no aggregates. The criteria are the consistency boundary: two commands
 <a name="writing-commands"></a>
 ## Writing commands
 
-A command is a struct marked `#[lamport::command]` that implements `lamport::Command`. Keep them in `src/commands/`. This command subscribes a student to a course that exists, has a seat left, and doesn't have the student already:
+A command is a struct marked `#[lamport::command]`, and it decides for itself: it implements `lamport::Decider`, which says which events it reads, how it folds them into a state, and what it decides. Keep them in `src/commands/`. This command subscribes a student to a course that exists, has a seat left, and doesn't have the student already:
 
 ```rust
 use std::fmt;
 
-use lamport::{Command, Criterion, Event, EventName, Events, StoredEvent, Tag};
+use lamport::{Decider, Criterion, Event, EventName, Events, StoredEvent, Tag};
 
 use crate::events::{CourseDefined, StudentSubscribed};
 
@@ -67,7 +67,7 @@ impl fmt::Display for SubscriptionRefused {
     }
 }
 
-impl Command for Subscribe {
+impl Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = Seats;
     type Rejection = SubscriptionRefused;
@@ -113,7 +113,7 @@ impl Command for Subscribe {
 }
 ```
 
-`#[lamport::command]` derives `Debug`, `Clone`, and `lamport::DurableCommand`, which writes the command's fields as JSON, one key per field, as [`#[lamport::event]`](events.md#defining-events) does for an event. So any command marked with it can also be registered as [durable](durable-commands.md), and each field's type needs serde's `Serialize` and `Deserialize`. Add other derives below it; deriving one of those three beside it is a compile error. A command whose fields can't be stored, such as one holding a service handle, leaves the attribute out: implementing `lamport::Command` is all `lamport::execute` needs.
+`#[lamport::command]` derives `Debug`, `Clone`, and `lamport::Command`, which writes the command's fields as JSON, one key per field, as [`#[lamport::event]`](events.md#defining-events) does for an event. So any command marked with it can also be registered as [durable](durable-commands.md), and each field's type needs serde's `Serialize` and `Deserialize`. Add other derives below it; deriving one of those three beside it is a compile error. A command whose fields can't be stored, such as one holding a service handle, leaves the attribute out: implementing `lamport::Decider` is all `lamport::execute` needs.
 
 `NAME` identifies the command in logs, and two registered commands may not share one. `Rejection` is the type `decide` refuses with. Its `Display` output is the message the client sees, so write it for them.
 
@@ -160,7 +160,7 @@ Application::configure()
 
 The application refuses to boot if two registered commands share a `NAME`.
 
-A [durable command](durable-commands.md), one submitted to the inbox with `lamport::submit` and run later by a worker, is registered with `add_command` instead, which needs the `lamport::DurableCommand` that `#[lamport::command]` derives: the inbox keeps its fields as JSON, and the worker runs it by its `NAME`.
+A [durable command](durable-commands.md), one submitted to the inbox with `lamport::submit` and run later by a worker, is registered with `add_command` instead, which needs the `lamport::Command` that `#[lamport::command]` derives: the inbox keeps its fields as JSON, and the worker runs it by its `NAME`.
 
 <a name="running-commands"></a>
 ## Running commands

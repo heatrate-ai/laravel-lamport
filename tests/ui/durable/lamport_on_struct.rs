@@ -1,10 +1,10 @@
-#[derive(lamport::DurableCommand)]
+#[derive(lamport::Command)]
 #[lamport(name = "Subscribe")]
 struct Subscribe {
     course: String,
 }
 
-impl lamport::Command for Subscribe {
+impl lamport::Decider for Subscribe {
     const NAME: &'static str = "Subscribe";
     type State = ();
     type Rejection = String;

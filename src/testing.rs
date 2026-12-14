@@ -12,7 +12,7 @@
 
 use std::fmt::Write as _;
 
-use lamport_core::{Command, ContextName, Criterion, Events, MemoryEngine, NewEvent, Position, StoredEvent};
+use lamport_core::{ContextName, Criterion, Decider, Events, MemoryEngine, NewEvent, Position, StoredEvent};
 
 mod fake;
 mod project;
@@ -34,7 +34,7 @@ pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 ///
 /// ```
 /// use lamport::testing::Scenario;
-/// use lamport::{Command, Criterion, EventName, Events, StoredEvent, Tag};
+/// use lamport::{Decider, Criterion, EventName, Events, StoredEvent, Tag};
 ///
 /// #[lamport::event]
 /// struct CourseDefined {
@@ -47,7 +47,7 @@ pub use run::{CommandRunResult, RunsCommands, TestCommandRun, concurrently};
 ///     course: String,
 /// }
 ///
-/// impl Command for DefineCourse {
+/// impl Decider for DefineCourse {
 ///     const NAME: &'static str = "DefineCourse";
 ///     type State = bool;
 ///     type Rejection = &'static str;
@@ -120,9 +120,9 @@ impl Scenario {
     #[track_caller]
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "tests read best as `.when(Command { .. })`"
+        reason = "tests read best as `.when(Subscribe { .. })`"
     )]
-    pub fn when<C: Command>(self, command: C) -> Outcome<C> {
+    pub fn when<C: Decider>(self, command: C) -> Outcome<C> {
         let engine = MemoryEngine::default();
         let context = ContextName::default();
         let given = lamport_core::Append {
@@ -173,13 +173,13 @@ impl Scenario {
 
 /// What a command decided in a [`Scenario`], to check with `then_*`.
 #[derive(Debug)]
-pub struct Outcome<C: Command> {
+pub struct Outcome<C: Decider> {
     decision: Result<Vec<NewEvent>, C::Rejection>,
     /// The given events the command's criteria did not select, described for failure messages.
     unselected: Vec<String>,
 }
 
-impl<C: Command> Outcome<C> {
+impl<C: Decider> Outcome<C> {
     /// Checks that the command appended exactly `expected`, in order.
     ///
     /// # Panics

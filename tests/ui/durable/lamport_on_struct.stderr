@@ -1,4 +1,4 @@
-error: `#[derive(DurableCommand)]` takes `#[lamport(..)]` on fields only: the command's name is its `Command::NAME`
+error: `#[derive(Command)]` takes `#[lamport(..)]` on fields only: the command's name is its `Decider::NAME`
  --> tests/ui/durable/lamport_on_struct.rs:2:3
   |
 2 | #[lamport(name = "Subscribe")]

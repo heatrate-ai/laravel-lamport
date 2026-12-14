@@ -1,4 +1,4 @@
-//! What `#[derive(Event)]` and `#[derive(DurableCommand)]` write and read a payload with: one JSON
+//! What `#[derive(Event)]` and `#[derive(Command)]` write and read a payload with: one JSON
 //! object, one key per field.
 
 use std::collections::HashMap;
