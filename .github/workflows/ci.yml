@@ -25,8 +25,7 @@ defaults:
     working-directory: laravel-lamport
 
 jobs:
-  check:
-    name: Format, lint, features, dependencies
+  lint:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -55,7 +54,6 @@ jobs:
       - run: cargo deny --locked check
 
   test:
-    name: Tests on PostgreSQL
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
