@@ -5,7 +5,7 @@
 //! model's writes and the checkpoint share the batch's transaction, so nothing the stopped batch
 //! applied commits, and the next run applies each event once.
 //!
-//! The tests run on a database that commits (D22), so the stopped batch's transaction really
+//! The tests run on a database that commits, so the stopped batch's transaction really
 //! rolls back on a pooled connection that later batches reuse.
 
 mod slow {

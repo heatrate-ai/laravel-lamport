@@ -1,4 +1,4 @@
-//! The database that commits, for tests where appenders meet on connections of their own (D22).
+//! The database that commits, for tests where appenders meet on connections of their own.
 
 use lamport::ContextTables;
 use laravel::config::database::ConnectionConfig;

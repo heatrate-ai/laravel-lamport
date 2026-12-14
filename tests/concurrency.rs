@@ -1,4 +1,4 @@
-//! Appenders that meet: on a database that commits, each on a connection of its own (D22).
+//! Appenders that meet: on a database that commits, each on a connection of its own.
 
 mod slow {
     use lamport::{Append, Condition, ContextName, ContextTables, Error, Position, Store};

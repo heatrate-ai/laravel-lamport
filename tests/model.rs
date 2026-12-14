@@ -16,7 +16,7 @@ mod slow {
         const KEYS: [&str; 2] = ["k", "j"];
         const VALUES: [&str; 2] = ["1", "2"];
         /// Payloads that are equal as JSON values but written differently, so the engines must
-        /// keep their text (D11).
+        /// keep their text.
         const PAYLOADS: [&str; 7] = [
             "{}",
             r#"{"a":1}"#,

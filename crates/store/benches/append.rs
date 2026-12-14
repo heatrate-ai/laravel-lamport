@@ -1,7 +1,7 @@
 //! Appends per second on one PostgreSQL context, with and without a condition.
 //!
 //! Run with `cargo bench -p laravel-lamport-store`. It needs the test server
-//! (`LAMPORT_TEST_DATABASE_URL`, by default the demo's Postgres on 5433) and appends to context
+//! (`LAMPORT_TEST_DATABASE_URL`, by default the one of `compose.yaml`) and appends to context
 //! `bench` in database `lamport_bench`, which it creates if missing and whose tables it drops
 //! before and after.
 

@@ -31,7 +31,7 @@ laravel::db::migrations!(fn migrations = "tests/database/migrations");
 
 /// Returns the test application: the package's migrations on a `PostgreSQL` test database.
 ///
-/// The server is `LAMPORT_TEST_DATABASE_URL`, by default PostgreSQL on `127.0.0.1:5433`. Each
+/// The server is `LAMPORT_TEST_DATABASE_URL`, by default the one of `compose.yaml`, on `127.0.0.1:5433`. Each
 /// test borrows a copy of the database and never commits.
 pub fn configure() -> laravel::foundation::ApplicationBuilder {
     let url = database_url("lamport_test");
@@ -77,7 +77,7 @@ pub fn database_url(name: &str) -> String {
 }
 
 /// Returns a test application whose default connection is the server's `postgres` database,
-/// without `refresh_database`, so that what tests write commits (D22).
+/// without `refresh_database`, so that what tests write commits.
 pub fn committing() -> laravel::Application {
     committing_config().create()
 }
