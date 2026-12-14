@@ -11,11 +11,9 @@ use laravel::container::Registrar;
 use crate::Processor;
 
 /// What applying or resetting returns, through a registered processor.
-#[expect(dead_code, reason = "the runner calls the processors")]
 pub(crate) type Run<'a> = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + 'a>>;
 
 /// A processor of any type, for the registry to hold and the runner to call.
-#[expect(dead_code, reason = "the runner calls the processors")]
 pub(crate) trait Erased: Send + Sync {
     /// Returns the processor's criteria.
     ///
@@ -26,6 +24,7 @@ pub(crate) trait Erased: Send + Sync {
     /// Applies `event` to the read model.
     fn apply<'a>(&'a self, event: &'a StoredEvent) -> Run<'a>;
     /// Empties the read model.
+    #[expect(dead_code, reason = "replay resets the read model")]
     fn reset(&self) -> Run<'_>;
 }
 
@@ -50,7 +49,6 @@ struct Registered {
     context: Option<&'static str>,
     type_name: &'static str,
     type_id: TypeId,
-    #[expect(dead_code, reason = "the runner calls the processors")]
     processor: Arc<dyn Erased>,
 }
 
@@ -90,6 +88,13 @@ impl Processors {
             });
         }
         self
+    }
+
+    /// Returns each registered processor with its name and context, in the order they were added.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static str, Option<&'static str>, &dyn Erased)> {
+        self.registered
+            .iter()
+            .map(|registered| (registered.name, registered.context, registered.processor.as_ref()))
     }
 
     /// Returns the names of the registered processors, in the order they were added.

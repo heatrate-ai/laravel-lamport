@@ -21,6 +21,7 @@ pub mod config;
 mod console;
 mod execute;
 mod foundation;
+mod process;
 mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -33,7 +34,8 @@ pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
-pub use lamport_processors::{Processor, Processors, RegistersProcessors};
+pub use lamport_processors::{Processed, Processor, Processors, Progress, RegistersProcessors};
+pub use process::process;
 pub use submit::{Submission, submit};
 pub use work::{Work, work};
 
@@ -41,7 +43,7 @@ pub use work::{Work, work};
 pub use lamport_core::failpoints;
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Attempted, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
+    Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
     ContextName, Criterion, DeadLetter, Error, Event, EventName, Events, Failure, NewCommand, NewEvent, Payload,
     Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };

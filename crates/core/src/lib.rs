@@ -11,6 +11,7 @@
     )
 )]
 
+mod checkpoint;
 mod command;
 mod criteria;
 mod decide;
@@ -23,6 +24,7 @@ mod memory;
 mod memory_inbox;
 mod names;
 
+pub use checkpoint::Batch;
 pub use command::{Command, Events};
 pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};

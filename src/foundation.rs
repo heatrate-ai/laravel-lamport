@@ -24,7 +24,8 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
 /// commands until stopped, `lamport:dead-letters`, and `lamport:retry`. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
-/// runs every three seconds. Boot fails if the config is not usable: a context or table name
+/// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
+/// as often. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
 /// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
 /// without the `database-postgres` feature. It also fails if two registered commands share a
@@ -57,6 +58,13 @@ impl ServiceProvider for LamportServiceProvider {
             app.ticks()
                 .every(3.seconds(), console::tick)
                 .name(console::TICK)
+                .jitter(1.second())
+                .when(Host::is_worker);
+            // ponytail: ticks poll every three seconds; LISTEN/NOTIFY if processors' latency
+            // matters.
+            app.ticks()
+                .every(3.seconds(), console::process_tick)
+                .name(console::PROCESS_TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
         }

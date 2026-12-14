@@ -13,6 +13,8 @@
 
 mod processor;
 mod registry;
+mod run;
 
 pub use processor::Processor;
 pub use registry::{Processors, RegistersProcessors};
+pub use run::{Processed, Progress, process};

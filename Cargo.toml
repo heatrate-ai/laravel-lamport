@@ -29,6 +29,7 @@ path = "tests/suite_foundation.rs"
 [[test]]
 name = "processors"
 path = "tests/suite_processors.rs"
+required-features = ["database-postgres"]
 
 [[test]]
 name = "durable"

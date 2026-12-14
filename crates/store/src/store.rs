@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 #[cfg(feature = "database-postgres")]
 use lamport_core::Error;
 use lamport_core::{
-    Append, AppendId, Appended, Attempted, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
-    MemoryEngine, NewCommand, Position, Result, Selection, Submitted, SubmittedCommand,
+    Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
+    MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, SubmittedCommand,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -363,6 +363,57 @@ impl Store {
             Engine::Memory(engine) => Ok(engine.retry(context, id, (self.clock)())),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::retry(tables(contexts, context)?, id).await,
+        }
+    }
+
+    /// Applies one batch of the events `criteria` select after `processor`'s checkpoint in
+    /// `context`, and advances the checkpoint, in one transaction.
+    ///
+    /// A missing checkpoint starts at the first event. The checkpoint is locked for the batch,
+    /// and a worker that finds it locked applies nothing ([`Batch::Busy`]): one worker at a time
+    /// applies a processor's events, in position order. The batch is at most `limit` selected
+    /// events, read with the head in one snapshot. What `apply` writes on the context's
+    /// connection joins the transaction, so it commits with the checkpoint, which moves past the
+    /// last event if the batch is full, and otherwise to the head read. If `apply` fails, the
+    /// batch rolls back and the checkpoint stays ([`Batch::Failed`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a `limit` of zero,
+    /// [`Error::Unsupported`](lamport_core::Error::Unsupported) on the memory engine, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.process", skip_all, fields(context = %context, processor = %processor))]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(
+            unused_variables,
+            reason = "only the PostgreSQL engine processes, until the memory runner"
+        )
+    )]
+    pub async fn process<E>(
+        &self,
+        context: &ContextName,
+        processor: &ProcessorName,
+        criteria: &[Criterion],
+        limit: usize,
+        apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
+    ) -> Result<Batch<E>> {
+        if limit == 0 {
+            return Err(lamport_core::Error::Invalid(
+                "a processor's batch must hold at least one event".to_owned(),
+            ));
+        }
+        match &self.engine {
+            Engine::Memory(_) => lamport_core::unsupported!("event processors on the memory store"),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                postgres::process(tables(contexts, context)?, processor, criteria, limit, apply).await
+            }
         }
     }
 

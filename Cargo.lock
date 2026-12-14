@@ -1732,7 +1732,9 @@ name = "laravel-lamport-processors"
 version = "0.1.0"
 dependencies = [
  "laravel-lamport-core",
+ "laravel-lamport-store",
  "laravel-rust",
+ "tracing",
 ]
 
 [[package]]

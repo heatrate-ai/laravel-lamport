@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use lamport_commands::Worked;
 use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
+use lamport_processors::Progress;
 use laravel::console::{Console, command};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -18,6 +19,9 @@ use crate::execute::{Running, running};
 
 /// The name of the tick that works the inbox in queue workers.
 pub(crate) const TICK: &str = "lamport:work";
+
+/// The name of the tick that runs the event processors in queue workers.
+pub(crate) const PROCESS_TICK: &str = "lamport:process";
 
 /// The most commands a tick works in one context, so a tick ends even while commands keep
 /// arriving.
@@ -151,6 +155,29 @@ pub(crate) async fn tick() -> laravel::Result<()> {
         }
     }
     failed.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Runs every registered event processor, in a queue worker's tick.
+///
+/// A processor that fails is logged by the runner and tried again on the next tick; the others
+/// run meanwhile.
+///
+/// # Errors
+///
+/// Returns an error if Lamport's config is not set, and the first processor's error, after
+/// running the others.
+pub(crate) async fn process_tick() -> laravel::Result<()> {
+    let failed = crate::process()
+        .await?
+        .into_iter()
+        .find_map(|processed| match processed.progress {
+            Progress::Failed { error } => Some(format!("the processor `{}` failed: {error}", processed.processor)),
+            Progress::Advanced { .. } | Progress::Busy => None,
+        });
+    match failed {
+        Some(error) => Err(laravel::Error::msg(error)),
+        None => Ok(()),
+    }
 }
 
 /// Returns the names of the contexts Lamport's config declares.

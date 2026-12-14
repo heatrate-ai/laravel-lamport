@@ -1,0 +1,130 @@
+//! The runner: each registered processor applies its new events in batches until caught up.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::indexing_slicing
+)]
+
+use lamport_core::{Batch, ContextName, Position, ProcessorName, Result};
+use lamport_store::Store;
+
+use crate::Processors;
+use crate::registry::Erased;
+
+/// The most selected events a batch applies in one transaction.
+const BATCH: usize = 100;
+
+/// The most batches one processor applies in one run, so a run ends while events keep coming.
+// ponytail: a run applies at most BATCH * MAX_BATCHES events a processor; a larger backlog
+// catches up over later runs.
+const MAX_BATCHES: usize = 100;
+
+/// How one run of an event processor went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Processed {
+    /// The processor's name.
+    pub processor: ProcessorName,
+    /// What the run did.
+    pub progress: Progress,
+}
+
+/// What a run of an event processor did: applied events, found it busy, or failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// The processor applied `applied` events, and its checkpoint moved from `from` to `to`.
+    Advanced {
+        /// The checkpoint before the run: the first event not yet applied.
+        from: Position,
+        /// The checkpoint after it.
+        to: Position,
+        /// How many selected events were applied.
+        applied: usize,
+    },
+    /// Another worker holds the processor's checkpoint, so this run applied nothing.
+    Busy,
+    /// The run failed with `error`: the failing batch rolled back, and the checkpoint stayed
+    /// where the batches before it left it.
+    Failed {
+        /// What failed, as text.
+        error: String,
+    },
+}
+
+/// Runs every processor in `processors` on `store` until it is caught up, each on its own.
+///
+/// A processor without a context reads `default`. Each applies the events its criteria select
+/// after its checkpoint, in batches of 100, each batch in one transaction with its checkpoint,
+/// at most 100 batches a run. A processor that fails, or whose checkpoint another worker holds,
+/// does not stop the others; its [`Processed`] says so.
+pub async fn process(store: &Store, processors: &Processors, default: &ContextName) -> Vec<Processed> {
+    let mut processed = Vec::new();
+    for (name, context, processor) in processors.entries() {
+        let progress = match run(store, name, context, default, processor).await {
+            Ok(progress) => progress,
+            Err(error) => Progress::Failed {
+                error: error.to_string(),
+            },
+        };
+        if let Progress::Failed { error } = &progress {
+            tracing::error!(processor = name, error = %error, "an event processor failed");
+        }
+        match ProcessorName::new(name) {
+            Ok(processor) => processed.push(Processed { processor, progress }),
+            // Boot refuses such a name, so only a registry that skipped the check gets here.
+            Err(error) => tracing::error!(processor = name, error = %error, "an event processor has an invalid name"),
+        }
+    }
+    processed
+}
+
+/// Runs one processor until it is caught up, or for at most [`MAX_BATCHES`] batches.
+///
+/// # Errors
+///
+/// Returns an error if the processor's name, context, or criteria break a rule, or the store
+/// fails.
+async fn run(
+    store: &Store,
+    name: &str,
+    context: Option<&str>,
+    default: &ContextName,
+    processor: &dyn Erased,
+) -> Result<Progress> {
+    let name = ProcessorName::new(name)?;
+    let context = context.map(ContextName::new).transpose()?;
+    let context = context.as_ref().unwrap_or(default);
+    let criteria = processor.criteria()?;
+    let mut advanced: Option<(Position, Position, usize)> = None;
+    for _ in 0..MAX_BATCHES {
+        let batch = store
+            .process(context, &name, &criteria, BATCH, async |events| {
+                for event in events {
+                    processor.apply(event).await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
+        match batch {
+            Batch::Busy => break,
+            Batch::Failed(error) => {
+                return Ok(Progress::Failed {
+                    error: error.to_string(),
+                });
+            }
+            Batch::Applied { from, to, applied } => {
+                let (first, _, total) = advanced.unwrap_or((from, from, 0));
+                advanced = Some((first, to, total.saturating_add(applied)));
+                if applied < BATCH {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(match advanced {
+        Some((from, to, applied)) => Progress::Advanced { from, to, applied },
+        None => Progress::Busy,
+    })
+}

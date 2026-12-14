@@ -1,4 +1,4 @@
-//! Event processors: registering them, and what boot refuses.
+//! Event processors: registering them, what boot refuses, and running them.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -9,6 +9,7 @@
     reason = "test processors that change nothing keep the `async fn` an application writes"
 )]
 
+mod process;
 mod processor_registry;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
