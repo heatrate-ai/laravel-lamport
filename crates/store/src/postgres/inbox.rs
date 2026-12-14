@@ -87,14 +87,15 @@ fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
 }
 
 /// Builds the read of the command under `command`'s key: its id, its status, and whether it is
-/// the same command (name and payload, as written).
+/// the same command: the same name, and a payload of the same JSON value, whatever the order of
+/// its keys.
 fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
     let mut earlier = Statement::default();
     let key = earlier.text(command.key.as_str());
     let name = earlier.text(command.name.as_str());
     let payload = earlier.text(command.payload.as_json());
     earlier.sql = format!(
-        r#"SELECT id, status, name = {name} AND payload::text = {payload}
+        r#"SELECT id, status, name = {name} AND payload::jsonb = {payload}::jsonb
            FROM "{}" WHERE idempotency_key = {key}"#,
         tables.commands
     );

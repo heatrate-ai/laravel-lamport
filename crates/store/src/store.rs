@@ -206,7 +206,7 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the key was submitted before
-    /// for another command (another name or payload),
+    /// for another command (another name, or a payload of another JSON value),
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics

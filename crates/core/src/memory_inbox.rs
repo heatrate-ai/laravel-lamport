@@ -52,7 +52,7 @@ impl Inbox {
     /// Returns [`Error::Invalid`] if the key was submitted before for another command.
     pub(crate) fn submit(&mut self, command: &NewCommand, now: SystemTime) -> Result<Submitted> {
         if let Some(earlier) = self.commands.iter().find(|row| row.key == command.key) {
-            if earlier.name != command.name || earlier.payload != command.payload {
+            if earlier.name != command.name || !same_json(&earlier.payload, &command.payload) {
                 return Err(Error::Invalid(format!(
                     "the idempotency key {} was submitted before for another command",
                     command.key
@@ -208,5 +208,15 @@ impl Inbox {
 
     fn claimed(&mut self, claimed: &Claimed) -> Option<&mut Row> {
         self.commands.iter_mut().find(|row| row.claimed_by(claimed))
+    }
+}
+
+/// Returns whether two payloads hold the same JSON value, whatever the order of their keys, as
+/// PostgreSQL's `jsonb` compares them.
+fn same_json(first: &Payload, second: &Payload) -> bool {
+    let value = |payload: &Payload| serde_json::from_str::<serde_json::Value>(payload.as_json()).ok();
+    match (value(first), value(second)) {
+        (Some(first), Some(second)) => first == second,
+        _ => first == second,
     }
 }

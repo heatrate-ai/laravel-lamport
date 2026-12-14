@@ -146,6 +146,33 @@ pub fn in_memory() -> Application {
         .create()
 }
 
+/// Checks that a repeat whose payload is the same JSON value in another order is the same
+/// command, and one with another value is not.
+pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(store: &lamport::Store) {
+    let context = lamport::ContextName::default();
+    let command = |payload: &str| lamport::NewCommand {
+        key: lamport::AppendId::new("req-1").unwrap(),
+        name: lamport::CommandName::new("Tally").unwrap(),
+        payload: lamport::Payload::from_json(payload).unwrap(),
+    };
+    let first = store.submit(&context, &command(r#"{"ada":1,"bob":2}"#)).await.unwrap();
+
+    let reordered = store.submit(&context, &command(r#"{"bob":2,"ada":1}"#)).await;
+    let other = store.submit(&context, &command(r#"{"ada":1,"bob":3}"#)).await;
+
+    assert_eq!(
+        reordered.map(|submitted| (submitted.id, submitted.deduplicated)),
+        Ok((first.id, true)),
+        "the same JSON value in another order is a repeat"
+    );
+    assert!(matches!(other, Err(Error::Invalid(_))), "{other:?}");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(app: Application) {
+    a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(&*app.resolve::<lamport::Store>().await).await;
+}
+
 #[laravel::test(app = in_memory)]
 async fn a_command_not_registered_as_durable_is_refused(_app: Application) {
     let submitted = lamport::submit(Forgotten, "req-1").await;
@@ -204,6 +231,14 @@ pub mod slow {
 
     pub fn on_postgres() -> Application {
         installed(configure()).create()
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(app: Application) {
+        super::a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(
+            &*app.resolve::<lamport::Store>().await,
+        )
+        .await;
     }
 
     /// The inbox's rows in `table`: key, name, payload, status, and attempts, by id.
