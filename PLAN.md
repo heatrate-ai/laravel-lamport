@@ -758,9 +758,13 @@ than by serde on the struct (D44, D12, D32), with stored payloads and inbox rows
       traits' docs say how they relate, and `docs/commands.md` opens by saying a command decides
       for itself. `Contended`, `Nothing`, `Raced`, and the courses suite's `Subscribe` are
       `Decider` only and run with `execute`; `tests/ui/durable/not_durable.rs` is the refusal.
-- [ ] **6.7 Demo app:** its events use `#[lamport::event]` and its commands `#[lamport::command]`,
+- [x] **6.7 Demo app:** its events use `#[lamport::event]` and its commands `#[lamport::command]`,
       without serde derives; serde stays a dependency only where a field's type needs it. *Tests:*
       the demo's tests on the fake and on PostgreSQL, unchanged.
+      `CourseDefined` and `StudentSubscribed` are `#[lamport::event]` alone, since nothing
+      compared them; `DefineCourse` and `Subscribe` are `#[lamport::command]`. No field needs
+      serde of the demo's own, and the user model's `#[serde(skip)]` belongs to Laravel's
+      `#[model]`, so the demo drops its `serde` dependency.
 
 **Exit:** no event or command in the demo derives serde; events and inbox rows stored before the
 phase decode; each refusal has a compile-fail test.
