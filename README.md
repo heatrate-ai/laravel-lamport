@@ -15,6 +15,7 @@ Lamport is in early development and not yet published.
 - [Installation](docs/installation.md)
 - [Events](docs/events.md)
 - [Commands](docs/commands.md)
+- [Durable commands](docs/durable-commands.md)
 - [Testing](docs/testing.md)
 - [Configuration](docs/configuration.md)
 

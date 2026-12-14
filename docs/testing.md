@@ -120,7 +120,7 @@ assert_eq!(lamport.appended().len(), 2);
 <a name="durable-commands"></a>
 ### Durable commands
 
-The fake has an inbox too, so a route that submits a [durable command](commands.md#registering-commands) with `lamport::submit` works without a database. Check what was submitted, then work the inbox as a worker would and check what the commands did:
+The fake has an inbox too, so a route that submits a [durable command](durable-commands.md) with `lamport::submit` works without a database. Check what was submitted, then work the inbox as a worker would and check what the commands did:
 
 ```rust
 #[laravel::test]

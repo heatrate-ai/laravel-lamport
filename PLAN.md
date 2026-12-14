@@ -578,7 +578,11 @@ and end in a dead-letter table when they keep failing.
       `tests/courses.rs`, on the fake and with `LAMPORT_STORE=postgres`): drained with
       `lamport:work --stop-when-empty`, a subscription is carried out once and its key then
       answers `done`; one the course refuses answers `rejected`.
-- [ ] **4.10 Guide:** `docs/durable-commands.md`.
+- [x] **4.10 Guide:** `docs/durable-commands.md`.
+      Writing, submitting (with the demo's handler), running workers (queue workers,
+      `lamport:work`, `lamport::work`), how a command runs exactly once, failed commands, dead
+      letters, the memory store, and testing; linked from the README, `docs/commands.md`, and
+      `docs/testing.md`.
 
 **Exit:** every failpoint test passes; the demo's durable path works on real Postgres.
 

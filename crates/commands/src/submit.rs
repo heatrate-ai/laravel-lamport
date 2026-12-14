@@ -17,7 +17,7 @@ pub enum SubmitError {
     /// command, as input from a client may.
     Invalid(Error),
     /// The store failed, the command did not serialize or is not registered, or the submission
-    /// was set up wrongly: an undeclared context, no application context, or the memory store.
+    /// was set up wrongly: an undeclared context, or no application context.
     Failed(Error),
 }
 

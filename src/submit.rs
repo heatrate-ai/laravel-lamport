@@ -15,8 +15,8 @@ use crate::execute::{Running, running};
 /// a worker to run later; a repeat under the same key, such as a client's retry, stores nothing
 /// and is answered with the first's identifier and current status,
 /// [`deduplicated`](Submitted::deduplicated). Name another context with
-/// [`context`](Submission::context). Durable commands need the `PostgreSQL` store, and the
-/// command type must be registered, so that a worker can run it.
+/// [`context`](Submission::context). The command type must be registered with `add_durable`, so
+/// that a worker can run it.
 ///
 /// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
 /// invalid key, or one submitted before for another command, and `500` otherwise.
