@@ -1,4 +1,4 @@
-# Lamport for Laravel
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/heatrate-ai/laravel-lamport/main/art/lamport-lockup-dark.svg"><img src="https://raw.githubusercontent.com/heatrate-ai/laravel-lamport/main/art/lamport-lockup.svg" width="400" alt="Lamport Logo"></picture></p>
 
 ## About Lamport
 
