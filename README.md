@@ -123,6 +123,10 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 
 [ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 
+## Credits
+
+Sara Pellegrini introduced dynamic consistency boundaries in 2023, starting with her post [I am here to kill the aggregate](https://sara.event-thinking.io/2023/04/kill-aggregate-chapter-1-I-am-here-to-kill-the-aggregate.html). [dcb.events](https://dcb.events) describes the approach and keeps its specification. Lamport's `Decider` follows Jérémie Chassaing's [Decider pattern](https://thinkbeforecoding.com/post/2021/12/17/functional-event-sourcing-decider): an initial state, `evolve`, and `decide`.
+
 ## License
 
 Lamport for Laravel is open-sourced software licensed under the [MIT license](LICENSE.md).
