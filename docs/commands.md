@@ -9,6 +9,7 @@
 - [Running commands](#running-commands)
     - [Running in another context](#running-in-another-context)
     - [Idempotency keys](#idempotency-keys)
+    - [Running now or later](#running-now-or-later)
 - [Errors](#errors)
 - [Concurrency](#concurrency)
 
@@ -199,6 +200,21 @@ lamport::execute(command).idempotency_key(key).await?;
 ```
 
 The first run under a key leaves a receipt, even if the command decided nothing. A later run under the same key is answered from the receipt, with the same positions, without running the command again, and `executed.deduplicated` is `true`. A run that was rejected leaves no receipt, so a retry after a rejection decides again. A retry that races the original, while it is still running, is answered from the original's receipt too. Receipts are kept for at least the [receipt window](configuration.md#append-receipts), until the daily pruning after it.
+
+<a name="running-now-or-later"></a>
+### Running now or later
+
+`lamport::execute` runs the command while the request waits, so the response carries the outcome. [`lamport::submit`](durable-commands.md#submitting-commands) puts the command in the context's inbox and answers at once, and a worker runs it later. Pick one for each endpoint, by whether its client needs the outcome in the response:
+
+| | `lamport::execute` | `lamport::submit` |
+| --- | --- | --- |
+| Runs the command | Now, while the request waits | Later, in a worker |
+| Returns | `Executed`, with the positions appended | `Submitted`, with the command's id and status |
+| A rejection | Reaches the client as `422` | Marks the command `rejected` |
+| Usual response | `201 Created` | `202 Accepted` |
+| Needs | `lamport::Decider` | `lamport::Command`, registered with `add_command`, and an idempotency key |
+
+Use `execute` when the client acts on the answer, such as a refusal it shows the user. Use `submit` when accepting the request is enough: the client learns how it ended by repeating the request under the same key, which answers with the command's status. A command registered with `add_command` can be run either way, so one handler may [submit when the client sends a key](durable-commands.md#submitting-commands) and execute when it doesn't.
 
 <a name="errors"></a>
 ## Errors
