@@ -1,6 +1,4 @@
-# The gate from CLAUDE.md, every cargo command `--locked`. The package builds against Laravel for
-# Rust by path, so the framework is checked out next to it at FRAMEWORK_REF, the commit Cargo.lock
-# was built with.
+# The gate from CLAUDE.md, every cargo command `--locked`.
 name: CI
 
 on:
@@ -17,7 +15,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  FRAMEWORK_REF: b20a52dcd20ee99bf0b083b06826f6bc3016cd47
 
 defaults:
   run:
@@ -31,12 +28,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: laravel-lamport
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: laravel/rust-framework
-          ref: ${{ env.FRAMEWORK_REF }}
-          path: rust-framework
           persist-credentials: false
       # Installs the channel and components rust-toolchain.toml names.
       - run: rustup toolchain install
@@ -76,12 +67,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: laravel-lamport
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: laravel/rust-framework
-          ref: ${{ env.FRAMEWORK_REF }}
-          path: rust-framework
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

@@ -26,9 +26,8 @@ Laravel for Rust's layout:
   in `workbench/app/console` are for trying it by hand.
 - SQL appears only in the PostgreSQL modules.
 
-Laravel for Rust is a path dependency on `../rust-framework` until a crates.io release has what
-the package uses. CI checks the framework out beside the package at `FRAMEWORK_REF` in
-`.github/workflows/ci.yml`, the commit `Cargo.lock` was built with; bump the two together.
+Laravel for Rust comes from crates.io, as `laravel-rust` in `[workspace.dependencies]`. Check its
+APIs at the version `Cargo.lock` holds, not at the framework's newest commit.
 
 ## The workbench
 
