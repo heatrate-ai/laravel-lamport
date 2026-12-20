@@ -168,6 +168,7 @@ mod slow {
         };
         assert_eq!(batch.parent_span_id, tick.span_context.span_id());
     }
+
     /// The tick fails too, which Laravel exports with the text of the error the tick returns.
     #[laravel::test(app = on_postgres)]
     async fn a_batch_that_fails_fails_its_tick_without_the_errors_message(app: Application) {
@@ -182,5 +183,9 @@ mod slow {
             panic!("expected one span of the tick: {spans:#?}");
         };
         assert_eq!(tick.status, Status::error("the processor `Roster` failed"));
+        assert!(
+            !format!("{spans:?}").contains(BROKEN),
+            "the log line of the failure isn't exported: {spans:#?}"
+        );
     }
 }

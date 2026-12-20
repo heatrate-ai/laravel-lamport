@@ -87,7 +87,9 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
             },
         };
         if let Progress::Failed { error } = &progress {
-            tracing::error!(processor = name, error = %error, "an event processor failed");
+            // In no span: Laravel can export a log line with the span it is in, and the error can
+            // quote an event.
+            tracing::error!(parent: None, processor = name, error = %error, "an event processor failed");
         }
         match ProcessorName::new(name) {
             Ok(processor) => processed.push(Processed { processor, progress }),
