@@ -200,7 +200,7 @@ impl Store {
         };
         let outcome = match &appended {
             Ok(_) => "appended",
-            Err(lamport_core::Error::ConditionFailed) => "conflict",
+            Err(Error::ConditionFailed) => "conflict",
             Err(_) => "failed",
         };
         metrics::histogram!(
@@ -476,7 +476,7 @@ impl Store {
         apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
     ) -> Result<Batch<E>> {
         if limit == 0 {
-            return Err(lamport_core::Error::Invalid(
+            return Err(Error::Invalid(
                 "a processor's batch must hold at least one event".to_owned(),
             ));
         }
