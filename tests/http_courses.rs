@@ -4,7 +4,7 @@
 //! appended is read through [`Store`], so a case checks the same things on each.
 
 use lamport::testing::concurrently;
-use lamport::{ContextName, Position, Store, StoredEvent};
+use lamport::{ContextName, Limits, Position, Store, StoredEvent};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -56,6 +56,7 @@ on_both_stores!(
     an_event_a_worker_appends_records_the_request_that_submitted_its_command,
     the_history_says_who_did_what_and_when,
     a_courses_history_is_for_students_and_its_own,
+    a_request_for_something_over_the_limits_stores_nothing,
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
@@ -503,4 +504,44 @@ async fn a_courses_history_is_for_students_and_its_own(app: Application) {
     app.get("/api/courses/rust-101/history").await.assert_unauthorized();
     history(&app, "go-101").await.assert_ok().assert_exact_json(json!([]));
     history(&app, &"x".repeat(300)).await.assert_status(422);
+}
+
+/// A student's long name makes the payload too long, of the event and of the durable command.
+async fn a_request_for_something_over_the_limits_stores_nothing(app: Application) {
+    let store = (*app.resolve::<Store>().await).clone();
+    let limit = |limits: Limits| app.swap(store.clone().with_limits(limits));
+    define(&app, "rust-101", 2).await.assert_created();
+    let long = "a".repeat(50);
+
+    limit(Limits {
+        max_payload_bytes: 60,
+        ..Limits::default()
+    });
+    subscribe(&app, "rust-101", &long)
+        .await
+        .assert_status(422)
+        .assert_json(json!({
+            "message": "invalid input: the event `StudentSubscribed` has a payload of 84 bytes, over the limit of 60"
+        }));
+    subscribe_durably(&app, "rust-101", &long, "req-1")
+        .await
+        .assert_status(422)
+        .assert_json(json!({
+            "message": "invalid input: the command `Subscribe` has a payload of 84 bytes, over the limit of 60"
+        }));
+
+    limit(Limits {
+        max_tags: 1,
+        ..Limits::default()
+    });
+    subscribe(&app, "rust-101", "ada")
+        .await
+        .assert_status(422)
+        .assert_json(json!({
+            "message": "invalid input: the event `StudentSubscribed` has 2 tags, over the limit of 1"
+        }));
+
+    limit(Limits::default());
+    work(&app).await;
+    assert_eq!(students(&app, "rust-101").await.len(), 0);
 }

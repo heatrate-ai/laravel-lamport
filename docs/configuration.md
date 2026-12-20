@@ -9,6 +9,7 @@
     - [Migrating a context](#migrating-a-context)
 - [Conflict retries](#conflict-retries)
 - [Append receipts](#append-receipts)
+- [Input limits](#input-limits)
 - [Checks at boot](#checks-at-boot)
 
 <a name="introduction"></a>
@@ -36,6 +37,8 @@
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
 | `LAMPORT_COMMAND_MAX_ATTEMPTS` | `5` | How many attempts a durable command gets; a failure on the last makes it dead, with a dead letter |
 | `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
+| `LAMPORT_MAX_PAYLOAD_BYTES` | `65536` | The longest payload of an event or a durable command, in bytes of its JSON |
+| `LAMPORT_MAX_TAGS` | `32` | The most tags one event may have |
 
 A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the application from starting, with every other invalid variable listed alongside it.
 
@@ -103,6 +106,17 @@ A command appends on condition that nothing its criteria select was appended sin
 
 A command run with an [idempotency key](commands.md#idempotency-keys) leaves a receipt, so a repeat of the request is answered without running the command again. The provider schedules `lamport:prune-receipts` daily, which removes the receipts older than `LAMPORT_RECEIPT_WINDOW` days. So a receipt is kept for at least the window, and at most a day longer; once it is gone, a repeat runs the command again. Keep the window longer than any client retries a request. The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. The memory store keeps its receipts until the process exits.
 
+<a name="input-limits"></a>
+## Input limits
+
+A command's fields usually come from a request, so without a limit the client decides how much each event stores and how many index rows it writes. Lamport refuses an event whose payload is longer than `LAMPORT_MAX_PAYLOAD_BYTES` or that has more than `LAMPORT_MAX_TAGS` tags, and the command then appends none of its events. `lamport::submit` refuses a durable command whose payload is too long before it reaches the inbox. Either way the client gets a `422`, with a message such as ``invalid input: the event `StudentSubscribed` has 33 tags, over the limit of 32``.
+
+Laravel has a limit of its own on a [request's body](https://laravel.com/rust/docs/middleware#body-size), 2 MB by default, which applies before your handler runs. Lamport's limits cover payloads and tags, wherever they came from.
+
+A durable command can be small enough for the inbox and still decide on an event that is too large. The client has its answer by then, so the attempt fails, and after its last attempt the command goes to the [dead letters](durable-commands.md#dead-letters). Validate the fields that could cause this before you submit.
+
+You may change the limits at any time. If you lower them, stored events are still read and commands in the inbox still run, and a command repeated under its [idempotency key](commands.md#idempotency-keys) is still answered from its receipt. A durable command submitted again under its key is checked again, so a repeat that is now too long gets a `422`, though the first submission still runs.
+
 <a name="checks-at-boot"></a>
 ## Checks at boot
 
@@ -111,7 +125,7 @@ The application refuses to boot, naming the problem, when:
 - a context's name or a table name breaks its rule,
 - two tables on one connection have the same name, in one context or two,
 - the default context is not declared, such as after changing `default_context` in code,
-- `LAMPORT_COMMAND_LEASE` or `LAMPORT_COMMAND_MAX_ATTEMPTS` is `0`,
+- `LAMPORT_COMMAND_LEASE`, `LAMPORT_COMMAND_MAX_ATTEMPTS`, `LAMPORT_MAX_PAYLOAD_BYTES`, or `LAMPORT_MAX_TAGS` is `0`,
 - `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
 - two registered commands have the same name.
 

@@ -130,7 +130,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
-| `Invalid(error)` | The key broke the [rule for names](events.md#tags), or the same user submitted it before for another command: another name or other field values | `422` |
+| `Invalid(error)` | The key broke the [rule for names](events.md#tags), the command's payload is over the [input limit](configuration.md#input-limits), or the same user submitted the key before for another command: another name or other field values | `422` |
 | `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_command`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.
