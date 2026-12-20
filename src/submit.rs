@@ -27,8 +27,8 @@ use crate::execute::{Running, running};
 /// with `add_command`, so that a worker can run it.
 ///
 /// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
-/// invalid key, one submitted before for another command, or a command over the configured
-/// [limit](crate::Limits) on its payload, and `500` otherwise.
+/// invalid key, one submitted before for another command, or a payload or logged context
+/// values over the configured [limit](crate::Limits), and `500` otherwise.
 ///
 /// # Examples
 ///

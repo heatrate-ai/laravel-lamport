@@ -172,7 +172,8 @@ pub struct Lamport {
     pub command_backoff: Duration,
     /// How large an event or a durable command may be: the longest payload, in bytes of its JSON
     /// (`LAMPORT_MAX_PAYLOAD_BYTES`, by default 65536), and the most tags of one event
-    /// (`LAMPORT_MAX_TAGS`, by default 32).
+    /// (`LAMPORT_MAX_TAGS`, by default 32). The logged context values kept with a durable command
+    /// have the payload's limit too.
     pub limits: Limits,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,

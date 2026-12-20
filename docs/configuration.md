@@ -37,7 +37,7 @@
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
 | `LAMPORT_COMMAND_MAX_ATTEMPTS` | `5` | How many attempts a durable command gets; a failure on the last makes it dead, with a dead letter |
 | `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
-| `LAMPORT_MAX_PAYLOAD_BYTES` | `65536` | The longest payload of an event or a durable command, in bytes of its JSON |
+| `LAMPORT_MAX_PAYLOAD_BYTES` | `65536` | The longest payload of an event or a durable command, in bytes of its JSON; also the limit for the logged context values kept with a durable command |
 | `LAMPORT_MAX_TAGS` | `32` | The most tags one event may have |
 
 A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the application from starting, with every other invalid variable listed alongside it.
@@ -112,6 +112,8 @@ A command run with an [idempotency key](commands.md#idempotency-keys) leaves a r
 A command's fields usually come from a request, so without a limit the client decides how much each event stores and how many index rows it writes. Lamport refuses an event whose payload is longer than `LAMPORT_MAX_PAYLOAD_BYTES` or that has more than `LAMPORT_MAX_TAGS` tags, and the command then appends none of its events. `lamport::submit` refuses a durable command whose payload is too long before it reaches the inbox. Either way the client gets a `422`, with a message such as ``invalid input: the event `StudentSubscribed` has 33 tags, over the limit of 32``.
 
 Laravel has a limit of its own on a [request's body](https://laravel.com/rust/docs/middleware#body-size), 2 MB by default, which applies before your handler runs. Lamport's limits cover payloads and tags, wherever they came from.
+
+The inbox also keeps the values your application added to [Laravel's context](durable-commands.md#what-a-worker-carries-over) with each durable command. Together they have the payload's limit, measured apart from the payload, and `submit` answers `422` when they are over it. Since your application added them, shorten a value that a client can make long, such as a search term or a header, before you add it.
 
 A durable command can be small enough for the inbox and still decide on an event that is too large. The client has its answer by then, so the attempt fails, and after its last attempt the command goes to the [dead letters](durable-commands.md#dead-letters). Validate the fields that could cause this before you submit.
 

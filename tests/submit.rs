@@ -241,6 +241,35 @@ async fn a_memory_inbox_refuses_a_command_over_the_payload_limit(app: Applicatio
     a_command_over_the_payload_limit_is_refused(&app).await;
 }
 
+/// Checks that the logged context values kept with a command have the payload's limit, measured
+/// apart from it.
+pub async fn logged_context_values_over_the_payload_limit_are_refused(app: &Application) {
+    let store = (*app.resolve::<lamport::Store>().await).clone();
+    app.swap(store.with_limits(lamport::Limits {
+        max_payload_bytes: 40,
+        ..lamport::Limits::default()
+    }));
+
+    // `{"search":""}` is 13 bytes.
+    laravel::context::add("search", "x".repeat(40 - 13 + 1));
+    let over = lamport::submit(enroll("ada"), "req-1").await;
+    laravel::context::add("search", "x".repeat(40 - 13));
+    let fits = lamport::submit(enroll("ada"), "req-1").await;
+
+    assert_eq!(
+        over,
+        Err(SubmitError::Invalid(Error::Invalid(
+            "the logged context values kept with the command `Enroll` are 41 bytes, over the limit of 40".to_owned()
+        )))
+    );
+    assert_eq!(fits.map(|submitted| submitted.deduplicated), Ok(false));
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_inbox_refuses_logged_context_values_over_the_payload_limit(app: Application) {
+    logged_context_values_over_the_payload_limit_are_refused(&app).await;
+}
+
 #[test]
 fn a_waiting_command_shows_its_name_in_debug_output_never_its_fields() {
     let executing = format!("{:?}", lamport::execute(enroll("secret-ada")).idempotency_key("req-1"));
@@ -335,6 +364,11 @@ pub mod slow {
     #[laravel::test(app = on_postgres)]
     async fn a_command_over_the_payload_limit_is_refused(app: Application) {
         super::a_command_over_the_payload_limit_is_refused(&app).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn logged_context_values_over_the_payload_limit_are_refused(app: Application) {
+        super::logged_context_values_over_the_payload_limit_are_refused(&app).await;
     }
 
     /// The inbox's rows in `table`: key, name, payload, status, and attempts, by id.

@@ -245,14 +245,15 @@ impl Store {
     /// Laravel's clock. A later one of theirs under the same key stores nothing and is answered
     /// with the first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
     ///
-    /// A command whose payload is over the store's [limit](Store::limits) is refused before the
-    /// inbox is read, even under a key submitted before.
+    /// A command whose payload, or whose logged context values, are over the store's
+    /// [limit](Store::limits) is refused before the inbox is read, even under a key submitted
+    /// before.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the command's payload is over
-    /// the limit, or if the actor submitted the key before for another command (another name, or
-    /// a payload of another JSON value), and
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the command's payload or its
+    /// logged context values are over the limit, or if the actor submitted the key before for
+    /// another command (another name, or a payload of another JSON value), and
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
@@ -261,13 +262,7 @@ impl Store {
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.submit", skip_all, fields(context = %context, command = %command.name))]
     pub async fn submit(&self, context: &ContextName, command: &NewCommand) -> Result<Submitted> {
-        let (bytes, limit) = (command.payload.as_json().len(), self.limits.max_payload_bytes);
-        if bytes > limit {
-            return Err(Error::Invalid(format!(
-                "the command `{}` has a payload of {bytes} bytes, over the limit of {limit}",
-                command.name
-            )));
-        }
+        self.limits.__check_command(command)?;
         match &self.engine {
             Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
             #[cfg(feature = "database-postgres")]

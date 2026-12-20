@@ -1,6 +1,9 @@
 //! How large an event, or a durable command, may be.
 
+use serde_json::Value;
+
 use crate::event::NewEvent;
+use crate::inbox::NewCommand;
 use crate::{Error, Result};
 
 /// The most a store keeps in one event or one durable command.
@@ -22,7 +25,8 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The longest payload of an event or a durable command, in bytes of its JSON; by default
-    /// 65,536.
+    /// 65,536. The logged context values kept with a durable command have the same limit, apart
+    /// from its payload.
     pub max_payload_bytes: usize,
     /// The most tags one event carries; by default 32.
     pub max_tags: usize,
@@ -60,6 +64,32 @@ impl Limits {
                     self.max_tags
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Checks that `command`, and the logged context values kept with it, are within the limit,
+    /// for the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if one is over it. The message gives the command's name and the
+    /// size, never the content.
+    #[doc(hidden)]
+    pub fn __check_command(self, command: &NewCommand) -> Result<()> {
+        let (name, limit) = (&command.name, self.max_payload_bytes);
+        let bytes = command.payload.as_json().len();
+        if bytes > limit {
+            return Err(Error::Invalid(format!(
+                "the command `{name}` has a payload of {bytes} bytes, over the limit of {limit}"
+            )));
+        }
+        let bytes = Value::from(command.log_context.clone()).to_string().len();
+        if bytes > limit {
+            return Err(Error::Invalid(format!(
+                "the logged context values kept with the command `{name}` are {bytes} bytes, over the limit of \
+                 {limit}"
+            )));
         }
         Ok(())
     }
