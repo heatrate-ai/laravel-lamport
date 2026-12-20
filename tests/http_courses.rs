@@ -51,6 +51,7 @@ on_both_stores!(
     a_durable_subscription_the_course_refuses_ends_rejected,
     an_idempotency_key_names_one_subscription_of_a_student,
     students_who_send_the_same_idempotency_key_each_get_their_own_subscription,
+    an_event_records_the_request_id_the_response_carries,
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
@@ -392,4 +393,36 @@ mod race {
             assert_eq!(statuses, super::ONE_SEAT);
         }
     }
+}
+
+/// The framework keeps a client's `X-Request-Id`, and gives a request without one an id.
+async fn an_event_records_the_request_id_the_response_carries(app: Application) {
+    let without_id = define(&app, "rust-101", 2).await;
+    let with_id = app
+        .post("/api/courses/rust-101/subscriptions")
+        .token(token("ada"))
+        .header("X-Request-Id", "req-1")
+        .await;
+
+    without_id.assert_created();
+    with_id.assert_created().assert_header("X-Request-Id", "req-1");
+    let given = without_id.header("X-Request-Id").expect("the response carries an id");
+    let recorded: Vec<(Option<String>, Option<String>)> = stored(&app)
+        .await
+        .into_iter()
+        .map(|event| event.metadata)
+        .map(|by| {
+            (
+                by.actor.map(|actor| actor.to_string()),
+                by.correlation.map(|id| id.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (None, Some(given.to_owned())),
+            (Some("ada".to_owned()), Some("req-1".to_owned())),
+        ]
+    );
 }
