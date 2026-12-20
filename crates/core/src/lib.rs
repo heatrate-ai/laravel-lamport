@@ -44,4 +44,4 @@ pub use inbox::{
     Attempted, Claimed, Command, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };
 pub use memory::{MemoryEngine, Selection};
-pub use names::{AppendId, CommandName, ContextName, EventName, Position, ProcessorName, Tag, TagKey, TagValue};
+pub use names::{Actor, AppendId, CommandName, ContextName, EventName, Position, ProcessorName, Tag, TagKey, TagValue};

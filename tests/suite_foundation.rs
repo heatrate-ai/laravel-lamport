@@ -10,3 +10,4 @@ mod support;
 
 mod config_section;
 mod provider;
+mod record;

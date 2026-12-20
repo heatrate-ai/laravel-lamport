@@ -90,6 +90,11 @@ macro_rules! name {
 }
 
 name!(
+    /// Who a request was sent by: the id of the user that the application authenticated, as text.
+    Actor,
+    "an" "actor"
+);
+name!(
     /// The identifier under which an append is made at most once, such as a command's
     /// idempotency key.
     AppendId,

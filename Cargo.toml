@@ -73,6 +73,7 @@ lamport_store.workspace = true
 laravel.workspace = true
 metrics.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 futures-util = { workspace = true, optional = true }
 tracing.workspace = true
 
