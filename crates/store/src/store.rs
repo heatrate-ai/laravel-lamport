@@ -466,13 +466,17 @@ impl Store {
     /// fails or that comes while anything is parked, and at a failure once 100 failed events are
     /// parked.
     ///
+    /// A processor that parked events by one tag fails while `park_by` is another, or `None`,
+    /// until it is rewound.
+    ///
     /// A batch first tries again the parked events due by the store's clock, with those waiting
     /// behind them, and fills what room is left with new events. One that fails again waits twice
     /// as long, up to an hour.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a `limit` of zero, and
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a `limit` of zero, or if the
+    /// processor parked events by another tag than `park_by`, and
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
@@ -498,7 +502,7 @@ impl Store {
             Engine::Memory(engine) => {
                 engine
                     .process(context, processor, criteria, limit, park_by, (self.clock)(), apply)
-                    .await
+                    .await?
             }
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => {
@@ -523,6 +527,8 @@ impl Store {
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back
     /// to the first event, in one transaction on `PostgreSQL`.
+    ///
+    /// The processor's parked events go too, since it applies them again from the first event.
     ///
     /// The checkpoint is locked first, so a rewind waits for a worker's batch to end, and no
     /// batch starts until the rewind commits. What `reset` writes on the context's connection

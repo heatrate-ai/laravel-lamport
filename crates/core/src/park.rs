@@ -19,9 +19,10 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use crate::checkpoint::Batch;
+use crate::error::{Error, Result};
 use crate::event::StoredEvent;
 use crate::memory::Selection;
-use crate::names::{Position, TagKey, TagValue};
+use crate::names::{Position, ProcessorName, TagKey, TagValue};
 
 /// The most failed events a processor may have parked. Past it, the cause is more likely an outage
 /// or a broken deployment than the events, so the processor stops at the next failure.
@@ -39,6 +40,29 @@ const LAST_RETRY: Duration = Duration::from_hours(1);
 pub fn retry_delay(attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1).min(16);
     FIRST_RETRY.saturating_mul(1 << doublings).min(LAST_RETRY)
+}
+
+/// Checks that `processor`, whose parked events, if it has any, were parked by the tag `parked_by`,
+/// still parks by that tag.
+///
+/// A processor's parked events wait behind values of the tag they were parked by, so they mean
+/// nothing to one that parks by another tag, or by none. Replaying the processor lets go of them.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if `park_by` is another tag than `parked_by`, or none.
+pub fn check_tag(processor: &ProcessorName, parked_by: Option<&str>, park_by: Option<&TagKey>) -> Result<()> {
+    let Some(parked_by) = parked_by else {
+        return Ok(());
+    };
+    let now = match park_by {
+        Some(key) if key.as_str() == parked_by => return Ok(()),
+        Some(key) => format!("park by `{key}`"),
+        None => "stop parking".to_owned(),
+    };
+    Err(Error::Invalid(format!(
+        "the processor `{processor}` parked events by the tag `{parked_by}`; replay it to {now}"
+    )))
 }
 
 /// An event a processor has set aside: one it failed to apply, or one waiting behind such an event.

@@ -14,7 +14,7 @@ use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitte
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
 use crate::names::{Actor, AppendId, ContextName, Position, ProcessorName, TagKey};
-use crate::park::{Parked, Parking, Walked};
+use crate::park::{Parked, Parking, Walked, check_tag};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,8 @@ struct Processing {
     position: Position,
     /// The events it has set aside, in position order.
     parked: Vec<Parked>,
+    /// The tag it parked them by.
+    parked_by: Option<TagKey>,
 }
 
 /// What a processor has done, held while a batch or a rewind runs.
@@ -84,6 +86,11 @@ impl MemoryEngine {
     /// [`Walk`](crate::park::Walk) decides; `apply` then gets one event at a time. A batch another
     /// task is applying holds the checkpoint, and this one is [`Batch::Busy`]. Nothing is rolled
     /// back: what a failed `apply` wrote stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the processor parked events by another
+    /// tag than `park_by`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the store's own arguments, and the time from the store's clock"
@@ -97,22 +104,24 @@ impl MemoryEngine {
         park_by: Option<&TagKey>,
         now: SystemTime,
         apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
-    ) -> Batch<E> {
+    ) -> Result<Batch<E>> {
         let processing = self.processing(context, processor);
         let Ok(mut processing) = processing.try_lock() else {
-            return Batch::Busy;
+            return Ok(Batch::Busy);
         };
+        let parked_by = processing.parked_by.as_ref().filter(|_| !processing.parked.is_empty());
+        check_tag(processor, parked_by.map(TagKey::as_str), park_by)?;
         let from = processing.position;
         let Some(key) = park_by else {
             let selection = self.read(context, criteria, from, Some(limit));
             let events: Vec<&StoredEvent> = selection.events.iter().collect();
             if let Err(error) = apply(&events).await {
-                return Batch::Failed(error);
+                return Ok(Batch::Failed(error));
             }
             let walked = Walked::all(events.len());
             let to = walked.checkpoint(from, &selection, limit);
             processing.position = to;
-            return walked.batch(from, to, selection.head);
+            return Ok(walked.batch(from, to, selection.head));
         };
         // ponytail: no transactions, so what a failed `apply` wrote stays, and parking takes one
         // event at a time, to know which one failed; a test that needs the rollback runs on
@@ -136,7 +145,8 @@ impl MemoryEngine {
             }
         }
         processing.parked.extend(walked.parked.iter().cloned());
-        walked.batch(from, to, selection.head)
+        processing.parked_by = Some(key.clone());
+        Ok(walked.batch(from, to, selection.head))
     }
 
     /// Returns the events of `context` at `positions`, in position order.
@@ -173,6 +183,7 @@ impl MemoryEngine {
         // ponytail: no transactions, so what a failed `reset` removed stays removed.
         reset().await?;
         processing.position = Position::ZERO;
+        processing.parked.clear();
         Ok(())
     }
 

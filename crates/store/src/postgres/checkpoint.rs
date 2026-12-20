@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent, TagKey, Walked};
+use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent, TagKey, Walked, check_tag};
 
 use super::statement::{Statement, bigint, connection, storage};
 use super::{ContextTables, parked};
@@ -52,9 +52,14 @@ pub(crate) async fn process<E: fmt::Display>(
     let slot = &mut failed;
     let committed = connection
         .transaction(async move |tx| {
-            let Some(from) = lock(tables, processor).within(tx).scalar::<i64>().await? else {
+            let locked = lock(tables, processor)
+                .within(tx)
+                .select_as::<(i64, Option<String>)>()
+                .await?;
+            let Some((from, parked_by)) = locked.into_iter().next() else {
                 return Ok(None);
             };
+            check_tag(processor, parked_by.as_deref(), park_by)?;
             let from = position(from)?;
             let (walked, selection, room) = if let Some(key) = park_by {
                 parked::apply(tables, processor, key, criteria, from, limit, apply).await?
@@ -119,6 +124,7 @@ pub(crate) async fn rewind<E>(
                 .within(tx)
                 .statement()
                 .await?;
+            parked::forget(tables, processor).within(tx).statement().await?;
             Ok(())
         })
         .await;
@@ -127,6 +133,19 @@ pub(crate) async fn rewind<E>(
         (Err(_), Some(error)) => Ok(Err(error)),
         (Err(error), None) => Err(error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error))),
     }
+}
+
+/// Builds the read of `processor`'s checkpoint that locks it, skipping it if another worker's batch
+/// holds it, with the tag of the events it parked, if any.
+fn lock(tables: &ContextTables, processor: &ProcessorName) -> Statement {
+    let mut lock = Statement::default();
+    let processor = lock.text(processor.as_str());
+    lock.sql = format!(
+        r#"SELECT c.position, (SELECT p.tag_key FROM "{}" p WHERE p.processor = c.processor LIMIT 1)
+           FROM "{}" c WHERE c.processor = {processor} FOR UPDATE OF c SKIP LOCKED"#,
+        tables.parked, tables.checkpoints
+    );
+    lock
 }
 
 /// Builds the read of `processor`'s checkpoint that locks it, waiting for another worker's
@@ -150,17 +169,6 @@ fn start(tables: &ContextTables, processor: &ProcessorName) -> Statement {
         tables.checkpoints
     );
     start
-}
-
-/// Builds the read of `processor`'s checkpoint that locks it, skipping it if another holds it.
-fn lock(tables: &ContextTables, processor: &ProcessorName) -> Statement {
-    let mut lock = Statement::default();
-    let processor = lock.text(processor.as_str());
-    lock.sql = format!(
-        r#"SELECT position FROM "{}" WHERE processor = {processor} FOR UPDATE SKIP LOCKED"#,
-        tables.checkpoints
-    );
-    lock
 }
 
 /// Builds the update that moves `processor`'s checkpoint to `to`.

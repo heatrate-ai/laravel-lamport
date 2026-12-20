@@ -47,14 +47,20 @@ impl<'s> Roster<'s> {
     }
 
     async fn batch(&self, limit: usize) -> Went {
-        let batch = self
-            .store
+        let batch = self.by(Some("course"), limit).await.unwrap();
+        outcome(batch)
+    }
+
+    /// Runs a batch of at most `limit` events, parking by `key`.
+    async fn by(&self, key: Option<&str>, limit: usize) -> lamport::Result<Batch<String>> {
+        let key = key.map(|key| TagKey::new(key).unwrap());
+        self.store
             .process(
                 &ContextName::default(),
                 &ProcessorName::new(self.name).unwrap(),
                 &[],
                 limit,
-                Some(&TagKey::new("course").unwrap()),
+                key.as_ref(),
                 async |events| {
                     for event in events {
                         let position = event.position.value();
@@ -67,43 +73,22 @@ impl<'s> Roster<'s> {
                 },
             )
             .await
+    }
+
+    /// Empties the read model and sets the checkpoint back to the first event.
+    async fn rewind(&self) {
+        self.store
+            .rewind(
+                &ContextName::default(),
+                &ProcessorName::new(self.name).unwrap(),
+                async || {
+                    self.applied.lock().unwrap().clear();
+                    Ok::<(), String>(())
+                },
+            )
+            .await
+            .unwrap()
             .unwrap();
-        match batch {
-            Batch::Applied {
-                from,
-                to,
-                applied,
-                parked,
-                retried,
-                head,
-            } => Went {
-                from: from.value(),
-                to: to.value(),
-                applied,
-                parked: parked.len(),
-                retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
-                head: head.value(),
-                stopped: None,
-            },
-            Batch::Stopped {
-                from,
-                to,
-                applied,
-                parked,
-                retried,
-                head,
-                error,
-            } => Went {
-                from: from.value(),
-                to: to.value(),
-                applied,
-                parked: parked.len(),
-                retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
-                head: head.value(),
-                stopped: Some(error.unwrap_or_else(|| "no tag".to_owned())),
-            },
-            Batch::Busy | Batch::Failed(_) => panic!("a processor that parks was {batch:?}"),
-        }
     }
 
     /// The positions it applied, each once, in position order.
@@ -120,6 +105,46 @@ impl<'s> Roster<'s> {
     /// Fails at `positions` from now on, and nowhere else.
     fn fail_at(&self, positions: impl IntoIterator<Item = u64>) {
         *self.failing.lock().unwrap() = positions.into_iter().collect();
+    }
+}
+
+/// How `batch` went, for a processor that parks.
+fn outcome(batch: Batch<String>) -> Went {
+    match batch {
+        Batch::Applied {
+            from,
+            to,
+            applied,
+            parked,
+            retried,
+            head,
+        } => Went {
+            from: from.value(),
+            to: to.value(),
+            applied,
+            parked: parked.len(),
+            retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
+            head: head.value(),
+            stopped: None,
+        },
+        Batch::Stopped {
+            from,
+            to,
+            applied,
+            parked,
+            retried,
+            head,
+            error,
+        } => Went {
+            from: from.value(),
+            to: to.value(),
+            applied,
+            parked: parked.len(),
+            retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
+            head: head.value(),
+            stopped: Some(error.unwrap_or_else(|| "no tag".to_owned())),
+        },
+        Batch::Busy | Batch::Failed(_) => panic!("a processor that parks was {batch:?}"),
     }
 }
 
@@ -256,6 +281,50 @@ async fn what_one_processor_parked_holds_up_no_other(_app: &Application, store: 
     assert_eq!(other, advanced(0, 2, 2, 0, 2));
 }
 
+async fn a_rewind_lets_go_of_what_the_processor_parked(_app: &Application, store: &Store) {
+    append(store, &[&["rust"], &["rust"], &["go"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+
+    roster.rewind().await;
+    roster.fail_at([]);
+    let again = roster.batch(10).await;
+
+    assert_eq!(again, advanced(0, 3, 3, 0, 3));
+    assert_eq!(roster.applied(), [0, 1, 2]);
+    assert_eq!(
+        roster.batch(10).await,
+        advanced(3, 3, 0, 0, 3),
+        "nothing is left parked"
+    );
+}
+
+async fn a_processor_that_parks_by_another_tag_fails_until_it_is_replayed(_app: &Application, store: &Store) {
+    append(store, &[&["rust"], &["rust"], &["go"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+    append(store, &[&["java"]]).await;
+    roster.fail_at([]);
+
+    let by_student = roster.by(Some("student"), 10).await.unwrap_err();
+    let by_nothing = roster.by(None, 10).await.unwrap_err();
+    let unchanged = roster.batch(10).await;
+    roster.rewind().await;
+    let replayed = roster.by(Some("student"), 10).await.unwrap();
+
+    assert_eq!(
+        by_student.to_string(),
+        "invalid input: the processor `Roster` parked events by the tag `course`; replay it to park by \
+         `student`"
+    );
+    assert_eq!(
+        by_nothing.to_string(),
+        "invalid input: the processor `Roster` parked events by the tag `course`; replay it to stop parking"
+    );
+    assert_eq!(unchanged, advanced(3, 4, 1, 0, 4), "the failures changed nothing");
+    assert!(matches!(replayed, Batch::Applied { applied: 4, .. }), "{replayed:?}");
+}
+
 /// Returns the time by Laravel's clock, which tests travel with, as the provider gives the memory
 /// store.
 fn clock() -> SystemTime {
@@ -370,6 +439,8 @@ on_both_stores![
     a_failed_event_is_tried_again_once_due_and_those_behind_it_follow_in_order,
     an_event_that_keeps_failing_waits_twice_as_long_each_time,
     a_batch_tries_again_no_more_events_than_it_holds,
+    a_rewind_lets_go_of_what_the_processor_parked,
+    a_processor_that_parks_by_another_tag_fails_until_it_is_replayed,
 ];
 
 mod postgres {

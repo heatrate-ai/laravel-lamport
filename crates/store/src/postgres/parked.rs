@@ -220,6 +220,14 @@ async fn summary<'k>(
     Ok(Parking::new(key, held, failed, now))
 }
 
+/// Builds the delete of every event `processor` parked, for a replay.
+pub(super) fn forget(tables: &ContextTables, processor: &ProcessorName) -> Statement {
+    let mut delete = Statement::default();
+    let of = delete.text(processor.as_str());
+    delete.sql = format!(r#"DELETE FROM "{}" WHERE processor = {of}"#, tables.parked);
+    delete
+}
+
 /// Builds the delete of the rows of the events `processor` applied after all.
 fn unpark(tables: &ContextTables, processor: &ProcessorName, healed: &[Position]) -> Statement {
     let mut delete = Statement::default();
