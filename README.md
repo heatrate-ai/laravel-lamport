@@ -80,19 +80,21 @@ Application::configure()
     })
 ```
 
-Then run it from a handler. This one runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
+Then run it from a handler, on a route that [authenticates its users](docs/installation.md#recording-who-sends-a-request). The student is the logged-in user, never a name from the request's body, where a client can write anyone's. This handler runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
 
 ```rust ignore
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
+use crate::models::User;
+
 pub async fn subscribe(
+    Authenticated(user): Authenticated<User>,
     Params(course): Params<String>,
-    input: ValidRequest<NewSubscription>,
+    request: Request,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
-    let (input, request) = input.into_parts();
-    let command = Subscribe { course: course.clone(), student: input.student.clone() };
+    let student = user.id.to_string();
+    let command = Subscribe { course: course.clone(), student: student.clone() };
 
     if let Some(key) = request.header("idempotency-key") {
         let submitted = lamport::submit(command, key).await?;
@@ -105,7 +107,7 @@ pub async fn subscribe(
 
     lamport::execute(command).await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": student }))))
 }
 ```
 

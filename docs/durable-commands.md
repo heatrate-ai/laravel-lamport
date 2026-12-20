@@ -76,19 +76,21 @@ A command whose fields no longer decode fails each attempt, with an error that n
 <a name="submitting-commands"></a>
 ## Submitting commands
 
-Submit a command with `lamport::submit`, under an idempotency key that names the request, such as the value of an `Idempotency-Key` header. This handler submits the subscription when the client sends a key, and runs it at once when it doesn't:
+Submit a command with `lamport::submit`, under an idempotency key that names the request, such as the value of an `Idempotency-Key` header. This handler subscribes the logged-in user. It submits the subscription when the client sends a key, and runs it at once when it doesn't:
 
 ```rust
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
+use crate::models::User;
+
 pub async fn subscribe(
+    Authenticated(user): Authenticated<User>,
     Params(course): Params<String>,
-    input: ValidRequest<NewSubscription>,
+    request: Request,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
-    let (input, request) = input.into_parts();
-    let command = Subscribe { course: course.clone(), student: input.student.clone() };
+    let student = user.id.to_string();
+    let command = Subscribe { course: course.clone(), student: student.clone() };
 
     if let Some(key) = request.header("idempotency-key") {
         let submitted = lamport::submit(command, key).await?;
@@ -101,7 +103,7 @@ pub async fn subscribe(
 
     lamport::execute(command).await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": student }))))
 }
 ```
 

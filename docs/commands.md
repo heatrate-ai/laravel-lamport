@@ -247,17 +247,20 @@ Run a command with `lamport::execute`, from a handler or anywhere else inside th
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::models::User;
+
 pub async fn subscribe(
+    Authenticated(user): Authenticated<User>,
     Params(course): Params<String>,
-    Valid(input): Valid<NewSubscription>,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
+    let student = user.id.to_string();
     lamport::execute(Subscribe {
         course: course.clone(),
-        student: input.student.clone(),
+        student: student.clone(),
     })
     .await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": student }))))
 }
 ```
 
