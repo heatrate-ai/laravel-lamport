@@ -17,7 +17,7 @@ use laravel::testing::prelude::*;
 use crate::courses::{Refused, Seats, Subscribe, defined, subscribe, subscribed};
 
 /// Returns an application keeping events in memory, with the context `billing` declared.
-fn in_memory() -> Application {
+pub fn in_memory() -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
@@ -37,7 +37,7 @@ fn in_memory() -> Application {
 
 /// A user, by their id.
 #[derive(Clone)]
-struct User(u64);
+pub struct User(pub u64);
 
 impl Authenticatable for User {
     type Id = u64;

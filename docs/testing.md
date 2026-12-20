@@ -111,6 +111,7 @@ Given events are not counted as appended, so the assertions see only what the ap
 | `assert_appended::<E>()` | an `E` |
 | `assert_appended_where::<E>(predicate)` | an `E` for which `predicate` returns `true` |
 | `assert_appended_tagged(key, value)` | an event tagged `key`=`value` |
+| `assert_appended_by::<E>(id)` | an `E` for the user with that id |
 | `assert_nothing_appended()` | nothing |
 
 Each returns the fake, so assertions chain. `appended()` returns the appended events themselves, for any other check:
@@ -121,6 +122,14 @@ lamport
     .assert_appended_tagged("student", &user.id.to_string());
 assert_eq!(lamport.appended().len(), 2);
 ```
+
+`assert_appended_by` checks who sent the request, which an event records when the route has the [`Record` middleware](installation.md#recording-who-sends-a-request):
+
+```rust
+lamport.assert_appended_by::<StudentSubscribed>(user.id);
+```
+
+It holds for a [durable command](#durable-commands) too, whose events are by the user who submitted it. Each event in `appended()` has the rest of its record, such as the request's id, in `metadata`.
 
 <a name="durable-commands"></a>
 ### Durable commands

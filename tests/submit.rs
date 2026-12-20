@@ -10,7 +10,7 @@ use laravel::testing::prelude::*;
 
 /// A student enrolled in a course.
 #[derive(lamport::Event)]
-struct Enrolled {
+pub struct Enrolled {
     #[tag]
     course: String,
     #[tag]

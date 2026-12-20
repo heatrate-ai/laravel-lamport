@@ -3,10 +3,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use lamport::testing::{SubmittedCommand, fake};
-use lamport::{AppendId, CommandId, CommandName, CommandStatus, Payload};
+use lamport::{AppendId, Causation, CommandId, CommandName, CommandStatus, Payload};
+use laravel::context;
 use laravel::testing::prelude::*;
 
-use crate::submit::{Broken, Enroll, Refuse, enroll, in_memory, installed};
+use crate::submit::{Broken, Enroll, Enrolled, Refuse, enroll, in_memory, installed};
 
 /// The memory test app, with one attempt a command, so a failure makes it dead at once.
 fn one_attempt() -> Application {
@@ -96,6 +97,27 @@ async fn the_fake_works_the_inbox_until_no_command_is_available(app: Application
         [CommandStatus::Done, CommandStatus::Rejected, CommandStatus::Done]
     );
     assert_eq!(lamport.work().await, [], "nothing is left to work");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_durable_commands_events_are_by_the_user_who_submitted_it(app: Application) {
+    let lamport = fake(&app);
+    app.scope(async || {
+        context::add_hidden("lamport.actor", "7");
+        lamport::submit(enroll("ada"), "req-1").await.unwrap();
+    })
+    .await;
+
+    lamport.work().await;
+
+    lamport.assert_appended_by::<Enrolled>(7);
+    assert_eq!(
+        lamport.appended()[0].metadata.causation,
+        Some(Causation {
+            command: CommandName::new("Enroll").unwrap(),
+            id: Some(CommandId::new(1)),
+        })
+    );
 }
 
 #[laravel::test(app = one_attempt)]
