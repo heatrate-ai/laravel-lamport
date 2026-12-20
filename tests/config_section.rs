@@ -42,6 +42,7 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
                 max_payload_bytes: 65_536,
                 max_tags: 32,
             },
+            notify: true,
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -64,6 +65,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_COMMAND_BACKOFF", "2"),
         ("LAMPORT_MAX_PAYLOAD_BYTES", "1024"),
         ("LAMPORT_MAX_TAGS", "4"),
+        ("LAMPORT_NOTIFY", "false"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -82,6 +84,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
                 max_payload_bytes: 1024,
                 max_tags: 4,
             },
+            notify: false,
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {

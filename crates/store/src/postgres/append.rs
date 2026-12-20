@@ -11,12 +11,13 @@
 use std::fmt::Write as _;
 
 use lamport_core::{
-    Actor, Append, AppendId, Appended, CommandId, Condition, CorrelationId, Criterion, Decision, Earlier, Error,
-    Limits, Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
+    Actor, Append, AppendId, Appended, CommandId, Condition, ContextName, CorrelationId, Criterion, Decision, Earlier,
+    Error, Limits, Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
 };
 use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
 
+use super::listen::Channel;
 use super::read::matches;
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
@@ -29,14 +30,20 @@ type StoredRow = (String, String, String);
 /// The transaction locks the head row, so appends to a context take turns: positions are
 /// gap-free and become visible in order. Under the lock it reads the receipt of an earlier
 /// append by the same actor under the same identifier, checks the condition, asks `decide`, and
-/// writes what it is told in one statement.
+/// writes what it is told in one statement. With `notify`, that statement also notifies the
+/// events channel with the context's name, which PostgreSQL delivers once the append commits.
 ///
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
-pub(crate) async fn append(tables: &ContextTables, append: &Append, limits: Limits) -> Result<Appended> {
+pub(crate) async fn append(
+    tables: &ContextTables,
+    append: &Append,
+    limits: Limits,
+    notify: Option<&ContextName>,
+) -> Result<Appended> {
     connection(tables)?
-        .transaction(async |tx| Ok(decided(tx, tables, append, limits).await?))
+        .transaction(async |tx| Ok(decided(tx, tables, append, limits, notify).await?))
         .await
         .map_err(|error| error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error)))
 }
@@ -51,6 +58,7 @@ async fn decided(
     tables: &ContextTables,
     append: &Append,
     limits: Limits,
+    notify: Option<&ContextName>,
 ) -> Result<Appended> {
     let head = lock_head(tx, tables).await?;
     let earlier = match &append.id {
@@ -75,7 +83,7 @@ async fn decided(
     match decide(head, earlier, violated, append, limits)? {
         Decision::Repeat(appended) => Ok(appended),
         Decision::Accept(appended) => {
-            write(tables, append, appended, &laravel::now())?
+            write(tables, append, appended, &laravel::now(), notify)?
                 .within(tx)
                 .statement()
                 .await
@@ -198,12 +206,20 @@ fn violated(tables: &ContextTables, condition: &Condition) -> Statement {
 /// Returns the statement that writes an accepted append: the head moves to `appended.next`,
 /// the events and their tags are inserted from `appended.first` on, and so is the receipt.
 ///
+/// With `notify`, it notifies the events channel with that context's name.
+///
 /// # Errors
 ///
 /// Returns [`Error::Internal`] if a position does not fit a `bigint`.
 // ponytail: one statement holds at most 65,535 bound values, about 6,000 events of two tags;
 // split larger appends into several statements in the same transaction.
-fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &ZonedDateTime) -> Result<Statement> {
+fn write(
+    tables: &ContextTables,
+    append: &Append,
+    appended: Appended,
+    now: &ZonedDateTime,
+    notify: Option<&ContextName>,
+) -> Result<Statement> {
     let mut statement = Statement::default();
     let next = statement.integer(bigint_of(appended.next)?);
     let mut sql = format!(r#"WITH h AS (UPDATE "{}" SET next_position = {next})"#, tables.head);
@@ -267,7 +283,18 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
             tables.append_receipts
         );
     }
-    sql.push_str(" SELECT 1");
+    // ponytail: PostgreSQL commits notifying transactions one at a time, under one lock for the
+    // whole server, so appends to many contexts at once lose about a fifth of their throughput
+    // (16 writers on 16 contexts: 5,400 a second without, 4,350 with). Within one context, appends
+    // already take turns on its head, and lose 2 to 5 percent. `LAMPORT_NOTIFY=false` gives the
+    // throughput back, and workers then poll.
+    match notify {
+        Some(context) => {
+            let context = statement.text(context.as_str());
+            let _ = write!(sql, " SELECT pg_notify('{}', {context})", Channel::Events.name());
+        }
+        None => sql.push_str(" SELECT 1"),
+    }
     statement.sql = sql;
     Ok(statement)
 }
@@ -403,7 +430,7 @@ mod tests {
             next: Position::new(6),
         };
 
-        let statement = write(&tables(), &append, appended, &now()).unwrap();
+        let statement = write(&tables(), &append, appended, &now(), None).unwrap();
 
         assert_eq!(
             statement.sql,
@@ -457,7 +484,7 @@ mod tests {
             next: Position::new(1),
         };
 
-        let statement = write(&tables(), &append, appended, &now()).unwrap();
+        let statement = write(&tables(), &append, appended, &now(), None).unwrap();
 
         assert_eq!(
             statement.sql,

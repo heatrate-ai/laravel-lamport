@@ -156,7 +156,9 @@ fn build_store(config: &Lamport) -> Result<Store> {
             config.default_context
         )));
     }
-    Ok(engine(config)?.with_limits(config.limits))
+    Ok(engine(config)?
+        .with_limits(config.limits)
+        .with_notifications(config.notify))
 }
 
 /// Returns a store on the engine `config` chooses, after checking every declared context.

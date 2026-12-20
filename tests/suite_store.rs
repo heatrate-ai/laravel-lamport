@@ -15,6 +15,7 @@ mod events;
 mod metrics;
 mod model;
 mod names;
+mod notify;
 mod payloads;
 mod receipts;
 mod recorded_at;

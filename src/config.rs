@@ -178,6 +178,9 @@ pub struct Lamport {
     /// (`LAMPORT_MAX_TAGS`, by default 32). The logged context values kept with a durable command
     /// have the payload's limit too.
     pub limits: Limits,
+    /// Whether appends and durable command submissions on PostgreSQL notify the queue workers
+    /// that wait for them, when they commit (`LAMPORT_NOTIFY`, by default `true`).
+    pub notify: bool,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -212,6 +215,7 @@ impl Lamport {
                 env.get("LAMPORT_COMMAND_BACKOFF")
                     .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
             ),
+            notify: env.get("LAMPORT_NOTIFY").unwrap_or(true),
             limits: Limits {
                 max_payload_bytes: env.get("LAMPORT_MAX_PAYLOAD_BYTES").unwrap_or(limits.max_payload_bytes),
                 max_tags: env.get("LAMPORT_MAX_TAGS").unwrap_or(limits.max_tags),

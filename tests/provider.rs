@@ -139,6 +139,15 @@ async fn the_applications_store_has_the_configured_limits() {
     assert_eq!(app.resolve::<Store>().await.limits(), limits, "the fake");
 }
 
+/// On PostgreSQL, where the store notifies; the memory store has no one to notify.
+#[tokio::test]
+async fn the_applications_store_notifies_unless_turned_off() {
+    let store = |notify: &str| configure(&[("LAMPORT_STORE", "postgres"), ("LAMPORT_NOTIFY", notify)]).create();
+
+    assert!(store("true").resolve::<Store>().await.notifies());
+    assert!(!store("false").resolve::<Store>().await.notifies());
+}
+
 #[tokio::test]
 async fn boot_refuses_a_default_context_that_is_not_declared() {
     let app = configure(&[("LAMPORT_STORE", "memory")])
