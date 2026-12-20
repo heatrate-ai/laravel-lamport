@@ -6,19 +6,18 @@ Milestone 2: who did what *🎯 Next*
 
 Right now an event says what happened, but not who did it, and a good library API needs both.
 
-* **Event metadata**.
-  Every event carries who caused it, the request it came from, what led to it, and when it was
-  recorded.
-
-* **Command context**.
-  `decide` knows who's asking, so a command can turn away someone who shouldn't act.
-
-* **Command middleware**.
-  Authorization and logging in one place around `execute` and `submit`, instead of copied into
-  every handler.
+* **Who's asking**.
+  One route middleware hands Lamport the user that the application's authentication already
+  found. A command that decides on who's asking takes them as a field, like anything else it
+  decides on.
 
 * **Scoped idempotency keys**.
   A key belongs to whoever sent it.
+
+* **Event metadata**.
+  Every event carries who caused it, the request it came from, what led to it, and when it was
+  recorded, even when a worker ran the command later. With OpenTelemetry on, it carries its trace
+  too.
 
 * **Input limits**.
   A cap on payload size and on the number of tags per event.
