@@ -91,7 +91,7 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-`Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id, or `None` for a guest.
+`Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id, or `None` for a guest. The events of the request [record it](events.md#who-did-what), with the request's id.
 
 Keep `Record` after `Authenticate` in the list. If it comes first, it looks for the user before your guard has found them. On a route with a session, such as one in the `web` group, a user with a token is then recorded as a guest, with no error, and shares their idempotency keys with every other guest. On a route without a session, every request fails with `500`.
 
@@ -107,4 +107,5 @@ In a test, a request sent with `acting_as(&user)` is recorded as that user's.
 - [Events](events.md): define the events your application records.
 - [Commands](commands.md): decide on those events and append new ones.
 - [Testing](testing.md): test commands and the handlers that run them.
+- [Tracing](tracing.md): see commands in your traces, and the trace each event came from.
 - [Configuration](configuration.md): choose the store, and declare more contexts.

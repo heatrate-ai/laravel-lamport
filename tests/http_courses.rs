@@ -7,6 +7,7 @@ use lamport::testing::concurrently;
 use lamport::{ContextName, Position, Store, StoredEvent};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 
 use crate::support::database_url;
 use crate::workbench;
@@ -53,6 +54,8 @@ on_both_stores!(
     students_who_send_the_same_idempotency_key_each_get_their_own_subscription,
     an_event_records_the_request_id_the_response_carries,
     an_event_a_worker_appends_records_the_request_that_submitted_its_command,
+    the_history_says_who_did_what_and_when,
+    a_courses_history_is_for_students_and_its_own,
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
@@ -102,15 +105,22 @@ pub async fn subscribe(app: &Application, course: &str, student: &str) -> TestRe
 }
 
 /// Subscribes a student durably: the request carries an idempotency key.
-async fn subscribe_durably(app: &Application, course: &str, student: &str, key: &str) -> TestResponse {
+pub async fn subscribe_durably(app: &Application, course: &str, student: &str, key: &str) -> TestResponse {
     app.post(format!("/api/courses/{course}/subscriptions"))
         .token(token(student))
         .header("Idempotency-Key", key)
         .await
 }
 
+/// Asks for a course's history as a student.
+pub async fn history(app: &Application, course: &str) -> TestResponse {
+    app.get(format!("/api/courses/{course}/history"))
+        .token(token("ada"))
+        .await
+}
+
 /// Works the inbox as a worker does, until no command is left.
-async fn work(app: &Application) {
+pub async fn work(app: &Application) {
     app.command("lamport:work --stop-when-empty").await.assert_successful();
 }
 
@@ -441,4 +451,56 @@ async fn an_event_a_worker_appends_records_the_request_that_submitted_its_comman
     assert_eq!(by.correlation.unwrap().as_str(), given);
     assert_eq!(causation.command.as_str(), "Subscribe");
     assert_eq!(json!(causation.id.unwrap().value()), accepted.json()["command"]);
+}
+
+/// A subscription made in its request and one a worker carried out later both name their student,
+/// their request, and their command. Laravel exports no traces here, so no event has one.
+async fn the_history_says_who_did_what_and_when(app: Application) {
+    let at = |time: &str| app.travel_to(time.parse::<Timestamp>().unwrap());
+    at("2026-12-14T09:00:00Z");
+    let defined = define(&app, "rust-101", 2).await;
+    at("2026-12-14T09:01:00Z");
+    let direct = subscribe(&app, "rust-101", "ada").await;
+    at("2026-12-14T09:02:00Z");
+    let durable = subscribe_durably(&app, "rust-101", "grace", "key-1").await;
+    at("2026-12-14T09:05:00Z");
+    work(&app).await;
+
+    let history = history(&app, "rust-101").await;
+
+    let request = |response: &TestResponse| response.header("X-Request-Id").expect("an id").to_owned();
+    history.assert_ok().assert_exact_json(json!([
+        {
+            "event": "CourseDefined",
+            "actor": null,
+            "correlation": request(&defined),
+            "causation": { "command": "DefineCourse", "id": null },
+            "trace": null,
+            "recorded_at": "2026-12-14T09:00:00Z",
+        },
+        {
+            "event": "StudentSubscribed",
+            "actor": "ada",
+            "correlation": request(&direct),
+            "causation": { "command": "Subscribe", "id": null },
+            "trace": null,
+            "recorded_at": "2026-12-14T09:01:00Z",
+        },
+        {
+            "event": "StudentSubscribed",
+            "actor": "grace",
+            "correlation": request(&durable),
+            "causation": { "command": "Subscribe", "id": durable.json()["command"] },
+            "trace": null,
+            "recorded_at": "2026-12-14T09:05:00Z",
+        },
+    ]));
+}
+
+async fn a_courses_history_is_for_students_and_its_own(app: Application) {
+    define(&app, "rust-101", 2).await.assert_created();
+
+    app.get("/api/courses/rust-101/history").await.assert_unauthorized();
+    history(&app, "go-101").await.assert_ok().assert_exact_json(json!([]));
+    history(&app, &"x".repeat(300)).await.assert_status(422);
 }

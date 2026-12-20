@@ -49,3 +49,8 @@ Authorization: Bearer token-linus
 ### List the course's students: 200, once the queue worker has caught up
 GET {{host}}/api/courses/{{course}}/roster
 Accept: application/json
+
+### List what happened to the course, and who did it: 200, and 401 without a token
+GET {{host}}/api/courses/{{course}}/history
+Accept: application/json
+Authorization: Bearer token-ada

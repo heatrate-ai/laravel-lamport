@@ -10,7 +10,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Lamport's spans, such as `lamport.execute` and `lamport.append`, show in a trace where one command spent its time. Metrics show how the whole store behaves over time: how long appends take, how often commands conflict, how many durable commands wait, and how far each event processor is behind.
+A [trace](tracing.md) shows where one command spent its time. Metrics show how the whole store behaves over time: how long appends take, how often commands conflict, how many durable commands wait, and how far each event processor is behind.
 
 Lamport records them through the [`metrics`](https://docs.rs/metrics) crate, the standard facade most Rust exporters plug into. Your application chooses the exporter. Until it installs one, recording costs nothing.
 

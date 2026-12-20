@@ -44,7 +44,7 @@ required-features = ["database-postgres"]
 [[test]]
 name = "workbench"
 path = "tests/suite_workbench.rs"
-required-features = ["database-postgres"]
+required-features = ["database-postgres", "opentelemetry"]
 
 [[test]]
 name = "telemetry"

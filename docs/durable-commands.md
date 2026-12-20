@@ -11,6 +11,7 @@
     - [The `lamport:work` command](#the-lamport-work-command)
     - [Working from code](#working-from-code)
 - [How a command runs](#how-a-command-runs)
+    - [What a worker carries over](#what-a-worker-carries-over)
 - [Failed commands](#failed-commands)
 - [Dead letters](#dead-letters)
 - [The memory store](#the-memory-store)
@@ -186,6 +187,23 @@ The worker runs the command as `lamport::execute` would, and marks it done in th
 Keep the lease longer than a command takes to run. If a lease runs out while its worker is still running the command, another worker may claim it again; the first worker's attempt then rolls back, and the second one's stands.
 
 A command only decides which events to append, so running it again is safe. Work outside the store, such as sending an email, doesn't belong in a command: an attempt that rolls back can't take it back.
+
+<a name="what-a-worker-carries-over"></a>
+### What a worker carries over
+
+A worker runs a command on behalf of the request that submitted it. The inbox keeps these with the command, and each attempt has them again:
+
+- **The user**, so `lamport::actor()` returns who submitted the command, and its events are [recorded](events.md#who-did-what) as theirs.
+- **The request's id**, which its events record as their correlation.
+- **The values in Laravel's [context](https://laravel.com/rust/docs/context)** that your log lines carry, so the attempt's log lines carry them too.
+- **The request's trace**, with [tracing](tracing.md#durable-commands) on, which each attempt continues.
+
+The events also record the command's id in the inbox. When a client repeats a submission under the same key, the command keeps what the first request gave it.
+
+Hidden context values aren't carried over. A command that needs one takes it as a field.
+
+> [!WARNING]
+> The context values are stored in the commands table as JSON and stay there with the command. Put secrets in hidden context values instead, which are neither logged nor kept in the inbox.
 
 <a name="failed-commands"></a>
 ## Failed commands
