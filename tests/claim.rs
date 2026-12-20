@@ -265,7 +265,7 @@ mod slow {
             let mut submitted = BTreeSet::new();
             for n in 0..10 {
                 let key = AppendId::new(format!("req-{round}-{n}")).unwrap();
-                let command = NewCommand::from_command(&enroll(&format!("s{n}")), key).unwrap();
+                let command = NewCommand::from_command(&enroll(&format!("s{n}")), None, key).unwrap();
                 submitted.insert(store.submit(&context, &command).await.unwrap().id);
             }
             let workers: Vec<_> = (0..20)

@@ -95,7 +95,7 @@ mod slow {
         );
         assert_eq!(
             store
-                .receipt(&default(), &AppendId::new("req-1").unwrap())
+                .receipt(&default(), None, &AppendId::new("req-1").unwrap())
                 .await
                 .unwrap(),
             None,
@@ -126,8 +126,7 @@ mod slow {
                         &default(),
                         &Append {
                             events: vec![event("Enrolled", &[("student", "ada")])],
-                            condition: None,
-                            id: None,
+                            ..Append::default()
                         },
                     )
                     .await
@@ -158,8 +157,7 @@ mod slow {
                         &default(),
                         &Append {
                             events: vec![event("Enrolled", &[("student", "grace")])],
-                            condition: None,
-                            id: None,
+                            ..Append::default()
                         },
                     )
                     .await
@@ -256,11 +254,11 @@ mod slow {
         let store = Store::postgres([(context.clone(), tables.clone())]).unwrap();
         let append = |student: &'static str| Append {
             events: vec![event("Enrolled", &[("student", student)])],
-            condition: None,
-            id: None,
+            ..Append::default()
         };
         for student in ["ada", "grace"] {
-            let command = NewCommand::from_command(&enroll(student), AppendId::new(format!("req-{student}")).unwrap());
+            let command =
+                NewCommand::from_command(&enroll(student), None, AppendId::new(format!("req-{student}")).unwrap());
             store.submit(&context, &command.unwrap()).await.unwrap();
         }
         let lease = Duration::from_secs(30);

@@ -9,8 +9,7 @@ async fn clones_of_a_store_share_its_events() {
     let context = ContextName::default();
     let append = Append {
         events: vec![event("CourseDefined", &[("course", "c1")])],
-        condition: None,
-        id: None,
+        ..Append::default()
     };
 
     clone.append(&context, &append).await.unwrap();
@@ -35,8 +34,7 @@ async fn a_postgres_store_refuses_a_context_it_was_not_given() {
     assert_eq!(store.read(&courses, &[], Position::ZERO, None).await, expected);
     let append = Append {
         events: vec![event("A", &[])],
-        condition: None,
-        id: None,
+        ..Append::default()
     };
     assert_eq!(
         store.append(&courses, &append).await.map(|_| ()),
@@ -136,8 +134,7 @@ mod slow {
                 payload: Payload::from_json(r#"{"card":"4111-secret"}"#).unwrap(),
                 ..event("A", &[])
             }],
-            condition: None,
-            id: None,
+            ..Append::default()
         };
 
         let Err(Error::Storage(message)) = crate::support::postgres()

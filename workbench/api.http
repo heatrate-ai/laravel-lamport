@@ -2,6 +2,7 @@
 # VS Code does with the REST Client extension. Start the workbench with `cargo workbench start`.
 #
 # Send them from top to bottom. A course is defined once, so change @course to begin again.
+# A student subscribes with a token of their own: `token-` and their name.
 
 @host = http://127.0.0.1:8000
 @course = rust-101
@@ -16,27 +17,34 @@ Content-Type: application/json
 
 { "course": "{{course}}", "capacity": 2 }
 
-### Subscribe a student: 201, and 422 the second time
-POST {{host}}/api/courses/{{course}}/subscriptions
+### Define another course under a key: 201, however often it is sent
+POST {{host}}/api/courses
 Accept: application/json
 Content-Type: application/json
+Authorization: Bearer token-ada
+Idempotency-Key: {{course}}-advanced
 
-{ "student": "ada" }
+{ "course": "{{course}}-advanced", "capacity": 2 }
 
-### Subscribe a student in the background: 202, `pending` at first and `done` when sent again
+### Subscribe without a token: 401
 POST {{host}}/api/courses/{{course}}/subscriptions
 Accept: application/json
-Content-Type: application/json
+
+### Subscribe as a student: 201, and 422 the second time
+POST {{host}}/api/courses/{{course}}/subscriptions
+Accept: application/json
+Authorization: Bearer token-ada
+
+### Subscribe in the background: 202, `pending` at first and `done` when sent again
+POST {{host}}/api/courses/{{course}}/subscriptions
+Accept: application/json
+Authorization: Bearer token-grace
 Idempotency-Key: {{course}}-grace
-
-{ "student": "grace" }
 
 ### Once the one above is `done`, the course is full: 422
 POST {{host}}/api/courses/{{course}}/subscriptions
 Accept: application/json
-Content-Type: application/json
-
-{ "student": "linus" }
+Authorization: Bearer token-linus
 
 ### List the course's students: 200, once the queue worker has caught up
 GET {{host}}/api/courses/{{course}}/roster

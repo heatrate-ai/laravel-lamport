@@ -1,5 +1,5 @@
-//! The inbox of durable commands: submitting, once per idempotency key, and claiming under a
-//! lease.
+//! The inbox of durable commands: submitting, once per actor and idempotency key, and claiming
+//! under a lease.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,7 +12,7 @@
 use std::time::{Duration, SystemTime};
 
 use lamport_core::{
-    AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, DeadLetter, Error, Failure, NewCommand,
+    Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, DeadLetter, Error, Failure, NewCommand,
     Payload, Result, Submitted,
 };
 
@@ -21,16 +21,16 @@ use laravel::time::Timestamp;
 use super::ContextTables;
 use super::statement::{Statement, connection, storage};
 
-/// Submits `command` to the inbox in `tables`, once per idempotency key.
+/// Submits `command` to the inbox in `tables`, once per actor and idempotency key.
 ///
-/// The insert skips a key the inbox holds; a later statement then reads the row that holds it,
-/// since under `READ COMMITTED` a statement does not see a row a concurrent submission committed
-/// after the statement began, as the insert's skip may have waited for.
+/// The insert skips a key the inbox holds from the same actor; a later statement then reads the
+/// row that holds it, since under `READ COMMITTED` a statement does not see a row a concurrent
+/// submission committed after the statement began, as the insert's skip may have waited for.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] if the key was submitted before for another command (another name
-/// or payload), and [`Error::Storage`] if the database fails.
+/// Returns [`Error::Invalid`] if its actor submitted the key before for another command (another
+/// name or payload), and [`Error::Storage`] if the database fails.
 pub(crate) async fn submit(tables: &ContextTables, command: &NewCommand) -> Result<Submitted> {
     let connection = connection(tables)?;
     let inserted = insert(tables, command)
@@ -72,31 +72,35 @@ pub(crate) async fn submit(tables: &ContextTables, command: &NewCommand) -> Resu
 /// Builds the insert of `command` as pending, available now, unless its key is taken.
 fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
     let mut insert = Statement::default();
+    let actor = insert.optional_text(command.actor.as_ref().map(Actor::as_str));
     let key = insert.text(command.key.as_str());
     let name = insert.text(command.name.as_str());
     let payload = insert.text(command.payload.as_json());
     let now = insert.timestamp(laravel::now());
     insert.sql = format!(
-        r#"INSERT INTO "{}" (idempotency_key, name, payload, status, attempts, available_at, created_at, updated_at)
-           VALUES ({key}, {name}, {payload}::json, 'pending', 0, {now}, {now}, {now})
-           ON CONFLICT (idempotency_key) DO NOTHING
+        r#"INSERT INTO "{}"
+               (actor, idempotency_key, name, payload, status, attempts, available_at, created_at, updated_at)
+           VALUES ({actor}, {key}, {name}, {payload}::json, 'pending', 0, {now}, {now}, {now})
+           ON CONFLICT (actor, idempotency_key) DO NOTHING
            RETURNING id"#,
         tables.commands
     );
     insert
 }
 
-/// Builds the read of the command under `command`'s key: its id, its status, and whether it is
-/// the same command: the same name, and a payload of the same JSON value, whatever the order of
-/// its keys.
+/// Builds the read of the command under `command`'s actor and key.
+///
+/// It returns the id, the status, and whether it is the same command: the same name, and a payload
+/// of the same JSON value, whatever the order of its keys.
 fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
     let mut earlier = Statement::default();
+    let actor = earlier.is("actor", command.actor.as_ref().map(Actor::as_str));
     let key = earlier.text(command.key.as_str());
     let name = earlier.text(command.name.as_str());
     let payload = earlier.text(command.payload.as_json());
     earlier.sql = format!(
         r#"SELECT id, status, name = {name} AND payload::jsonb = {payload}::jsonb
-           FROM "{}" WHERE idempotency_key = {key}"#,
+           FROM "{}" WHERE {actor} AND idempotency_key = {key}"#,
         tables.commands
     );
     earlier

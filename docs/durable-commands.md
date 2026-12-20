@@ -76,19 +76,21 @@ A command whose fields no longer decode fails each attempt, with an error that n
 <a name="submitting-commands"></a>
 ## Submitting commands
 
-Submit a command with `lamport::submit`, under an idempotency key that names the request, such as the value of an `Idempotency-Key` header. This handler submits the subscription when the client sends a key, and runs it at once when it doesn't:
+Submit a command with `lamport::submit`, under an idempotency key that names the request, such as the value of an `Idempotency-Key` header. This handler subscribes the logged-in user. It submits the subscription when the client sends a key, and runs it at once when it doesn't:
 
 ```rust
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
+use crate::models::User;
+
 pub async fn subscribe(
+    Authenticated(user): Authenticated<User>,
     Params(course): Params<String>,
-    input: ValidRequest<NewSubscription>,
+    request: Request,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
-    let (input, request) = input.into_parts();
-    let command = Subscribe { course: course.clone(), student: input.student.clone() };
+    let student = user.id.to_string();
+    let command = Subscribe { course: course.clone(), student: student.clone() };
 
     if let Some(key) = request.header("idempotency-key") {
         let submitted = lamport::submit(command, key).await?;
@@ -101,11 +103,13 @@ pub async fn subscribe(
 
     lamport::execute(command).await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": student }))))
 }
 ```
 
-`submit` returns a `Submitted`, with the command's `id` in the inbox, its `status`, and whether the submission was `deduplicated`. The inbox keeps one command per key: the first submission stores it as `pending`; a repeat under the same key, such as a client's retry, stores nothing and is answered with the first command's id and its status now: `pending`, `done`, `rejected`, or `dead`. So a client can poll by repeating its request.
+`submit` returns a `Submitted`, with the command's `id` in the inbox, its `status`, and whether the submission was `deduplicated`. The inbox keeps one command for each key a user sends: the first submission stores it as `pending`; a repeat under the same key, such as a client's retry, stores nothing and is answered with the first command's id and its status now: `pending`, `done`, `rejected`, or `dead`. So a client can poll by repeating its request.
+
+Another user who sends the same key submits a command of their own, on routes with the [`Record` middleware](installation.md#recording-who-sends-a-request). Guests share their keys, so have their clients make up a [random key](commands.md#idempotency-keys) for each request.
 
 The command type must be registered with `add_command`, so that a worker can run what is submitted.
 
@@ -125,7 +129,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
-| `Invalid(error)` | The key broke the [rule for names](events.md#tags), or was submitted before for another command: another name or other field values | `422` |
+| `Invalid(error)` | The key broke the [rule for names](events.md#tags), or the same user submitted it before for another command: another name or other field values | `422` |
 | `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_command`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.

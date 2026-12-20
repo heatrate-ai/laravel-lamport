@@ -41,7 +41,7 @@ mod slow {
                                 marker,
                                 criteria: vec![tagged(&tags)],
                             }),
-                            id: None,
+                            ..Append::default()
                         };
                         store.append(&context, &append).await
                     })
@@ -104,8 +104,7 @@ mod slow {
                     laravel::task::spawn(async move {
                         let append = Append {
                             events: vec![event("A", &[])],
-                            condition: None,
-                            id: None,
+                            ..Append::default()
                         };
                         store.append(&context, &append).await
                     })

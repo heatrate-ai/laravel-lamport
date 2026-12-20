@@ -208,8 +208,7 @@ mod slow {
         let store = app.resolve::<Store>().await;
         let course = Append {
             events: Events::one(&defined("c1", 1)).into_new_events().unwrap(),
-            condition: None,
-            id: None,
+            ..Append::default()
         };
         store.append(&name, &course).await.unwrap();
 

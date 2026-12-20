@@ -1,8 +1,8 @@
 //! What becomes of an append, decided the same way by every engine.
 //!
-//! An engine locks the context, reads its head, the receipt of an earlier append under the same
-//! identifier, and whether stored events violate the condition. It then asks [`decide`] and
-//! writes what it is told. Keeping the rules here keeps the engines alike.
+//! An engine locks the context, reads its head, the receipt of an earlier append by the same actor
+//! under the same identifier, and whether stored events violate the condition. It then asks
+//! [`decide`] and writes what it is told. Keeping the rules here keeps the engines alike.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,18 +14,21 @@
 
 use crate::criteria::{Condition, Criterion};
 use crate::event::{Appended, NewEvent};
-use crate::names::{AppendId, Position};
+use crate::names::{Actor, AppendId, Position};
 use crate::{Error, Result};
 
 /// An append: events to add to a context, unless the condition fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Append {
     /// The events to add, in order.
     pub events: Vec<NewEvent>,
     /// What must hold for the events to be added. `None` adds them whatever was appended before.
     pub condition: Option<Condition>,
-    /// The identifier under which the append is made at most once. An append repeated under the
-    /// same identifier is answered with the positions the first one got.
+    /// Who makes the append, or `None` if it is anonymous.
+    pub actor: Option<Actor>,
+    /// The identifier under which the actor makes the append at most once. An append they repeat
+    /// under the same identifier is answered with the positions the first one got. Anonymous
+    /// appends share their identifiers, as if one actor made them all.
     pub id: Option<AppendId>,
 }
 
@@ -35,7 +38,8 @@ pub enum Decision {
     /// Store the append's events from `first` on, one position each, and its receipt if it has
     /// an identifier.
     Accept(Appended),
-    /// Store nothing: an append under the same identifier was made before and got these positions.
+    /// Store nothing: the actor made an append under the same identifier before, and it got these
+    /// positions.
     Repeat(Appended),
 }
 
@@ -49,7 +53,7 @@ impl Decision {
     }
 }
 
-/// An earlier append made under the same identifier as the one being decided.
+/// An earlier append by the same actor, under the same identifier as the one being decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Earlier {
     /// The positions the earlier append got.
@@ -72,7 +76,8 @@ pub struct Earlier {
 /// # Errors
 ///
 /// Returns [`Error::ConditionFailed`] if the condition fails, [`Error::Invalid`] if its marker
-/// is past the head or its identifier was used for other events, and [`Error::Internal`] if the positions would overflow.
+/// is past the head or its actor used the identifier before for other events, and [`Error::Internal`]
+/// if the positions would overflow.
 // ponytail: one append per decision; decide a batch here if group commit is added (Lamport's
 // append.rs).
 pub fn decide(head: Position, earlier: Option<Earlier>, violated_by_stored: bool, append: &Append) -> Result<Decision> {
@@ -143,6 +148,7 @@ mod tests {
                 criteria,
             }),
             id: id.map(|id| AppendId::new(id).unwrap()),
+            ..Append::default()
         }
     }
 

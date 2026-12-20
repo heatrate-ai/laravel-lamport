@@ -11,7 +11,9 @@
 use std::error::Error as StdError;
 use std::fmt;
 
-use lamport_core::{Append, AppendId, Appended, Condition, ContextName, Decider, Error, NewEvent, Position, Selection};
+use lamport_core::{
+    Actor, Append, AppendId, Appended, Condition, ContextName, Decider, Error, NewEvent, Position, Selection,
+};
 use lamport_store::Store;
 use laravel::http::StatusCode;
 
@@ -108,8 +110,8 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// that nothing the criteria select was appended since the read. A command deciding nothing
 /// appends nothing, unless it runs under a key, whose receipt is then kept.
 ///
-/// Under `key`, a run whose key already has a receipt is answered with its positions, without
-/// deciding: the key names one request, which runs once.
+/// Under `key`, a run whose `actor` already has a receipt for the key is answered with its
+/// positions, without deciding: the key names one request of that actor, which runs once.
 ///
 /// # Errors
 ///
@@ -123,13 +125,14 @@ pub async fn execute<C>(
     context: &ContextName,
     retries: u32,
     command: &C,
+    actor: Option<&Actor>,
     key: Option<&AppendId>,
 ) -> Result<Executed, CommandError<C::Rejection>>
 where
     C: Decider + Sync,
 {
     if let Some(key) = key
-        && let Some(appended) = store.receipt(context, key).await?
+        && let Some(appended) = store.receipt(context, actor, key).await?
     {
         return Ok(Executed {
             appended,
@@ -155,6 +158,7 @@ where
         let append = Append {
             events: decided,
             condition: Some(Condition { marker: head, criteria }),
+            actor: actor.cloned(),
             id: key.cloned(),
         };
         // ponytail: a run racing another under the same key that decided the same events gets
@@ -176,7 +180,7 @@ where
             // above: the key names one request, so its run answers this one.
             Err(error @ Error::Invalid(_)) => {
                 return match key {
-                    Some(key) => match store.receipt(context, key).await? {
+                    Some(key) => match store.receipt(context, actor, key).await? {
                         Some(appended) => Ok(Executed {
                             appended,
                             deduplicated: true,

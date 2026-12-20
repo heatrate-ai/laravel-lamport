@@ -7,9 +7,11 @@ use lamport::{LamportServiceProvider, RegistersCommands, RegistersProcessors};
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
+use crate::workbench::auth::Tokens;
 use crate::workbench::commands::{DefineCourse, Subscribe};
 use crate::workbench::processors::CourseRoster;
 
+pub mod auth;
 pub mod commands;
 pub mod console;
 pub mod events;
@@ -26,6 +28,7 @@ pub fn configure() -> ApplicationBuilder {
             providers.add(LamportServiceProvider);
         })
         .with_services(|app| {
+            app.instance(Tokens);
             app.lamport_commands().add::<DefineCourse>().add_command::<Subscribe>();
             app.lamport_processors().add(CourseRoster);
         })

@@ -4,7 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use crate::{AppendId, CommandName, Decider, Error, Payload, Result};
+use crate::{Actor, AppendId, CommandName, Decider, Error, Payload, Result};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -76,10 +76,13 @@ impl FromStr for CommandStatus {
     }
 }
 
-/// A command to submit to the inbox: its idempotency key, its name, and its JSON payload.
+/// A command to submit to the inbox: who sent it, its idempotency key, its name, and its payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewCommand {
-    /// The key that names the request; the inbox holds one command per key.
+    /// Who submits the command, or `None` for an anonymous request.
+    pub actor: Option<Actor>,
+    /// The key that names the request; the inbox holds one command per actor and key. Anonymous
+    /// requests share their keys, as if one actor sent them all.
     pub key: AppendId,
     /// The command's name, which the worker runs it by.
     pub name: CommandName,
@@ -88,14 +91,15 @@ pub struct NewCommand {
 }
 
 impl NewCommand {
-    /// Returns `command` as the inbox keeps it, under `key`.
+    /// Returns `command` as the inbox keeps it, submitted by `actor` under `key`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if its
     /// [`encode`](Command::encode) fails.
-    pub fn from_command<C: Command>(command: &C, key: AppendId) -> Result<Self> {
+    pub fn from_command<C: Command>(command: &C, actor: Option<Actor>, key: AppendId) -> Result<Self> {
         Ok(Self {
+            actor,
             key,
             name: CommandName::new(C::NAME)?,
             payload: command.encode()?,
@@ -220,6 +224,8 @@ pub struct DeadLetter {
 pub struct SubmittedCommand {
     /// The inbox's identifier for the command.
     pub id: CommandId,
+    /// Who submitted it, or `None` for an anonymous request.
+    pub actor: Option<Actor>,
     /// The idempotency key it was submitted under.
     pub key: AppendId,
     /// The command's name.

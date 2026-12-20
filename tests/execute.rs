@@ -6,7 +6,7 @@ use std::task::{Context, Poll, Waker};
 
 use lamport::config::Lamport;
 use lamport::{
-    Append, AppendId, Appended, CommandError, ContextName, Criterion, Decider, Error, Events, Executed,
+    Actor, Append, AppendId, Appended, CommandError, ContextName, Criterion, Decider, Error, Events, Executed,
     LamportServiceProvider, Position, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
@@ -31,8 +31,7 @@ fn in_memory() -> Application {
 async fn given(app: &Application, context: &str, events: Events) {
     let append = Append {
         events: events.into_new_events().unwrap(),
-        condition: None,
-        id: None,
+        ..Append::default()
     };
     let context = ContextName::new(context).unwrap();
     app.resolve::<Store>().await.append(&context, &append).await.unwrap();
@@ -94,8 +93,7 @@ impl Decider for Contended {
                 events: Events::one(&subscribed(&format!("other-{left}")))
                     .into_new_events()
                     .unwrap(),
-                condition: None,
-                id: None,
+                ..Append::default()
             };
             at_once(self.store.append(&ContextName::default(), &append)).unwrap();
         }
@@ -218,6 +216,33 @@ async fn a_run_under_a_used_idempotency_key_is_answered_with_the_first_positions
     );
 }
 
+/// Makes `actor` the sender of what the test does next, as `Record` does for a request.
+fn acting_as(actor: &str) {
+    laravel::context::add_hidden("lamport.actor", actor.to_owned());
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_key_another_actor_used_runs_the_command(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 5))).await;
+    let anonymous = lamport::execute(subscribe("s1")).idempotency_key("k1").await;
+    acting_as("7");
+    let first = lamport::execute(subscribe("s2")).idempotency_key("k1").await;
+    acting_as("8");
+    let other = lamport::execute(subscribe("s3")).idempotency_key("k1").await;
+    let again = lamport::execute(subscribe("s3")).idempotency_key("k1").await;
+
+    let executed = |first, next, deduplicated| {
+        Ok(Executed {
+            appended: positions(first, next),
+            deduplicated,
+        })
+    };
+    assert_eq!(anonymous, executed(1, 2, false));
+    assert_eq!(first, executed(2, 3, false));
+    assert_eq!(other, executed(3, 4, false));
+    assert_eq!(again, executed(3, 4, true));
+}
+
 #[laravel::test(app = in_memory)]
 async fn a_command_deciding_nothing_appends_nothing_and_is_kept_under_its_key(app: Application) {
     given(&app, "lamport", Events::one(&defined("c1", 1))).await;
@@ -270,6 +295,8 @@ struct Raced {
     subscribe: Subscribe,
     store: Store,
     racing: AtomicU32,
+    /// Who the racing run is made by.
+    by: Option<Actor>,
 }
 
 impl Decider for Raced {
@@ -291,8 +318,9 @@ impl Decider for Raced {
                 events: Events::one(&subscribed("s1-at-another-time"))
                     .into_new_events()
                     .unwrap(),
-                condition: None,
+                actor: self.by.clone(),
                 id: Some(AppendId::new("req-1").unwrap()),
+                ..Append::default()
             };
             at_once(self.store.append(&ContextName::default(), &append)).unwrap();
         }
@@ -300,16 +328,23 @@ impl Decider for Raced {
     }
 }
 
-#[laravel::test(app = in_memory)]
-async fn a_run_racing_another_under_its_key_is_answered_with_the_other_runs_positions(app: Application) {
-    given(&app, "lamport", Events::one(&defined("c1", 3))).await;
+/// Runs `Raced` under the key `req-1`, raced by a run of `by` under the same key.
+async fn raced_by(app: &Application, by: Option<&str>) -> Result<Executed, CommandError<Refused>> {
+    given(app, "lamport", Events::one(&defined("c1", 3))).await;
     let raced = Raced {
         subscribe: subscribe("s1"),
         store: (*app.resolve::<Store>().await).clone(),
         racing: AtomicU32::new(1),
+        by: by.map(|actor| Actor::new(actor).unwrap()),
     };
+    lamport::execute(raced).idempotency_key("req-1").await
+}
 
-    let executed = lamport::execute(raced).idempotency_key("req-1").await;
+#[laravel::test(app = in_memory)]
+async fn a_run_racing_another_under_its_key_is_answered_with_the_other_runs_positions(app: Application) {
+    acting_as("7");
+
+    let executed = raced_by(&app, Some("7")).await;
 
     assert_eq!(
         executed,
@@ -319,6 +354,22 @@ async fn a_run_racing_another_under_its_key_is_answered_with_the_other_runs_posi
         })
     );
     assert_eq!(head(&app, "lamport").await, 2, "the racing run appended nothing");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_run_racing_another_actors_under_one_key_appends_its_own_events(app: Application) {
+    acting_as("7");
+
+    let executed = raced_by(&app, Some("8")).await;
+
+    assert_eq!(
+        executed,
+        Ok(Executed {
+            appended: positions(2, 3),
+            deduplicated: false,
+        })
+    );
+    assert_eq!(head(&app, "lamport").await, 3);
 }
 
 #[laravel::test(app = in_memory)]

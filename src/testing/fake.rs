@@ -76,8 +76,7 @@ impl StoreFake {
             .unwrap_or_else(|error| panic!("a given event cannot be stored: {error}"));
         let append = Append {
             events,
-            condition: None,
-            id: None,
+            ..Append::default()
         };
         let appended = at_once(self.store.append(&self.context, &append))
             .unwrap_or_else(|error| panic!("the given events cannot be appended: {error}"));

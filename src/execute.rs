@@ -62,6 +62,9 @@ impl<C> Execution<C> {
     /// again. Receipts are kept for at least [`Lamport::receipt_window`], until the daily pruning
     /// after it; then the key runs the command again. A key breaking the rule for names fails the
     /// run as [`CommandError::Invalid`].
+    ///
+    /// A key belongs to the [`actor`](crate::actor()) who sends it, so no user is answered from
+    /// another's run. Anonymous requests share their keys, so ask guests for random ones.
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
@@ -90,7 +93,15 @@ where
         Box::pin(async move {
             let Running { config, context, store } = running(self.context).await?;
             let key = self.key.map(AppendId::new).transpose().map_err(CommandError::Invalid)?;
-            lamport_commands::execute(&store, &context, config.conflict_retries, &self.command, key.as_ref()).await
+            lamport_commands::execute(
+                &store,
+                &context,
+                config.conflict_retries,
+                &self.command,
+                crate::actor().as_ref(),
+                key.as_ref(),
+            )
+            .await
         })
     }
 }

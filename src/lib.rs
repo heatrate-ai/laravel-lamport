@@ -17,16 +17,20 @@
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 //! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 
+mod actor;
 pub mod config;
 mod console;
 mod execute;
 mod foundation;
+pub mod http;
 mod process;
 mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod work;
 
+#[doc(inline)]
+pub use actor::actor;
 #[doc(inline)]
 pub use execute::{Execution, execute};
 #[doc(inline)]
@@ -46,9 +50,9 @@ pub use lamport_core::failpoints;
 pub use lamport_core::metrics;
 #[doc(inline)]
 pub use lamport_core::{
-    Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus, Condition,
-    ContextName, Criterion, DeadLetter, Decider, Error, Event, EventName, Events, Failure, NewCommand, NewEvent,
-    Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
+    Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus,
+    Condition, ContextName, Criterion, DeadLetter, Decider, Error, Event, EventName, Events, Failure, NewCommand,
+    NewEvent, Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};

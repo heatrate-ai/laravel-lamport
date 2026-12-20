@@ -3,8 +3,8 @@
 mod slow {
     mod proptest {
         use lamport::{
-            Append, AppendId, Appended, Condition, ContextName, ContextTables, Criterion, EventName, NewEvent, Payload,
-            Position, Selection, Store, Tag,
+            Actor, Append, AppendId, Appended, Condition, ContextName, ContextTables, Criterion, EventName, NewEvent,
+            Payload, Position, Selection, Store, Tag,
         };
         use laravel::db;
         use laravel::testing::prelude::*;
@@ -27,6 +27,7 @@ mod slow {
             r#"{"s":"\u0000"}"#,
         ];
         const IDS: [&str; 2] = ["i1", "i2"];
+        const ACTORS: [&str; 2] = ["7", "8"];
 
         /// A tag as indexes into `KEYS` and `VALUES`.
         type TagSpec = (usize, usize);
@@ -41,6 +42,7 @@ mod slow {
                 events: Vec<EventSpec>,
                 /// How far before the head the marker is (`4` is one past the head), and the criteria.
                 condition: Option<(u64, Vec<CriterionSpec>)>,
+                actor: Option<usize>,
                 id: Option<usize>,
             },
             Read {
@@ -63,8 +65,9 @@ mod slow {
                     prop::collection::vec((0..3_usize, prop::collection::vec((0..2_usize, 0..2_usize), 0..3), 0..7_usize), 0..4),
                     prop::option::of((0..5_u64, prop::collection::vec(criterion(), 0..3))),
                     prop::option::of(0..2_usize),
+                    prop::option::of(0..2_usize),
                 )
-                    .prop_map(|(events, condition, id)| Op::Append { events, condition, id }),
+                    .prop_map(|(events, condition, actor, id)| Op::Append { events, condition, actor, id }),
                 2 => (prop::collection::vec(criterion(), 0..3), 0..8_u64, prop::option::of(0..4_usize))
                     .prop_map(|(criteria, from, limit)| Op::Read { criteria, from, limit }),
             ]
@@ -83,7 +86,12 @@ mod slow {
                 .collect()
         }
 
-        fn append(op_events: &[EventSpec], condition: Option<Condition>, id: Option<usize>) -> Append {
+        fn append(
+            op_events: &[EventSpec],
+            condition: Option<Condition>,
+            actor: Option<usize>,
+            id: Option<usize>,
+        ) -> Append {
             Append {
                 events: op_events
                     .iter()
@@ -97,6 +105,7 @@ mod slow {
                     })
                     .collect(),
                 condition,
+                actor: actor.map(|actor| Actor::new(ACTORS[actor]).unwrap()),
                 id: id.map(|id| AppendId::new(IDS[id]).unwrap()),
             }
         }
@@ -127,7 +136,12 @@ mod slow {
         ) -> Option<String> {
             for (index, op) in ops.iter().enumerate() {
                 match op {
-                    Op::Append { events, condition, id } => {
+                    Op::Append {
+                        events,
+                        condition,
+                        actor,
+                        id,
+                    } => {
                         let head = memory
                             .read(context, &[], Position::ZERO, Some(0))
                             .await
@@ -142,7 +156,7 @@ mod slow {
                             }),
                             criteria: criteria(specs),
                         });
-                        let append = append(events, condition, *id);
+                        let append = append(events, condition, *actor, *id);
                         let (left, right): (lamport::Result<Appended>, _) = (
                             memory.append(context, &append).await,
                             postgres.append(context, &append).await,

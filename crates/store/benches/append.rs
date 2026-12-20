@@ -83,7 +83,7 @@ fn append(entity: u64, marker: Option<Position>) -> Append {
                 tags: vec![tag],
             }],
         }),
-        id: None,
+        ..Append::default()
     }
 }
 

@@ -11,7 +11,8 @@
 use std::fmt::Write as _;
 
 use lamport_core::{
-    Append, AppendId, Appended, Condition, Criterion, Decision, Earlier, Error, NewEvent, Position, Result, Tag, decide,
+    Actor, Append, AppendId, Appended, Condition, Criterion, Decision, Earlier, Error, NewEvent, Position, Result, Tag,
+    decide,
 };
 use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
@@ -27,8 +28,8 @@ type StoredRow = (String, String, String);
 ///
 /// The transaction locks the head row, so appends to a context take turns: positions are
 /// gap-free and become visible in order. Under the lock it reads the receipt of an earlier
-/// append under the same identifier, checks the condition, asks `decide`, and writes what it
-/// is told in one statement.
+/// append by the same actor under the same identifier, checks the condition, asks `decide`, and
+/// writes what it is told in one statement.
 ///
 /// # Errors
 ///
@@ -48,7 +49,7 @@ pub(crate) async fn append(tables: &ContextTables, append: &Append) -> Result<Ap
 async fn decided(tx: &mut Transaction<'_>, tables: &ContextTables, append: &Append) -> Result<Appended> {
     let head = lock_head(tx, tables).await?;
     let earlier = match &append.id {
-        Some(id) => earlier(tx, tables, id, &append.events).await?,
+        Some(id) => earlier(tx, tables, append, id).await?,
         None => None,
     };
     // `decide` answers a repeat and refuses a marker past the head before it looks at the
@@ -103,13 +104,13 @@ async fn lock_head(tx: &mut Transaction<'_>, tables: &ContextTables) -> Result<P
     position(next)
 }
 
-/// Returns the positions the append under `id` got, while its receipt is kept.
+/// Returns the positions the append of `actor` under `id` got, while its receipt is kept.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails.
-pub(crate) async fn receipt(tables: &ContextTables, id: &AppendId) -> Result<Option<Appended>> {
-    receipt_statement(tables, id)
+pub(crate) async fn receipt(tables: &ContextTables, actor: Option<&Actor>, id: &AppendId) -> Result<Option<Appended>> {
+    receipt_statement(tables, actor, id)
         .on(&connection(tables)?)
         .select_one_as::<(i64, i64)>()
         .await
@@ -118,12 +119,13 @@ pub(crate) async fn receipt(tables: &ContextTables, id: &AppendId) -> Result<Opt
         .transpose()
 }
 
-/// Builds the read of the receipt under `id`: its first and next positions.
-fn receipt_statement(tables: &ContextTables, id: &AppendId) -> Statement {
+/// Builds the read of `actor`'s receipt under `id`: its first and next positions.
+fn receipt_statement(tables: &ContextTables, actor: Option<&Actor>, id: &AppendId) -> Statement {
     let mut receipt = Statement::default();
+    let actor = receipt.is("actor", actor.map(Actor::as_str));
     let placeholder = receipt.text(id.as_str());
     receipt.sql = format!(
-        r#"SELECT first_position, next_position FROM "{}" WHERE id = {placeholder}"#,
+        r#"SELECT first_position, next_position FROM "{}" WHERE {actor} AND append_id = {placeholder}"#,
         tables.append_receipts
     );
     receipt
@@ -141,7 +143,8 @@ fn appended(first: i64, next: i64) -> Result<Appended> {
     })
 }
 
-/// Returns the earlier append under `id`, if there was one, and whether it stored `events`.
+/// Returns the earlier append by the actor of `append` under `id`, if there was one, and whether
+/// it stored the same events.
 ///
 /// # Errors
 ///
@@ -149,10 +152,10 @@ fn appended(first: i64, next: i64) -> Result<Appended> {
 async fn earlier(
     tx: &mut Transaction<'_>,
     tables: &ContextTables,
+    append: &Append,
     id: &AppendId,
-    events: &[NewEvent],
 ) -> Result<Option<Earlier>> {
-    let Some((first, next)) = receipt_statement(tables, id)
+    let Some((first, next)) = receipt_statement(tables, append.actor.as_ref(), id)
         .within(tx)
         .select_one_as::<(i64, i64)>()
         .await
@@ -169,7 +172,7 @@ async fn earlier(
     let rows = stored.within(tx).select_as::<StoredRow>().await.map_err(storage)?;
     Ok(Some(Earlier {
         appended: appended(first, next)?,
-        same_events: same_events(&rows, events),
+        same_events: same_events(&rows, &append.events),
     }))
 }
 
@@ -245,12 +248,13 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
     }
 
     if let Some(id) = &append.id {
+        let actor = statement.optional_text(append.actor.as_ref().map(Actor::as_str));
         let id = statement.text(id.as_str());
         let first = statement.integer(bigint_of(appended.first)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
         let _ = write!(
             sql,
-            r#", r AS (INSERT INTO "{}" (id, first_position, next_position, written_at) VALUES ({id}, {first}, {next}, {at}))"#,
+            r#", r AS (INSERT INTO "{}" (actor, append_id, first_position, next_position, written_at) VALUES ({actor}, {id}, {first}, {next}, {at}))"#,
             tables.append_receipts
         );
     }
@@ -309,7 +313,7 @@ fn bigint_of(position: Position) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use lamport_core::{
-        Append, AppendId, Appended, Condition, ContextName, Criterion, NewEvent, Payload, Position, Tag,
+        Actor, Append, AppendId, Appended, Condition, ContextName, Criterion, NewEvent, Payload, Position, Tag,
     };
     use laravel::time::ZonedDateTime;
 
@@ -347,8 +351,9 @@ mod tests {
                 event("A", &[("course", "c1"), ("student", "s1")], r#"{"x":1}"#),
                 event("B", &[], "{}"),
             ],
-            condition: None,
+            actor: Some(Actor::new("7").unwrap()),
             id: Some(AppendId::new("cmd-1").unwrap()),
+            ..Append::default()
         };
         let appended = Appended {
             first: Position::new(4),
@@ -365,8 +370,8 @@ mod tests {
              ($7::bigint, $8::text, $9::text::json, $10::text::jsonb, $6::timestamptz)), \
              t AS (INSERT INTO \"billing_tags\" (key, value, position) VALUES \
              ($11::text, $12::text, $2::bigint), ($13::text, $14::text, $2::bigint) ON CONFLICT DO NOTHING), \
-             r AS (INSERT INTO \"billing_append_receipts\" (id, first_position, next_position, written_at) VALUES \
-             ($15::text, $16::bigint, $1::bigint, $6::timestamptz)) \
+             r AS (INSERT INTO \"billing_append_receipts\" (actor, append_id, first_position, next_position, written_at) VALUES \
+             ($15::text, $16::text, $17::bigint, $1::bigint, $6::timestamptz)) \
              SELECT 1"
         );
         assert_eq!(
@@ -386,6 +391,7 @@ mod tests {
                 text("c1"),
                 text("student"),
                 text("s1"),
+                text("7"),
                 text("cmd-1"),
                 Bind::Integer(4),
             ]
@@ -396,8 +402,7 @@ mod tests {
     fn an_append_without_tags_or_id_writes_only_the_head_and_events() {
         let append = Append {
             events: vec![event("B", &[], "{}")],
-            condition: None,
-            id: None,
+            ..Append::default()
         };
         let appended = Appended {
             first: Position::new(0),

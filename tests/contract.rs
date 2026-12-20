@@ -3,8 +3,8 @@
 //! The cases follow the store contract of the Lamport server's persistence layer.
 
 use lamport::{
-    Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload, Position,
-    Store, Tag,
+    Actor, Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload,
+    Position, Store, Tag,
 };
 
 use crate::support::{event, tagged};
@@ -43,6 +43,7 @@ on_every_engine!(
     an_append_made_again_under_its_id_is_answered_as_the_first_time,
     an_append_id_used_again_for_other_events_is_refused,
     the_receipt_of_an_append_gives_its_positions_in_its_context_only,
+    an_append_id_belongs_to_the_actor_who_used_it,
     an_empty_append_under_an_id_keeps_its_receipt_at_the_head,
     events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
     conditions_hold_on_what_was_appended_since_their_marker,
@@ -59,8 +60,7 @@ fn context() -> ContextName {
 fn plain(events: Vec<NewEvent>) -> Append {
     Append {
         events,
-        condition: None,
-        id: None,
+        ..Append::default()
     }
 }
 
@@ -71,7 +71,7 @@ fn guarded(marker: u64, criteria: Vec<Criterion>, events: Vec<NewEvent>) -> Appe
             marker: Position::new(marker),
             criteria,
         }),
-        id: None,
+        ..Append::default()
     }
 }
 
@@ -219,7 +219,7 @@ async fn an_append_made_again_under_its_id_is_answered_as_the_first_time(store: 
 async fn the_receipt_of_an_append_gives_its_positions_in_its_context_only(store: Store) {
     let id = AppendId::new("cmd-1").unwrap();
     let billing = ContextName::new("billing").unwrap();
-    assert_eq!(store.receipt(&context(), &id).await, Ok(None));
+    assert_eq!(store.receipt(&context(), None, &id).await, Ok(None));
     store.append(&context(), &plain(vec![event("A", &[])])).await.unwrap();
 
     let first = store
@@ -234,14 +234,54 @@ async fn the_receipt_of_an_append_gives_its_positions_in_its_context_only(store:
         .unwrap();
 
     assert_eq!(
-        store.receipt(&context(), &id).await,
+        store.receipt(&context(), None, &id).await,
         Ok(Some(Appended {
             first: Position::new(1),
             next: Position::new(3)
         }))
     );
-    assert_eq!(store.receipt(&context(), &id).await, Ok(Some(first)));
-    assert_eq!(store.receipt(&billing, &id).await, Ok(None));
+    assert_eq!(store.receipt(&context(), None, &id).await, Ok(Some(first)));
+    assert_eq!(store.receipt(&billing, None, &id).await, Ok(None));
+}
+
+/// The same append under the same identifier is another one when another actor makes it, and the
+/// anonymous appends share one scope.
+async fn an_append_id_belongs_to_the_actor_who_used_it(store: Store) {
+    let id = AppendId::new("cmd-1").unwrap();
+    let actors = [Some(Actor::new("7").unwrap()), Some(Actor::new("8").unwrap()), None];
+    let by = |actor: &Option<Actor>, name: &str| Append {
+        actor: actor.clone(),
+        id: Some(id.clone()),
+        ..plain(vec![event(name, &[])])
+    };
+
+    for (position, actor) in (0..).zip(&actors) {
+        assert_eq!(
+            store.receipt(&context(), actor.as_ref(), &id).await,
+            Ok(None),
+            "{actor:?} has not appended yet"
+        );
+        let first = store.append(&context(), &by(actor, "A")).await;
+        let again = store.append(&context(), &by(actor, "A")).await;
+        let other = store.append(&context(), &by(actor, "B")).await;
+
+        let appended = Appended {
+            first: Position::new(position),
+            next: Position::new(position + 1),
+        };
+        assert_eq!((first, again), (Ok(appended), Ok(appended)), "{actor:?}");
+        assert!(matches!(other, Err(Error::Invalid(_))), "{actor:?}: {other:?}");
+    }
+
+    for (position, actor) in (0..).zip(&actors) {
+        let receipt = store.receipt(&context(), actor.as_ref(), &id).await.unwrap();
+        assert_eq!(
+            receipt.map(|appended| appended.first),
+            Some(Position::new(position)),
+            "{actor:?}"
+        );
+    }
+    assert_eq!(head(&store).await, 3);
 }
 
 async fn an_empty_append_under_an_id_keeps_its_receipt_at_the_head(store: Store) {
@@ -264,7 +304,7 @@ async fn an_empty_append_under_an_id_keeps_its_receipt_at_the_head(store: Store)
         next: Position::new(1),
     };
     assert_eq!(empty, at_head);
-    assert_eq!(store.receipt(&context(), &id).await, Ok(Some(at_head)));
+    assert_eq!(store.receipt(&context(), None, &id).await, Ok(Some(at_head)));
     assert_eq!(head(&store).await, 1, "an empty append appends nothing");
 }
 

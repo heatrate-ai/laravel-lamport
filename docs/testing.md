@@ -65,27 +65,31 @@ The scenario also checks that each event the command appends is selected by the 
 In a test of the application, such as an HTTP test, call `fake` to swap the event store for an empty one in memory:
 
 ```rust
+use app::models::User;
 use lamport::testing::fake;
 use laravel::testing::prelude::*;
 
 #[laravel::test]
-async fn a_student_subscribes(app: Application) {
+async fn a_student_subscribes(app: Application) -> laravel::Result<()> {
     let lamport = fake(&app);
+    let user = User::factory().create().await?;
 
     app.post("/api/courses")
         .json(json!({ "course": "rust-101", "capacity": 2 }))
         .await
         .assert_created();
     app.post("/api/courses/rust-101/subscriptions")
-        .json(json!({ "student": "ada" }))
+        .acting_as(&user)
         .await
         .assert_created();
 
-    lamport.assert_appended_tagged("student", "ada");
+    lamport.assert_appended_tagged("student", &user.id.to_string());
+
+    Ok(())
 }
 ```
 
-The fake keeps events for the test alone and needs no database or migrations. Its assertions look at the default context only: events a command appends to [another context](commands.md#running-in-another-context) are kept, but not asserted on.
+The fake keeps events for the test alone and needs no tables of Lamport's. Its assertions look at the default context only: events a command appends to [another context](commands.md#running-in-another-context) are kept, but not asserted on.
 
 <a name="given-events"></a>
 ### Given events
@@ -114,7 +118,7 @@ Each returns the fake, so assertions chain. `appended()` returns the appended ev
 ```rust
 lamport
     .assert_appended_where::<CourseDefined>(|defined| defined.capacity == 2)
-    .assert_appended_tagged("student", "ada");
+    .assert_appended_tagged("student", &user.id.to_string());
 assert_eq!(lamport.appended().len(), 2);
 ```
 
@@ -125,20 +129,23 @@ The fake has an inbox too, so a route that submits a [durable command](durable-c
 
 ```rust
 #[laravel::test]
-async fn a_subscription_is_accepted_then_carried_out(app: Application) {
+async fn a_subscription_is_accepted_then_carried_out(app: Application) -> laravel::Result<()> {
     let lamport = fake(&app);
     lamport.given(Events::one(&CourseDefined { course: "rust-101".into(), capacity: 1 }));
+    let user = User::factory().create().await?;
 
     app.post("/api/courses/rust-101/subscriptions")
+        .acting_as(&user)
         .header("Idempotency-Key", "req-1")
-        .json(json!({ "student": "ada" }))
         .await
         .assert_accepted();
     lamport.assert_submitted_with_key::<Subscribe>("req-1");
 
     lamport.work().await;
 
-    lamport.assert_appended_tagged("student", "ada");
+    lamport.assert_appended_tagged("student", &user.id.to_string());
+
+    Ok(())
 }
 ```
 
@@ -179,8 +186,9 @@ A rule such as a course's capacity must hold when requests race. `concurrently` 
 ```rust
 use lamport::testing::concurrently;
 
-let responses = concurrently(["ada", "grace", "linus"].map(|student| {
-    app.post("/api/courses/rust-101/subscriptions").json(json!({ "student": student }))
+let users = User::factory().count(3).create().await?;
+let responses = concurrently(users.iter().map(|user| {
+    app.post("/api/courses/rust-101/subscriptions").acting_as(user)
 }))
 .await;
 
@@ -197,13 +205,15 @@ Queue workers run [event processors](processors.md) in the background. In a test
 
 ```rust
 app.post("/courses/rust-101/subscriptions")
-    .json(json!({ "student": "ada" }))
+    .acting_as(&user)
     .await
     .assert_created();
 
 lamport::testing::project::<CourseRoster>().await;
 
-app.get("/courses/rust-101/roster").await.assert_exact_json(json!(["ada"]));
+app.get("/courses/rust-101/roster")
+    .await
+    .assert_exact_json(json!([user.id.to_string()]));
 ```
 
 `project::<P>()` applies every event after the processor's checkpoint, however many there are, and returns its `Processed`. `replay::<P>()` empties the read model with the processor's `reset` and builds it again from the first event, as `lamport:replay` does. Both work on the application's store, the fake included, and panic if the processor is not registered or fails.

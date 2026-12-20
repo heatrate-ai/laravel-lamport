@@ -5,6 +5,7 @@
     - [Criteria](#criteria)
     - [Evolving the state](#evolving-the-state)
     - [Deciding](#deciding)
+    - [Deciding on who's asking](#deciding-on-whos-asking)
 - [Registering commands](#registering-commands)
 - [Running commands](#running-commands)
     - [Running in another context](#running-in-another-context)
@@ -136,6 +137,89 @@ fn evolve(&self, _defined: bool, _event: &StoredEvent) -> lamport::Result<bool> 
 
 `decide` doesn't read the database, the clock, or anything else: everything it decides on comes from the state. Give the command any outside values, such as the current time, as fields when you create it.
 
+<a name="deciding-on-whos-asking"></a>
+### Deciding on who's asking
+
+When the decision depends on the user, give the command a field for them. Suppose `CourseDefined` records its teacher's id in a `teacher: i64` field, and only that teacher may change the number of seats:
+
+```rust
+use lamport::{Criterion, Decider, Event, EventName, Events, StoredEvent, Tag};
+
+use crate::events::{CapacityChanged, CourseDefined};
+
+#[lamport::command]
+pub struct ChangeCapacity {
+    pub course: String,
+    pub capacity: u32,
+    pub by: i64,
+}
+
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum ChangeRefused {
+    #[error("there is no course {0}")]
+    NoCourse(String),
+    #[error("only the teacher of {0} can change its seats")]
+    NotTheTeacher(String),
+}
+
+impl Decider for ChangeCapacity {
+    const NAME: &'static str = "ChangeCapacity";
+    type State = Option<i64>;
+    type Rejection = ChangeRefused;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(vec![Criterion {
+            names: vec![EventName::new(CourseDefined::NAME)?],
+            tags: vec![Tag::new("course", &self.course)?],
+        }])
+    }
+
+    fn evolve(&self, teacher: Option<i64>, event: &StoredEvent) -> lamport::Result<Option<i64>> {
+        Ok(event.decode::<CourseDefined>()?.map(|defined| defined.teacher).or(teacher))
+    }
+
+    fn decide(&self, teacher: &Option<i64>) -> Result<Events, ChangeRefused> {
+        match teacher {
+            None => Err(ChangeRefused::NoCourse(self.course.clone())),
+            Some(teacher) if *teacher != self.by => Err(ChangeRefused::NotTheTeacher(self.course.clone())),
+            Some(_) => Ok(Events::one(&CapacityChanged {
+                course: self.course.clone(),
+                capacity: self.capacity,
+            })),
+        }
+    }
+}
+```
+
+Fill the field from your guard, never from the request's body, where a client can write anyone's id. A rejection is answered with `422`. To answer this one with `403`, match on it:
+
+```rust
+use lamport::CommandError;
+use laravel::prelude::*;
+
+pub async fn change_capacity(
+    Authenticated(user): Authenticated<User>,
+    Params(course): Params<String>,
+    Valid(input): Valid<NewCapacity>,
+) -> laravel::Result<StatusCode> {
+    let command = ChangeCapacity { course, capacity: input.capacity, by: user.id };
+
+    match lamport::execute(command).await {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(CommandError::Rejected(refused @ ChangeRefused::NotTheTeacher(_))) => {
+            laravel::abort!(403, "{refused}")
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+```
+
+A [durable command](durable-commands.md) stores the field with the others, so the worker decides on the user who submitted it. In a test, set the field to whichever user you need.
+
+A rule that needs no events, such as "only teachers define courses", belongs in a policy, which the handler checks before it runs the command. The authorization guide of Laravel for Rust describes them.
+
+Don't decide on `lamport::actor()`. It is untyped text, there to keep [idempotency keys](#idempotency-keys) apart, and it is `None` on a route that doesn't record its user.
+
 <a name="registering-commands"></a>
 ## Registering commands
 
@@ -163,17 +247,20 @@ Run a command with `lamport::execute`, from a handler or anywhere else inside th
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
+use crate::models::User;
+
 pub async fn subscribe(
+    Authenticated(user): Authenticated<User>,
     Params(course): Params<String>,
-    Valid(input): Valid<NewSubscription>,
 ) -> laravel::Result<(StatusCode, Json<Value>)> {
+    let student = user.id.to_string();
     lamport::execute(Subscribe {
         course: course.clone(),
-        student: input.student.clone(),
+        student: student.clone(),
     })
     .await?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": input.student }))))
+    Ok((StatusCode::CREATED, Json(json!({ "course": course, "student": student }))))
 }
 ```
 
@@ -200,6 +287,10 @@ lamport::execute(command).idempotency_key(key).await?;
 ```
 
 The first run under a key leaves a receipt, even if the command decided nothing. A later run under the same key is answered from the receipt, with the same positions, without running the command again, and `executed.deduplicated` is `true`. A run that was rejected leaves no receipt, so a retry after a rejection decides again. A retry that races the original, while it is still running, is answered from the original's receipt too. Receipts are kept for at least the [receipt window](configuration.md#append-receipts), until the daily pruning after it.
+
+A key belongs to the user who sends it, so two users who send the same key each run their own command. Lamport knows the user on routes with the [`Record` middleware](installation.md#recording-who-sends-a-request).
+
+Guests share their keys, because Lamport can't tell them apart: a guest who sends a key another guest has used gets that guest's answer, and their own command doesn't run. Have their clients make up a random key for each request, such as a UUID, and not a guessable one, such as an email address or a counter.
 
 <a name="running-now-or-later"></a>
 ### Running now or later
