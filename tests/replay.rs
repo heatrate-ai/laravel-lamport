@@ -7,7 +7,7 @@ mod slow {
     use laravel::testing::prelude::*;
 
     use crate::process::slow::{
-        Broken, Roster, advanced, append, checkpoints, insert, named, panicking_and_roster, read_models, roster,
+        Broken, Roster, advanced, append, checkpoints, insert, named, panicking_and_roster, read_models, roster, seats,
         student, students, with,
     };
 
@@ -114,6 +114,22 @@ mod slow {
             .assert_error_output_contains("Replayed `Roster`: 2 events applied, up to position 2.");
 
         assert_eq!(students("roster").await, ["ada", "bob"]);
+    }
+
+    #[laravel::test(app = seats)]
+    async fn lamport_replay_says_how_many_events_it_parked(app: Application) {
+        read_models().await;
+        append(
+            &app,
+            "lamport",
+            &[("Enrolled", "ada"), ("Enrolled", "bob"), ("Enrolled", "bob")],
+        )
+        .await;
+
+        app.command("lamport:replay Seats")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Replayed `Seats`: 1 event applied and 2 parked, up to position 3.");
     }
 
     #[laravel::test(app = stubborn)]

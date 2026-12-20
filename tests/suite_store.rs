@@ -5,6 +5,7 @@
     reason = "tests and their helpers panic on failure by design"
 )]
 
+#[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 
 mod concurrency;

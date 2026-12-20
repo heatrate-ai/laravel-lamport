@@ -9,7 +9,7 @@ use lamport::{
 };
 use laravel::testing::prelude::*;
 
-use crate::support::event;
+use crate::support::{event, logging};
 
 /// The read models of the test's processors: the students each one saw, by processor.
 #[derive(Default)]
@@ -190,6 +190,7 @@ fn advanced(processor: &str, from: u64, to: u64, applied: usize) -> Processed {
             from: Position::new(from),
             to: Position::new(to),
             applied,
+            parked: 0,
         },
     }
 }
@@ -246,6 +247,66 @@ async fn a_panic_in_a_processor_fails_it_alone(app: Application) {
     assert_eq!(processed[2], advanced("Roster", 0, 1, 1));
 }
 
+/// Keeps the enrolled students, parking by student, but fails on `bob`.
+struct Seats;
+
+impl lamport::Processor for Seats {
+    const NAME: &'static str = "Seats";
+    const PARK_BY: Option<&'static str> = Some("student");
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+        assert!(event.tags[0].value.as_str() != "bob", "bob does not fit");
+        see(Self::NAME, event).await
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+fn parking() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.instance(Seen::default());
+            app.lamport_processors().add(Seats);
+        })
+        .create()
+}
+
+#[laravel::test(app = parking)]
+async fn on_the_memory_store_a_processor_parks_an_event_it_panics_on_and_goes_on(app: Application) {
+    let logged = logging();
+    enroll(&app, &["ada", "bob", "cy", "bob"]).await;
+
+    let processed = lamport::process().await.unwrap();
+
+    assert_eq!(
+        processed[0].progress,
+        Progress::Advanced {
+            from: Position::ZERO,
+            to: Position::new(4),
+            applied: 2,
+            parked: 2
+        }
+    );
+    assert_eq!(seen(&app, "Seats").await, ["ada", "cy"]);
+    assert_eq!(
+        logged.lines(),
+        [
+            "an event processor failed to apply an event and parked it processor=Seats position=1 error=it panicked: bob does not fit"
+        ]
+    );
+}
+
 /// The first event of a context: `ada`'s enrollment.
 async fn one_event(store: &Store) -> (ContextName, ProcessorName) {
     let context = ContextName::default();
@@ -290,7 +351,7 @@ async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
             from: Position::ZERO,
             to: Position::new(1),
             applied: 1,
-            parked: 0,
+            parked: Vec::new(),
             head: Position::new(1)
         })
     );
@@ -339,7 +400,7 @@ async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_th
             from: Position::ZERO,
             to: Position::new(1),
             applied: 1,
-            parked: 0,
+            parked: Vec::new(),
             head: Position::new(1)
         }),
         "the processor starts over"
@@ -369,7 +430,7 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
             from: Position::new(1),
             to: Position::new(1),
             applied: 0,
-            parked: 0,
+            parked: Vec::new(),
             head: Position::new(1)
         })
     );

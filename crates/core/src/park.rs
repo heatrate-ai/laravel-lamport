@@ -207,7 +207,7 @@ impl<E> Walked<E> {
     /// read `head`.
     #[must_use]
     pub fn batch(self, from: Position, to: Position, head: Position) -> Batch<E> {
-        let (applied, parked) = (self.applied, self.parked.len());
+        let (applied, parked) = (self.applied, self.parked);
         match self.stopped {
             None => Batch::Applied {
                 from,

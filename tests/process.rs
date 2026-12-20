@@ -11,7 +11,7 @@ pub mod slow {
     use laravel::foundation::ApplicationBuilder;
     use laravel::testing::prelude::*;
 
-    use crate::support::{configure, event};
+    use crate::support::{configure, event, logging};
 
     /// The student an event is tagged with.
     pub fn student(event: &StoredEvent) -> String {
@@ -107,6 +107,32 @@ pub mod slow {
         }
     }
 
+    /// Keeps a roster in `broken`, parking by student, but fails on `bob` after writing.
+    pub struct Seats;
+
+    impl Processor for Seats {
+        const NAME: &'static str = "Seats";
+        const PARK_BY: Option<&'static str> = Some("student");
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            let student = student(event);
+            insert("broken", student.clone()).await?;
+            if student == "bob" {
+                return Err(laravel::Error::msg("bob does not fit"));
+            }
+            Ok(())
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            db::query!("DELETE FROM broken").statement().await?;
+            Ok(())
+        }
+    }
+
     /// Keeps the students charged in the `billing` context, in `ledger`.
     struct Ledger;
 
@@ -157,6 +183,13 @@ pub mod slow {
     pub fn panicking_and_roster() -> Application {
         with(|processors| {
             processors.add(Panicking).add(Roster);
+        })
+        .create()
+    }
+
+    pub fn seats() -> Application {
+        with(|processors| {
+            processors.add(Seats);
         })
         .create()
     }
@@ -229,6 +262,7 @@ pub mod slow {
                 from: Position::new(from),
                 to: Position::new(to),
                 applied,
+                parked: 0,
             },
         }
     }
@@ -329,6 +363,90 @@ pub mod slow {
         );
     }
 
+    /// `Seats`'s run from `from` to `to`.
+    pub fn parked(from: u64, to: u64, applied: usize, parked: usize) -> Processed {
+        Processed {
+            processor: ProcessorName::new("Seats").unwrap(),
+            progress: Progress::Advanced {
+                from: Position::new(from),
+                to: Position::new(to),
+                applied,
+                parked,
+            },
+        }
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_processor_that_parks_goes_on_past_a_failing_event_and_logs_it_once(app: Application) {
+        read_models().await;
+        let logged = logging();
+        append(
+            &app,
+            "lamport",
+            &[
+                ("Enrolled", "ada"),
+                ("Enrolled", "bob"),
+                ("Enrolled", "bob"),
+                ("Enrolled", "cy"),
+            ],
+        )
+        .await;
+
+        let processed = lamport::process().await.unwrap();
+        let again = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(0, 4, 2, 2)]);
+        assert_eq!(again, [parked(4, 4, 0, 0)]);
+        assert_eq!(students("broken").await, ["ada", "cy"], "bob's row is undone");
+        assert_eq!(
+            logged.lines(),
+            [
+                r"an event processor failed to apply an event and parked it processor=Seats position=1 error=bob does not fit"
+            ],
+            "once, though the batch was applied twice, and in no span"
+        );
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_run_goes_on_after_a_full_batch_of_parked_events(app: Application) {
+        read_models().await;
+        let mut events = vec![("Enrolled", "bob"); 100];
+        events.push(("Enrolled", "cy"));
+        append(&app, "lamport", &events).await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(0, 101, 1, 100)]);
+    }
+
+    #[laravel::test(app = seats)]
+    async fn an_event_without_the_tag_fails_the_processor_while_anything_is_parked(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+        app.resolve::<Store>()
+            .await
+            .append(
+                &ContextName::default(),
+                &Append {
+                    events: vec![event("Enrolled", &[])],
+                    ..Append::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(
+            processed[0].progress,
+            Progress::Failed {
+                error: "the event at position 2 has no `student` tag, so it waits until nothing is parked".to_owned()
+            }
+        );
+        assert_eq!(students("broken").await, ["ada"], "what came before it is kept");
+        assert_eq!(checkpoints("lamport_checkpoints").await, [("Seats".to_owned(), 2)]);
+    }
+
     #[laravel::test(app = ledger)]
     async fn a_processor_reads_its_own_context(app: Application) {
         read_models().await;
@@ -418,7 +536,7 @@ pub mod slow {
                     from: Position::ZERO,
                     to: Position::ZERO,
                     applied: 0,
-                    parked: 0,
+                    parked: Vec::new(),
                     head: Position::ZERO
                 })
             );

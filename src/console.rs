@@ -179,10 +179,17 @@ async fn replay(
         Replayed::Rewound(processed) => processed.progress,
     };
     match progress {
-        Progress::Advanced { to, applied, .. } => {
+        Progress::Advanced {
+            to, applied, parked, ..
+        } => {
+            let events = if applied == 1 { "event" } else { "events" };
+            let parked = if parked == 0 {
+                String::new()
+            } else {
+                format!(" and {parked} parked")
+            };
             console.success(format!(
-                "Replayed `{processor}`: {applied} events applied, up to position {}.",
-                to.value()
+                "Replayed `{processor}`: {applied} {events} applied{parked}, up to position {to}."
             ));
             Ok(0)
         }

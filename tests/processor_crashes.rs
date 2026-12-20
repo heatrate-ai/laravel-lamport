@@ -12,8 +12,8 @@ mod slow {
     mod serial {
         use fail::FailScenario;
         use lamport::{
-            Append, Batch, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Position,
-            Processed, Processor, ProcessorName, Progress, RegistersProcessors, Store, StoredEvent, TagKey,
+            Append, Batch, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Parked, Position,
+            Processed, Processor, ProcessorName, Progress, RegistersProcessors, Store, StoredEvent, TagKey, TagValue,
         };
         use laravel::db::{self, AssertSqlSafe};
         use laravel::testing::prelude::*;
@@ -167,6 +167,7 @@ mod slow {
                     from: Position::new(from),
                     to: Position::new(to),
                     applied,
+                    parked: 0,
                 },
             }]
         }
@@ -282,7 +283,11 @@ mod slow {
                     from: Position::ZERO,
                     to: Position::new(2),
                     applied: 1,
-                    parked: 1,
+                    parked: vec![Parked {
+                        position: Position::ZERO,
+                        values: vec![TagValue::new("s0").unwrap()],
+                        error: Some("s0 does not fit".to_owned()),
+                    }],
                     head: Position::new(2)
                 }
             );

@@ -4,9 +4,21 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use lamport::{Append, Batch, ContextName, Position, ProcessorName, Store, TagKey};
+use lamport::{Append, Batch, ContextName, ProcessorName, Store, TagKey};
 
 use crate::support::event;
+
+/// How a batch went, with how many events it parked.
+#[derive(Debug, PartialEq, Eq)]
+struct Went {
+    from: u64,
+    to: u64,
+    applied: usize,
+    parked: usize,
+    head: u64,
+    /// Why the processor stopped partway, if it did.
+    stopped: Option<String>,
+}
 
 /// Applies the context's events in batches, parking by `course`, and fails at some of them.
 struct Roster<'s> {
@@ -28,8 +40,9 @@ impl<'s> Roster<'s> {
         }
     }
 
-    async fn batch(&self, limit: usize) -> Batch<String> {
-        self.store
+    async fn batch(&self, limit: usize) -> Went {
+        let batch = self
+            .store
             .process(
                 &ContextName::default(),
                 &ProcessorName::new(self.name).unwrap(),
@@ -48,7 +61,39 @@ impl<'s> Roster<'s> {
                 },
             )
             .await
-            .unwrap()
+            .unwrap();
+        match batch {
+            Batch::Applied {
+                from,
+                to,
+                applied,
+                parked,
+                head,
+            } => Went {
+                from: from.value(),
+                to: to.value(),
+                applied,
+                parked: parked.len(),
+                head: head.value(),
+                stopped: None,
+            },
+            Batch::Stopped {
+                from,
+                to,
+                applied,
+                parked,
+                head,
+                error,
+            } => Went {
+                from: from.value(),
+                to: to.value(),
+                applied,
+                parked: parked.len(),
+                head: head.value(),
+                stopped: Some(error.unwrap_or_else(|| "no tag".to_owned())),
+            },
+            Batch::Busy | Batch::Failed(_) => panic!("a processor that parks was {batch:?}"),
+        }
     }
 
     fn applied(&self) -> Vec<u64> {
@@ -77,13 +122,14 @@ async fn append(store: &Store, events: &[&[&str]]) {
         .unwrap();
 }
 
-fn advanced(from: u64, to: u64, applied: usize, parked: usize, head: u64) -> Batch<String> {
-    Batch::Applied {
-        from: Position::new(from),
-        to: Position::new(to),
+fn advanced(from: u64, to: u64, applied: usize, parked: usize, head: u64) -> Went {
+    Went {
+        from,
+        to,
         applied,
         parked,
-        head: Position::new(head),
+        head,
+        stopped: None,
     }
 }
 
@@ -118,13 +164,9 @@ async fn a_full_batch_moves_past_the_events_it_parked(store: &Store) {
 async fn an_event_without_the_tag_stops_the_processor_while_anything_is_parked(store: &Store) {
     append(store, &[&[], &["rust"], &["go"], &[], &["go"]]).await;
     let roster = Roster::new(store, [1]);
-    let stopped = |from, applied, parked| Batch::Stopped {
-        from: Position::new(from),
-        to: Position::new(3),
-        applied,
-        parked,
-        head: Position::new(5),
-        error: None,
+    let stopped = |from, applied, parked| Went {
+        stopped: Some("no tag".to_owned()),
+        ..advanced(from, 3, applied, parked, 5)
     };
 
     let first = roster.batch(10).await;
@@ -145,13 +187,9 @@ async fn an_event_without_the_tag_that_fails_stops_the_processor_there(store: &S
 
     assert_eq!(
         stopped,
-        Batch::Stopped {
-            from: Position::ZERO,
-            to: Position::new(1),
-            applied: 1,
-            parked: 0,
-            head: Position::new(3),
-            error: Some("1 does not fit".to_owned())
+        Went {
+            stopped: Some("1 does not fit".to_owned()),
+            ..advanced(0, 1, 1, 0, 3)
         }
     );
     assert_eq!(healed, advanced(1, 3, 2, 0, 3));
@@ -168,13 +206,9 @@ async fn the_hundred_and_first_failure_stops_the_processor_and_a_waiting_event_d
     let second = roster.batch(60).await;
     let third = roster.batch(60).await;
 
-    let stopped = |from, parked| Batch::Stopped {
-        from: Position::new(from),
-        to: Position::new(101),
-        applied: 0,
-        parked,
-        head: Position::new(102),
-        error: Some("101 does not fit".to_owned()),
+    let stopped = |from, parked| Went {
+        stopped: Some("101 does not fit".to_owned()),
+        ..advanced(from, 101, 0, parked, 102)
     };
     assert_eq!(first, advanced(0, 60, 0, 60, 102));
     assert_eq!(second, stopped(60, 41), "a hundred failed, and one waits");
@@ -286,12 +320,8 @@ mod postgres {
 
             assert!(
                 matches!(
-                    batch,
-                    Batch::Applied {
-                        applied: 2,
-                        parked: 4,
-                        ..
-                    }
+                    &batch,
+                    Batch::Applied { applied: 2, parked, .. } if parked.len() == 4
                 ),
                 "{batch:?}"
             );
