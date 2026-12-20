@@ -14,6 +14,7 @@
 
 use crate::criteria::{Condition, Criterion};
 use crate::event::{Appended, NewEvent};
+use crate::limits::Limits;
 use crate::metadata::Metadata;
 use crate::names::{AppendId, Position};
 use crate::{Error, Result};
@@ -68,22 +69,29 @@ pub struct Earlier {
 /// Decides an append to a context whose next position is `head`.
 ///
 /// `earlier` describes an earlier append under the append's identifier, if there was one. An
-/// engine finds its events at the earlier positions. `violated_by_stored` says whether stored events violate the condition; the engine
-/// need not ask the database when the condition's criteria select everything, as the head alone
-/// answers that.
+/// engine finds its events at the earlier positions. `violated_by_stored` says whether stored
+/// events violate the condition; the engine need not ask the database when the condition's
+/// criteria select everything, as the head alone answers that.
 ///
 /// The rules apply in order: a repeated identifier is answered with the earlier positions, even
-/// if the condition fails by now, and refused if the earlier append had other events; a marker past the head is refused; a violated condition fails
-/// the append; otherwise the events get the positions from `head` on.
+/// if the condition fails or the events are over `limits` by now, and refused if the earlier
+/// append had other events; an event over `limits` is refused; a marker past the head is refused;
+/// a violated condition fails the append; otherwise the events get the positions from `head` on.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ConditionFailed`] if the condition fails, [`Error::Invalid`] if its marker
-/// is past the head or its actor used the identifier before for other events, and [`Error::Internal`]
-/// if the positions would overflow.
+/// is past the head, an event is over `limits`, or its actor used the identifier before for other
+/// events, and [`Error::Internal`] if the positions would overflow.
 // ponytail: one append per decision; decide a batch here if group commit is added (Lamport's
 // append.rs).
-pub fn decide(head: Position, earlier: Option<Earlier>, violated_by_stored: bool, append: &Append) -> Result<Decision> {
+pub fn decide(
+    head: Position,
+    earlier: Option<Earlier>,
+    violated_by_stored: bool,
+    append: &Append,
+    limits: Limits,
+) -> Result<Decision> {
     if let Some(earlier) = earlier {
         if !earlier.same_events {
             let id = append.id.as_ref().map_or("", AppendId::as_str);
@@ -93,6 +101,7 @@ pub fn decide(head: Position, earlier: Option<Earlier>, violated_by_stored: bool
         }
         return Ok(Decision::Repeat(earlier.appended));
     }
+    limits.check(&append.events)?;
     if let Some(Condition { marker, criteria }) = &append.condition {
         if *marker > head {
             return Err(Error::Invalid(format!(
@@ -124,6 +133,7 @@ mod tests {
     use crate::Error;
     use crate::criteria::{Condition, Criterion};
     use crate::event::{Appended, NewEvent, Payload};
+    use crate::limits::Limits;
     use crate::names::{AppendId, EventName, Position, Tag};
 
     const HEAD: Position = Position::new(10);
@@ -165,11 +175,17 @@ mod tests {
     #[test]
     fn the_events_of_an_append_get_consecutive_positions_from_the_head() {
         assert_eq!(
-            decide(HEAD, None, false, &append(None, None)),
+            decide(HEAD, None, false, &append(None, None), Limits::default()),
             Ok(Decision::Accept(appended(10, 13)))
         );
         assert_eq!(
-            decide(HEAD, None, false, &append(Some((10, by_course())), None)),
+            decide(
+                HEAD,
+                None,
+                false,
+                &append(Some((10, by_course())), None),
+                Limits::default()
+            ),
             Ok(Decision::Accept(appended(10, 13)))
         );
     }
@@ -177,7 +193,13 @@ mod tests {
     #[test]
     fn a_violated_condition_fails_the_append() {
         assert_eq!(
-            decide(HEAD, None, true, &append(Some((4, by_course())), None)),
+            decide(
+                HEAD,
+                None,
+                true,
+                &append(Some((4, by_course())), None),
+                Limits::default()
+            ),
             Err(Error::ConditionFailed)
         );
     }
@@ -185,7 +207,13 @@ mod tests {
     #[test]
     fn a_marker_past_the_head_is_refused() {
         assert_eq!(
-            decide(HEAD, None, false, &append(Some((11, by_course())), None)),
+            decide(
+                HEAD,
+                None,
+                false,
+                &append(Some((11, by_course())), None),
+                Limits::default()
+            ),
             Err(Error::Invalid(
                 "the condition's marker 11 is past the head 10".to_owned()
             ))
@@ -200,7 +228,13 @@ mod tests {
             same_events: true,
         };
         assert_eq!(
-            decide(HEAD, Some(earlier), true, &append(Some((4, by_course())), Some("a1"))),
+            decide(
+                HEAD,
+                Some(earlier),
+                true,
+                &append(Some((4, by_course())), Some("a1")),
+                Limits::default()
+            ),
             Ok(Decision::Repeat(first))
         );
     }
@@ -212,7 +246,7 @@ mod tests {
             same_events: false,
         };
         assert_eq!(
-            decide(HEAD, Some(earlier), false, &append(None, Some("a1"))),
+            decide(HEAD, Some(earlier), false, &append(None, Some("a1")), Limits::default()),
             Err(Error::Invalid(
                 "the append id a1 was used before for other events".to_owned()
             ))
@@ -223,19 +257,37 @@ mod tests {
     fn a_condition_selecting_everything_fails_once_anything_was_appended_since_its_marker() {
         let everything = || Some((9, vec![Criterion::default()]));
         assert_eq!(
-            decide(HEAD, None, false, &append(everything(), None)),
+            decide(HEAD, None, false, &append(everything(), None), Limits::default()),
             Err(Error::ConditionFailed)
         );
         assert_eq!(
-            decide(Position::new(9), None, false, &append(everything(), None)),
+            decide(
+                Position::new(9),
+                None,
+                false,
+                &append(everything(), None),
+                Limits::default()
+            ),
             Ok(Decision::Accept(appended(9, 12)))
         );
         assert_eq!(
-            decide(HEAD, None, false, &append(Some((10, Vec::new())), None)),
+            decide(
+                HEAD,
+                None,
+                false,
+                &append(Some((10, Vec::new())), None),
+                Limits::default()
+            ),
             Ok(Decision::Accept(appended(10, 13)))
         );
         assert_eq!(
-            decide(HEAD, None, false, &append(Some((9, Vec::new())), None)),
+            decide(
+                HEAD,
+                None,
+                false,
+                &append(Some((9, Vec::new())), None),
+                Limits::default()
+            ),
             Err(Error::ConditionFailed)
         );
     }
@@ -243,7 +295,7 @@ mod tests {
     #[test]
     fn positions_that_would_overflow_are_an_internal_error() {
         assert!(matches!(
-            decide(Position::new(u64::MAX - 1), None, false, &append(None, None)),
+            decide(Position::new(u64::MAX - 1), None, false, &append(None, None), Limits::default()),
             Err(Error::Internal(message)) if message.ends_with("positions past u64::MAX")
         ));
     }

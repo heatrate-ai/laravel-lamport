@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use lamport_commands::Worked;
-use lamport_core::{Append, ContextName, Decider, Event, Events, Position, StoredEvent, SubmittedCommand};
+use lamport_core::{Append, ContextName, Decider, Event, Events, Limits, Position, StoredEvent, SubmittedCommand};
 use lamport_store::Store;
 use laravel::Application;
 
@@ -16,7 +16,8 @@ use crate::config::Lamport;
 /// Every command the application runs afterwards, from a handler or with
 /// [`RunsCommands::lamport_command`](super::RunsCommands::lamport_command), reads and appends
 /// in memory. Other applications keep their stores. Call it before the requests or commands
-/// that use the store. The assertions look at the application's default context.
+/// that use the store. The fake has the [limits](Limits) the application configures. The
+/// assertions look at the application's default context.
 ///
 /// # Examples
 ///
@@ -34,15 +35,15 @@ use crate::config::Lamport;
 /// Panics if the configured default context has a name that breaks the rule for names.
 #[must_use = "the fake's assertions are made through the handle"]
 pub fn fake(app: &Application) -> StoreFake {
-    let store = Store::memory().__with_clock(crate::foundation::laravel_clock);
+    let config = app.config().get::<Lamport>();
+    let store = Store::memory()
+        .__with_clock(crate::foundation::laravel_clock)
+        .with_limits(config.map_or_else(Limits::default, |config| config.limits));
     app.swap(store.clone());
-    let context = app
-        .config()
-        .get::<Lamport>()
-        .map_or_else(ContextName::default, |config| {
-            ContextName::new(config.default_context.as_str())
-                .unwrap_or_else(|error| panic!("the default context cannot be faked: {error}"))
-        });
+    let context = config.map_or_else(ContextName::default, |config| {
+        ContextName::new(config.default_context.as_str())
+            .unwrap_or_else(|error| panic!("the default context cannot be faked: {error}"))
+    });
     StoreFake {
         app: app.clone(),
         store,

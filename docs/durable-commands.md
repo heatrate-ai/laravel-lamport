@@ -130,7 +130,7 @@ lamport::submit(ChargeInvoice { invoice }, key).context("billing").await?;
 
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
-| `Invalid(error)` | The key broke the [rule for names](events.md#tags), or the same user submitted it before for another command: another name or other field values | `422` |
+| `Invalid(error)` | The key broke the [rule for names](events.md#tags), the command's payload or its [logged context values](#what-a-worker-carries-over) are over the [input limit](configuration.md#input-limits), or the same user submitted the key before for another command: another name or other field values | `422` |
 | `Failed(error)` | The store failed, the command didn't encode or isn't registered with `add_command`, the context isn't declared, or the submission was awaited outside the application | `500` |
 
 A `SubmitError` converts into `laravel::Error` with that status, so `?` in a handler answers the client, as in `{"message": "invalid input: the idempotency key req-1 was submitted before for another command"}`.
@@ -195,7 +195,7 @@ A worker runs a command on behalf of the request that submitted it. The inbox ke
 
 - **The user**, so `lamport::actor()` returns who submitted the command, and its events are [recorded](events.md#who-did-what) as theirs.
 - **The request's id**, which its events record as their correlation.
-- **The values in Laravel's [context](https://laravel.com/rust/docs/context)** that your log lines carry, so the attempt's log lines carry them too.
+- **The values in Laravel's [context](https://laravel.com/rust/docs/context)** that your log lines carry, so the attempt's log lines carry them too. They have an [input limit](configuration.md#input-limits).
 - **The request's trace**, with [tracing](tracing.md#durable-commands) on, which each attempt continues.
 
 The events also record the command's id in the inbox. When a client repeats a submission under the same key, the command keeps what the first request gave it.

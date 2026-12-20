@@ -26,6 +26,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use lamport_core::Limits;
 use laravel::config::Env;
 
 /// The context commands use unless they name another.
@@ -169,6 +170,11 @@ pub struct Lamport {
     /// How long a durable command waits after its first failed attempt before it runs again;
     /// each later failure doubles the wait (`LAMPORT_COMMAND_BACKOFF`, in seconds, by default 10).
     pub command_backoff: Duration,
+    /// How large an event or a durable command may be: the longest payload, in bytes of its JSON
+    /// (`LAMPORT_MAX_PAYLOAD_BYTES`, by default 65536), and the most tags of one event
+    /// (`LAMPORT_MAX_TAGS`, by default 32). The logged context values kept with a durable command
+    /// have the payload's limit too.
+    pub limits: Limits,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -187,6 +193,7 @@ impl Lamport {
         let days = env
             .get::<u64>("LAMPORT_RECEIPT_WINDOW")
             .unwrap_or(DEFAULT_RECEIPT_WINDOW_DAYS);
+        let limits = Limits::default();
         Self {
             store: env.get("LAMPORT_STORE").unwrap_or(StoreKind::Postgres),
             conflict_retries: env.get("LAMPORT_CONFLICT_RETRIES").unwrap_or(DEFAULT_CONFLICT_RETRIES),
@@ -202,6 +209,10 @@ impl Lamport {
                 env.get("LAMPORT_COMMAND_BACKOFF")
                     .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
             ),
+            limits: Limits {
+                max_payload_bytes: env.get("LAMPORT_MAX_PAYLOAD_BYTES").unwrap_or(limits.max_payload_bytes),
+                max_tags: env.get("LAMPORT_MAX_TAGS").unwrap_or(limits.max_tags),
+            },
             contexts: BTreeMap::from([(default_context.clone(), tables)]),
             default_context,
         }

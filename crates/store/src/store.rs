@@ -5,12 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-#[cfg(feature = "database-postgres")]
-use lamport_core::Error;
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS};
 use lamport_core::{
-    Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter,
-    Failure, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
+    Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
+    Failure, Limits, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
     SubmittedCommand,
 };
 
@@ -34,6 +32,7 @@ pub struct Store {
     engine: Engine,
     /// The clock the memory engine's times come from; the PostgreSQL engine reads Laravel's.
     clock: fn() -> SystemTime,
+    limits: Limits,
 }
 
 impl Store {
@@ -43,6 +42,7 @@ impl Store {
         Self {
             engine: Engine::Memory(Arc::default()),
             clock: SystemTime::now,
+            limits: Limits::default(),
         }
     }
 
@@ -56,6 +56,22 @@ impl Store {
     pub fn __with_clock(mut self, clock: fn() -> SystemTime) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Returns the store with `limits` on what it keeps in one event or durable command.
+    ///
+    /// Without this call, a store has the [default limits](Limits::default). Lamport's provider
+    /// gives the application's store the configured ones.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Returns the limits on what the store keeps in one event or durable command.
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Returns the commands submitted to `context` of a memory store, for the test helpers;
@@ -122,6 +138,7 @@ impl Store {
         Ok(Self {
             engine: Engine::Postgres(Arc::new(configured)),
             clock: SystemTime::now,
+            limits: Limits::default(),
         })
     }
 
@@ -165,7 +182,9 @@ impl Store {
     ///
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
-    /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head.
+    /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head, an event is
+    /// over the store's [limits](Store::limits), or the actor used the identifier before for other
+    /// events.
     ///
     /// # Panics
     ///
@@ -175,9 +194,9 @@ impl Store {
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         let started = Instant::now();
         let appended = match &self.engine {
-            Engine::Memory(engine) => engine.append(context, append, (self.clock)()),
+            Engine::Memory(engine) => engine.append(context, append, self.limits, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
+            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append, self.limits).await,
         };
         let outcome = match &appended {
             Ok(_) => "appended",
@@ -226,10 +245,15 @@ impl Store {
     /// Laravel's clock. A later one of theirs under the same key stores nothing and is answered
     /// with the first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
     ///
+    /// A command whose payload, or whose logged context values, are over the store's
+    /// [limit](Store::limits) is refused before the inbox is read, even under a key submitted
+    /// before.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the actor submitted the key
-    /// before for another command (another name, or a payload of another JSON value),
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the command's payload or its
+    /// logged context values are over the limit, or if the actor submitted the key before for
+    /// another command (another name, or a payload of another JSON value), and
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics
@@ -238,6 +262,7 @@ impl Store {
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.submit", skip_all, fields(context = %context, command = %command.name))]
     pub async fn submit(&self, context: &ContextName, command: &NewCommand) -> Result<Submitted> {
+        self.limits.__check_command(command)?;
         match &self.engine {
             Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
             #[cfg(feature = "database-postgres")]

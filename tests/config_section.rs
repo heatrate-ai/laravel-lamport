@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use lamport::Limits;
 use lamport::config::{ContextConfig, Lamport, StoreKind};
 use laravel::config::Env;
 
@@ -36,6 +37,10 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
             command_lease: Duration::from_secs(60),
             command_max_attempts: 5,
             command_backoff: Duration::from_secs(10),
+            limits: Limits {
+                max_payload_bytes: 65_536,
+                max_tags: 32,
+            },
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -55,6 +60,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_COMMAND_LEASE", "300"),
         ("LAMPORT_COMMAND_MAX_ATTEMPTS", "8"),
         ("LAMPORT_COMMAND_BACKOFF", "2"),
+        ("LAMPORT_MAX_PAYLOAD_BYTES", "1024"),
+        ("LAMPORT_MAX_TAGS", "4"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -69,6 +76,10 @@ fn the_environment_sets_the_store_and_the_default_context() {
             command_lease: Duration::from_secs(300),
             command_max_attempts: 8,
             command_backoff: Duration::from_secs(2),
+            limits: Limits {
+                max_payload_bytes: 1024,
+                max_tags: 4,
+            },
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {

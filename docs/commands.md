@@ -315,7 +315,7 @@ Use `execute` when the client acts on the answer, such as a refusal it shows the
 | Variant | Meaning | HTTP status |
 | --- | --- | --- |
 | `Rejected(rejection)` | `decide` refused | `422` |
-| `Invalid(error)` | The command's criteria, its events, or its idempotency key broke the [rule for names](events.md#tags), such as a tag value with a control character | `422` |
+| `Invalid(error)` | The command's criteria, its events, or its idempotency key broke the [rule for names](events.md#tags), such as a tag value with a control character, or an event is over the [input limits](configuration.md#input-limits) | `422` |
 | `Conflict { attempts }` | Other appends changed the selected events on every run | `409` |
 | `Failed(error)` | The store failed, a stored event didn't decode, the context isn't declared, or the run was awaited outside the application | `500` |
 

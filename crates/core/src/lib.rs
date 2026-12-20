@@ -21,6 +21,7 @@ mod event;
 pub mod failpoints;
 mod fields;
 mod inbox;
+mod limits;
 mod memory;
 mod memory_inbox;
 mod metadata;
@@ -44,6 +45,7 @@ pub mod __private {
 pub use inbox::{
     Attempted, Claimed, Command, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };
+pub use limits::Limits;
 pub use memory::{MemoryEngine, Selection};
 pub use metadata::{Causation, Metadata, TraceContext, TraceParent};
 pub use names::{

@@ -90,7 +90,7 @@ pub struct StudentSubscribed {
 
 Tag what a command may need to find the event by, usually the identifiers of the things it concerns. A tag isn't a copy of the field for queries: the payload still holds every field.
 
-Names, tag keys, and tag values are never empty, hold at most 255 bytes, and contain no control characters. Names and keys are checked when the event compiles. A tag value is checked when a command appends the event, and a value that breaks the rule fails the command.
+Names, tag keys, and tag values are never empty, hold at most 255 bytes, and contain no control characters. Names and keys are checked when the event compiles. A tag value is checked when a command appends the event, and a value that breaks the rule fails the command. So does an event with more than 32 tags, or a payload over 64 KiB, unless you change the [input limits](configuration.md#input-limits).
 
 <a name="field-types"></a>
 ### Field types

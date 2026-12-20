@@ -89,7 +89,7 @@ async fn a_student_subscribes(app: Application) -> laravel::Result<()> {
 }
 ```
 
-The fake keeps events for the test alone and needs no tables of Lamport's. Its assertions look at the default context only: events a command appends to [another context](commands.md#running-in-another-context) are kept, but not asserted on.
+The fake keeps events for the test alone and needs no tables of Lamport's. Its assertions look at the default context only: events a command appends to [another context](commands.md#running-in-another-context) are kept, but not asserted on. The fake has your application's [input limits](configuration.md#input-limits), so it refuses the same events.
 
 <a name="given-events"></a>
 ### Given events
