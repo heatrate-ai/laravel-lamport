@@ -20,5 +20,5 @@ mod status;
 pub use parked::{ParkedEvents, measure, parked, retry_parked};
 pub use processor::Processor;
 pub use registry::{Processors, RegistersProcessors};
-pub use run::{Processed, Progress, Replayed, catch_up, process, replay};
+pub use run::{Processed, Progress, Replayed, catch_up, process, process_reading, replay};
 pub use status::{ProcessorState, processors};

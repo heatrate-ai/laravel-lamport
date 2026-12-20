@@ -63,7 +63,7 @@ required-features = ["database-postgres"]
 
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
-database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
+database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres", "dep:futures-util"]
 ## The OpenTelemetry trace of each event, which durable commands continue. It turns on the feature
 ## of the same name of `laravel-rust`, which exports the traces.
 opentelemetry = ["lamport_store/opentelemetry", "laravel/opentelemetry"]

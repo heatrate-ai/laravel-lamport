@@ -34,6 +34,21 @@ pub async fn process() -> Result<Vec<Processed>, Error> {
     Ok(lamport_processors::process(&store, &processors, &context).await)
 }
 
+/// Runs the registered processors that read one of `contexts`, as [`process`] runs them all.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] outside an application's context, and [`Error::Invalid`]
+/// without Lamport's config.
+#[cfg(feature = "database-postgres")]
+pub(crate) async fn process_reading(contexts: &std::collections::BTreeSet<String>) -> Result<Vec<Processed>, Error> {
+    let Running { context, store, .. } = running(None).await?;
+    let processors = laravel::container::resolve::<Processors>()
+        .await
+        .map_err(|error| Error::Internal(format!("the processor registry: {error}")))?;
+    Ok(lamport_processors::process_reading(&store, &processors, &context, |reads| contexts.contains(reads)).await)
+}
+
 /// Empties the read model of the processor named `name` and builds it again from the first
 /// event, and returns how it went.
 ///

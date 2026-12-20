@@ -27,7 +27,8 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// each one is, and `lamport:parked` and `lamport:retry-parked`, for the events a processor parked. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
 /// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
-/// as often. Boot fails if the config is not usable: a context or table name
+/// as often. A tick named `lamport:wake` runs them as soon as an append or a submission commits,
+/// unless [`Lamport::notify`] is off. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
 /// declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
 /// the `postgres` store without the `database-postgres` feature. It also fails if two registered
@@ -67,13 +68,21 @@ impl ServiceProvider for LamportServiceProvider {
                 .name(console::MEASURE_TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
-            // ponytail: ticks poll every three seconds; LISTEN/NOTIFY if processors' latency
-            // matters.
             app.ticks()
                 .every(3.seconds(), console::process_tick)
                 .name(console::PROCESS_TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
+            // Without notifications, nothing would wake it.
+            #[cfg(feature = "database-postgres")]
+            if app.config().section::<Lamport>().notify {
+                app.singleton(|_: Container| async { Ok(crate::wake::Wakes::default()) });
+                // Each run waits for notifications, so the next one starts at once.
+                app.ticks()
+                    .every(std::time::Duration::from_millis(1), crate::wake::tick)
+                    .name(crate::wake::TICK)
+                    .when(Host::is_worker);
+            }
         }
         // Binds the registries even in an application that registers no commands or processors.
         app.lamport_commands();

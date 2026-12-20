@@ -148,6 +148,15 @@ async fn the_applications_store_notifies_unless_turned_off() {
     assert!(!store("false").resolve::<Store>().await.notifies());
 }
 
+/// Nothing would wake the tick that waits for notifications, so there is none.
+#[tokio::test]
+#[should_panic(expected = "no tick is named `lamport:wake`")]
+async fn without_notifications_queue_workers_have_no_wake_tick() {
+    let app = configure(&[("LAMPORT_STORE", "postgres"), ("LAMPORT_NOTIFY", "false")]).create();
+
+    let _ = app.tick("lamport:wake").await;
+}
+
 #[tokio::test]
 async fn boot_refuses_a_default_context_that_is_not_declared() {
     let app = configure(&[("LAMPORT_STORE", "memory")])

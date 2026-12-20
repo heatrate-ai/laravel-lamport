@@ -91,8 +91,25 @@ pub enum Replayed {
 /// A processor that names a tag to [`PARK_BY`](crate::Processor::PARK_BY) parks an event it fails to
 /// apply and goes on. Each such failure is logged.
 pub async fn process(store: &Store, processors: &Processors, default: &ContextName) -> Vec<Processed> {
+    process_reading(store, processors, default, |_| true).await
+}
+
+/// Runs the processors in `processors` that read a context `reads` accepts, as [`process`] runs
+/// them all.
+///
+/// `reads` gets the name of the context each processor reads: its own, or `default`. Queue
+/// workers run the processors of the contexts an append woke this way.
+pub async fn process_reading(
+    store: &Store,
+    processors: &Processors,
+    default: &ContextName,
+    reads: impl Fn(&str) -> bool,
+) -> Vec<Processed> {
     let mut processed = Vec::new();
     for (name, context, processor) in processors.entries() {
+        if !reads(context.unwrap_or(default.as_str())) {
+            continue;
+        }
         let progress = match run(store, name, context, default, processor).await {
             Ok(ran) => ran.progress(),
             Err(error) => Progress::Failed {

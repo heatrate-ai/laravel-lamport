@@ -99,10 +99,17 @@ impl std::error::Error for InvalidStoreKind {}
 ///
 /// The names are checked when the application boots, against the rule for table names: a
 /// lowercase letter or an underscore first, then lowercase letters, digits, and underscores.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output leaves out [`listen_url`](ContextConfig::listen_url), which can hold a
+/// password.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContextConfig {
     /// The connection, or `None` for the application's default connection.
     pub connection: Option<String>,
+    /// The PostgreSQL URL that queue workers listen on for the context's notifications, instead
+    /// of the connection's writer: for a connection that goes through a pooler in transaction
+    /// mode, where listening doesn't work, a URL of the database server itself.
+    pub listen_url: Option<String>,
     /// The table of events.
     pub events_table: String,
     /// The table of each event's tags.
@@ -121,6 +128,23 @@ pub struct ContextConfig {
     pub parked_table: String,
 }
 
+impl fmt::Debug for ContextConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContextConfig")
+            .field("connection", &self.connection)
+            .field("listen_url", &self.listen_url.as_ref().map(|_| "<set>"))
+            .field("events_table", &self.events_table)
+            .field("tags_table", &self.tags_table)
+            .field("append_receipts_table", &self.append_receipts_table)
+            .field("head_table", &self.head_table)
+            .field("commands_table", &self.commands_table)
+            .field("dead_letters_table", &self.dead_letters_table)
+            .field("checkpoints_table", &self.checkpoints_table)
+            .field("parked_table", &self.parked_table)
+            .finish()
+    }
+}
+
 impl ContextConfig {
     /// Reads a context's settings from the variables starting with `prefix`, such as
     /// `<prefix>EVENTS_TABLE`, over the default names `<context>_events` and so on.
@@ -131,6 +155,7 @@ impl ContextConfig {
         };
         Self {
             connection: env.get(&format!("{prefix}CONNECTION")),
+            listen_url: env.get(&format!("{prefix}LISTEN_URL")),
             events_table: table("EVENTS_TABLE", "events"),
             tags_table: table("TAGS_TABLE", "tags"),
             append_receipts_table: table("APPEND_RECEIPTS_TABLE", "append_receipts"),

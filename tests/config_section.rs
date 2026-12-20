@@ -13,6 +13,7 @@ const DAY: Duration = Duration::from_hours(24);
 fn defaults(context: &str) -> ContextConfig {
     ContextConfig {
         connection: None,
+        listen_url: None,
         events_table: format!("{context}_events"),
         tags_table: format!("{context}_tags"),
         append_receipts_table: format!("{context}_append_receipts"),
@@ -106,6 +107,7 @@ fn a_declared_context_takes_the_default_names_and_its_own_variables() {
     let env = Env::from_iter([
         ("LAMPORT_EVENTS_TABLE", "ledger"),
         ("LAMPORT_BILLING_CONNECTION", "billing"),
+        ("LAMPORT_BILLING_LISTEN_URL", "postgres://app:s3cret-listen@db/billing"),
         ("LAMPORT_BILLING_HEAD_TABLE", "billing_position"),
         ("LAMPORT_BILLING_DEAD_LETTERS_TABLE", "billing_failed"),
         ("LAMPORT_EU_SHOP_TAGS_TABLE", "eu_shop_labels"),
@@ -122,6 +124,7 @@ fn a_declared_context_takes_the_default_names_and_its_own_variables() {
                 "billing".to_owned(),
                 ContextConfig {
                     connection: Some("billing".to_owned()),
+                    listen_url: Some("postgres://app:s3cret-listen@db/billing".to_owned()),
                     head_table: "billing_position".to_owned(),
                     dead_letters_table: "billing_failed".to_owned(),
                     ..defaults("billing")
@@ -143,6 +146,10 @@ fn a_declared_context_takes_the_default_names_and_its_own_variables() {
             ),
         ])
     );
+    // The URL can hold a password, so `Debug` shows only that it is set.
+    let shown = format!("{lamport:?}");
+    assert!(shown.contains(r#"listen_url: Some("<set>")"#), "{shown}");
+    assert!(!shown.contains("s3cret-listen"), "{shown}");
 }
 
 #[test]
