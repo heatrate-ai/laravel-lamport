@@ -8,6 +8,7 @@
 - [Running processors](#running-processors)
     - [Queue workers](#queue-workers)
     - [Running from code](#running-from-code)
+    - [Seeing where processors are](#seeing-where-processors-are)
 - [How a batch runs](#how-a-batch-runs)
 - [Failed processors](#failed-processors)
 - [Parked events](#parked-events)
@@ -134,6 +135,31 @@ for processed in lamport::process().await? {
 
 `Progress::Advanced` holds the checkpoint before and after the run, `from` and `to`, how many events were `applied`, and how many the run [`parked`](#parked-events). `Progress::Busy` means another worker was running the processor, and `Progress::Failed` holds the error that stopped it.
 
+<a name="seeing-where-processors-are"></a>
+### Seeing where processors are
+
+`lamport:processors` shows every registered processor, or one if you name it:
+
+```shell
+laravel lamport:processors
+```
+
+Each row has the processor's context, its checkpoint, the context's head, how many events it is behind, the tag it parks by, and how many events it has parked, failed and waiting. Behind counts every event after the checkpoint, whether the processor's criteria select it or not, as the [lag gauge](metrics.md#processor-lag) does, so a processor that has caught up shows 0. The command reads what batches have committed and never waits for one that is running.
+
+From code, `lamport::processors(None)` returns the same, one `ProcessorState` a processor:
+
+```rust
+for state in lamport::processors(None).await? {
+    tracing::info!(
+        processor = %state.processor,
+        behind = state.status.behind(),
+        failed = state.status.failed,
+    );
+}
+```
+
+On the memory store the command refuses to run, since its own process holds none of what the processors did. Call `lamport::processors` in the process that runs them.
+
 <a name="how-a-batch-runs"></a>
 ## How a batch runs
 
@@ -157,7 +183,7 @@ A processor that [parks](#parked-events) differs in two steps. Before reading ne
 
 When `apply` returns an error or panics, the batch rolls back: its writes are undone and the checkpoint stays. The processor stops at the failing event, the worker logs the error, and the next run tries the same event again. Lamport never skips an event, since a read model that missed one would be wrong without anyone knowing.
 
-A processor that keeps failing therefore falls behind until you fix the cause, by deploying a fixed processor or repairing the data `apply` depends on. It then catches up on its own. The other processors run meanwhile.
+A processor that keeps failing therefore falls behind until you fix the cause, by deploying a fixed processor or repairing the data `apply` depends on. It then catches up on its own. The other processors run meanwhile. [`lamport:processors`](#seeing-where-processors-are) and the [lag gauge](metrics.md#processor-lag) show how far behind it is.
 
 When the read model's rows each belong to one value of a tag, such as a course, one failing event doesn't have to stop the rest: [park](#parked-events) it.
 

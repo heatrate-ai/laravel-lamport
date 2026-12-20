@@ -9,7 +9,7 @@ Lamport gives you:
 - Tagged [events](docs/events.md) with gap-free positions, kept in PostgreSQL (18 or newer) or in memory.
 - [Commands](docs/commands.md) that decide against the events they read, and nothing else.
 - [Durable commands](docs/durable-commands.md), accepted into an inbox and run exactly once by a worker, with dead letters for the ones that keep failing.
-- [Event processors](docs/processors.md) that keep your read models up to date, set a failing event aside without holding up the rest, and rebuild them from the first event when their shape changes.
+- [Event processors](docs/processors.md) that keep your read models up to date, set a failing event aside without holding up the rest, show where each one is, and rebuild them from the first event when their shape changes.
 - [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
 - A record of [who did what](docs/events.md#who-did-what): the user, the request, and the command behind each event.
 - [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, processor lag, and parked events, and OpenTelemetry [traces](docs/tracing.md).
