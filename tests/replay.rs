@@ -7,7 +7,8 @@ mod slow {
     use laravel::testing::prelude::*;
 
     use crate::process::slow::{
-        Broken, Roster, advanced, append, checkpoints, insert, named, read_models, roster, student, students, with,
+        Broken, Roster, advanced, append, checkpoints, insert, named, panicking_and_roster, read_models, roster,
+        student, students, with,
     };
 
     /// Keeps a roster in `broken`, but fails to reset it, after deleting its rows.
@@ -82,6 +83,22 @@ mod slow {
             checkpoints("lamport_checkpoints").await,
             [("Roster".to_owned(), 1), ("Stubborn".to_owned(), 1)]
         );
+    }
+
+    #[laravel::test(app = panicking_and_roster)]
+    async fn a_reset_that_panics_fails_and_changes_nothing(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada")]).await;
+        lamport::process().await.unwrap();
+
+        app.command("lamport:replay Panicking")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains(
+                "Replaying `Panicking` failed: its reset failed, so nothing changed: it panicked: the roster is in use",
+            );
+
+        assert_eq!(students("broken").await, ["ada"], "the reset's delete rolled back");
     }
 
     #[laravel::test(app = roster)]

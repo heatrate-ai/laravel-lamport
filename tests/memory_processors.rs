@@ -89,6 +89,44 @@ impl lamport::Processor for Broken {
     }
 }
 
+/// Panics on every event.
+struct Panicking;
+
+impl lamport::Processor for Panicking {
+    const NAME: &'static str = "Panicking";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        enrolled()
+    }
+
+    async fn apply(&self, _event: &StoredEvent) -> laravel::Result<()> {
+        panic!("no room")
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// Panics before it selects anything.
+struct Undecided;
+
+impl lamport::Processor for Undecided {
+    const NAME: &'static str = "Undecided";
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        panic!("no names")
+    }
+
+    async fn apply(&self, _event: &StoredEvent) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
 /// Never registered.
 struct Waitlist;
 
@@ -177,6 +215,35 @@ async fn on_the_memory_store_processors_apply_new_events_and_a_failing_one_keeps
         ["ada", "bob", "ada", "bob"],
         "the memory store keeps what a failed batch wrote, and retries it from the checkpoint"
     );
+}
+
+fn panicking() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.instance(Seen::default());
+            app.lamport_processors().add(Panicking).add(Undecided).add(Roster);
+        })
+        .create()
+}
+
+#[laravel::test(app = panicking)]
+async fn a_panic_in_a_processor_fails_it_alone(app: Application) {
+    enroll(&app, &["ada"]).await;
+
+    let processed = lamport::process().await.unwrap();
+
+    for (processed, says) in processed.iter().zip(["it panicked: no room", "it panicked: no names"]) {
+        assert!(
+            matches!(&processed.progress, Progress::Failed { error } if error.contains(says)),
+            "{processed:?}"
+        );
+    }
+    assert_eq!(processed[2], advanced("Roster", 0, 1, 1));
 }
 
 /// The first event of a context: `ada`'s enrollment.

@@ -8,7 +8,12 @@
     clippy::indexing_slicing
 )]
 
-use lamport_core::{Batch, ContextName, Position, ProcessorName, Result, StoredEvent};
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::task::Poll;
+
+use lamport_core::{Batch, ContextName, Error, Position, ProcessorName, Result, StoredEvent};
 use lamport_store::{Store, trace};
 use tracing::{Instrument as _, Span};
 
@@ -47,7 +52,7 @@ pub enum Progress {
     /// Another worker holds the processor's checkpoint, so this run applied nothing.
     Busy,
     /// The run failed with `error`: the failing batch rolled back, and the checkpoint stayed
-    /// where the batches before it left it.
+    /// where the batches before it left it. A panic in the processor is such a failure.
     Failed {
         /// What failed, as text.
         error: String,
@@ -75,8 +80,8 @@ pub enum Replayed {
 ///
 /// A processor without a context reads `default`. Each applies the events its criteria select
 /// after its checkpoint, in batches of 100, each batch in one transaction with its checkpoint,
-/// at most 100 batches a run. A processor that fails, or whose checkpoint another worker holds,
-/// does not stop the others; its [`Processed`] says so.
+/// at most 100 batches a run. A processor that fails or panics, or whose checkpoint another
+/// worker holds, does not stop the others; its [`Processed`] says so.
 pub async fn process(store: &Store, processors: &Processors, default: &ContextName) -> Vec<Processed> {
     let mut processed = Vec::new();
     for (name, context, processor) in processors.entries() {
@@ -111,17 +116,19 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
-/// and an error if the store fails to rewind.
+/// Returns [`Error::Invalid`] if no processor is named `name`, and an error if the store fails
+/// to rewind.
 pub async fn replay(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Replayed> {
     let Some((context, processor)) = processors.find(name) else {
-        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+        return Err(Error::Invalid(format!("no processor is named `{name}`")));
     };
     let name = ProcessorName::new(name)?;
     let context_name = context.map(ContextName::new).transpose()?;
     let context_name = context_name.as_ref().unwrap_or(default);
     if let Err(error) = store
-        .rewind(context_name, &name, async || processor.reset().await)
+        .rewind(context_name, &name, async || {
+            caught(async { processor.reset().await }, laravel::Error::msg).await
+        })
         .await?
     {
         return Ok(Replayed::NotRewound {
@@ -142,11 +149,11 @@ pub async fn replay(store: &Store, processors: &Processors, default: &ContextNam
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
-/// and an error if the processor's criteria break a rule or the store fails.
+/// Returns [`Error::Invalid`] if no processor is named `name`, and an error if the processor's
+/// criteria break a rule or the store fails.
 pub async fn catch_up(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Processed> {
     let Some((context, processor)) = processors.find(name) else {
-        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+        return Err(Error::Invalid(format!("no processor is named `{name}`")));
     };
     let mut total: Option<(Position, Position, usize)> = None;
     let progress = loop {
@@ -205,14 +212,44 @@ impl Ran {
     }
 }
 
+/// Runs `call`, one of a processor's own methods, and returns a panic in it as an `error`.
+///
+/// A worker catches a panic too, but only around the whole tick, where it would stop every
+/// processor after this one, each time. Caught here, the store treats the call as one that
+/// failed, and on `PostgreSQL` rolls back what it wrote.
+///
+/// # Errors
+///
+/// Returns the error of `call`, or `error` with the panic's message.
+async fn caught<T, E>(call: impl Future<Output = Result<T, E>>, error: impl FnOnce(String) -> E) -> Result<T, E> {
+    let mut call = pin!(call);
+    let ended = std::future::poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(cx))).map_or_else(
+            |panic| Poll::Ready(Err(panicked(panic.as_ref()))),
+            |polled| polled.map(Ok),
+        )
+    })
+    .await;
+    ended.unwrap_or_else(|panicked| Err(error(panicked)))
+}
+
+/// Says that the processor panicked, with the panic's message if it is text.
+fn panicked(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .map_or_else(|| "it panicked".to_owned(), |message| format!("it panicked: {message}"))
+}
+
 /// Applies `events` to the read model of `processor`, in the current span, which fails with them.
 ///
 /// # Errors
 ///
-/// Returns the first error of the processor.
+/// Returns the first error of the processor, or its panic as one.
 async fn apply(processor: &dyn Erased, events: &[StoredEvent]) -> laravel::Result<()> {
     for event in events {
-        if let Err(error) = processor.apply(event).await {
+        if let Err(error) = caught(async { processor.apply(event).await }, laravel::Error::msg).await {
             // The error is the application's, and its message can quote the event.
             Span::current()
                 .record("otel.status_code", "error")
@@ -256,7 +293,7 @@ async fn run(
     let name = ProcessorName::new(name)?;
     let context = context.map(ContextName::new).transpose()?;
     let context = context.as_ref().unwrap_or(default);
-    let criteria = processor.criteria()?;
+    let criteria = caught(async { processor.criteria() }, Error::Internal).await?;
     let caller = Span::current();
     let mut advanced: Option<(Position, Position, usize)> = None;
     let mut stopped = Stopped::AtCap;

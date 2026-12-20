@@ -148,7 +148,7 @@ Positions become visible in the order their appends commit, so a checkpoint neve
 <a name="failed-processors"></a>
 ## Failed processors
 
-When `apply` returns an error, the batch rolls back: its writes are undone and the checkpoint stays. The processor stops at the failing event, the worker logs the error, and the next run tries the same event again. Lamport never skips an event, since a read model that missed one would be wrong without anyone knowing.
+When `apply` returns an error or panics, the batch rolls back: its writes are undone and the checkpoint stays. The processor stops at the failing event, the worker logs the error, and the next run tries the same event again. Lamport never skips an event, since a read model that missed one would be wrong without anyone knowing.
 
 A processor that keeps failing therefore falls behind until you fix the cause, by deploying a fixed processor or repairing the data `apply` depends on. It then catches up on its own. The other processors run meanwhile.
 

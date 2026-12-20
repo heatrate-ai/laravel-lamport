@@ -84,6 +84,29 @@ pub mod slow {
         }
     }
 
+    /// Keeps a roster in `broken`, but panics on `bob`, and when it resets, after writing.
+    pub struct Panicking;
+
+    impl Processor for Panicking {
+        const NAME: &'static str = "Panicking";
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            let student = student(event);
+            insert("broken", student.clone()).await?;
+            assert!(student != "bob", "bob does not fit");
+            Ok(())
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            db::query!("DELETE FROM broken").statement().await?;
+            panic!("the roster is in use")
+        }
+    }
+
     /// Keeps the students charged in the `billing` context, in `ledger`.
     struct Ledger;
 
@@ -127,6 +150,13 @@ pub mod slow {
     fn roster_and_broken() -> Application {
         with(|processors| {
             processors.add(Broken).add(Roster);
+        })
+        .create()
+    }
+
+    pub fn panicking_and_roster() -> Application {
+        with(|processors| {
+            processors.add(Panicking).add(Roster);
         })
         .create()
     }
@@ -270,6 +300,32 @@ pub mod slow {
         assert_eq!(
             checkpoints("lamport_checkpoints").await,
             [("Broken".to_owned(), 0), ("Roster".to_owned(), 2)]
+        );
+    }
+
+    #[laravel::test(app = panicking_and_roster)]
+    async fn a_processor_that_panics_fails_like_any_other_and_the_others_go_on(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+
+        let ticked = app.tick("lamport:process").await;
+
+        assert_eq!(students("roster").await, ["ada", "bob"], "registered after it");
+        assert_eq!(
+            students("broken").await,
+            Vec::<String>::new(),
+            "what it wrote rolled back"
+        );
+        assert_eq!(
+            checkpoints("lamport_checkpoints").await,
+            [("Panicking".to_owned(), 0), ("Roster".to_owned(), 2)]
+        );
+        assert_eq!(ticked.unwrap_err().to_string(), "the processor `Panicking` failed");
+        assert_eq!(
+            lamport::process().await.unwrap()[0].progress,
+            Progress::Failed {
+                error: "it panicked: bob does not fit".to_owned()
+            }
         );
     }
 
