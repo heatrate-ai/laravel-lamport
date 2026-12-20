@@ -10,9 +10,12 @@
 
 use std::time::Duration;
 
-use lamport_core::{Attempted, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Result};
+use lamport_core::{
+    Attempted, Causation, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Metadata, Result,
+};
 use lamport_store::Store;
 
+use crate::carried::Carried;
 use crate::{CommandError, Commands, Executed};
 
 /// How a worker runs durable commands: their lease, their reruns on conflict, and their retries.
@@ -72,6 +75,9 @@ pub struct Worked {
 /// attempt, because a worker stopped mid-attempt and its lease ran out, is made dead without
 /// running. Returns `None` when no command is available.
 ///
+/// Until the attempt is recorded, the current context has the values the command was submitted
+/// with. Call it inside an application's context.
+///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] for a lease of zero or a backoff too long for Laravel's clock, and [`Error::Storage`] if the
@@ -88,6 +94,16 @@ pub async fn work(
     };
     #[cfg(feature = "failure_injection")]
     fail::fail_point!(lamport_core::failpoints::AFTER_CLAIM);
+    let _carried = Carried::from(&claimed);
+    let metadata = Metadata {
+        actor: claimed.actor.clone(),
+        correlation: claimed.correlation.clone(),
+        causation: Some(Causation {
+            command: claimed.name.clone(),
+            id: Some(claimed.id),
+        }),
+        trace: None,
+    };
     let outcome = if claimed.attempts > policy.max_attempts {
         Attempted::Failed(CommandError::Failed(Error::Internal(format!(
             "the command used its {} attempts: the last ended with its lease, before it finished",
@@ -102,7 +118,7 @@ pub async fn work(
             Some(run) => {
                 store
                     .complete(context, &claimed, async || {
-                        run(store, context, policy.conflict_retries, &claimed.payload).await
+                        run(store, context, policy.conflict_retries, &claimed.payload, &metadata).await
                     })
                     .await?
             }

@@ -237,6 +237,8 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 idempotency_key text NOT NULL,
                 name text NOT NULL,
                 payload json NOT NULL,
+                correlation text,
+                log_context json NOT NULL,
                 status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
                 attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                 claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),

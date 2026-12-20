@@ -20,6 +20,8 @@ async fn waiting(app: &Application, name: &str, payload: &str) {
         key: AppendId::new("req-1").unwrap(),
         name: CommandName::new(name).unwrap(),
         payload: Payload::from_json(payload).unwrap(),
+        correlation: None,
+        log_context: serde_json::Map::new(),
     };
     store.submit(&ContextName::default(), &row).await.unwrap();
 }

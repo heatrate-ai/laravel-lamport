@@ -11,8 +11,10 @@
 
 use std::time::{Duration, SystemTime};
 
+use serde_json::{Map, Value};
+
 use crate::inbox::{Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
-use crate::{Actor, AppendId, CommandName, Error, Payload, Result};
+use crate::{Actor, AppendId, CommandName, CorrelationId, Error, Payload, Result};
 
 /// One command in the inbox.
 #[derive(Debug)]
@@ -22,6 +24,8 @@ struct Row {
     key: AppendId,
     name: CommandName,
     payload: Payload,
+    correlation: Option<CorrelationId>,
+    log_context: Map<String, Value>,
     status: CommandStatus,
     attempts: u32,
     /// Every claim of the command, which a retry never resets; claims are fenced on it.
@@ -76,6 +80,8 @@ impl Inbox {
             key: command.key.clone(),
             name: command.name.clone(),
             payload: command.payload.clone(),
+            correlation: command.correlation.clone(),
+            log_context: command.log_context.clone(),
             status: CommandStatus::Pending,
             attempts: 0,
             claims: 0,
@@ -119,9 +125,12 @@ impl Inbox {
         row.locked_until = Some(until);
         Ok(Some(Claimed {
             id: row.id,
+            actor: row.actor.clone(),
             key: row.key.clone(),
             name: row.name.clone(),
             payload: row.payload.clone(),
+            correlation: row.correlation.clone(),
+            log_context: row.log_context.clone(),
             attempts: row.attempts,
             claims: row.claims,
         }))

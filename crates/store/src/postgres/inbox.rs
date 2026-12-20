@@ -12,11 +12,12 @@
 use std::time::{Duration, SystemTime};
 
 use lamport_core::{
-    Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, DeadLetter, Error, Failure, NewCommand,
-    Payload, Result, Submitted,
+    Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, CorrelationId, DeadLetter, Error,
+    Failure, NewCommand, Payload, Result, Submitted,
 };
 
 use laravel::time::Timestamp;
+use serde_json::Value;
 
 use super::ContextTables;
 use super::statement::{Statement, connection, storage};
@@ -76,11 +77,14 @@ fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
     let key = insert.text(command.key.as_str());
     let name = insert.text(command.name.as_str());
     let payload = insert.text(command.payload.as_json());
+    let correlation = insert.optional_text(command.correlation.as_ref().map(CorrelationId::as_str));
+    let log_context = insert.text(Value::from(command.log_context.clone()).to_string());
     let now = insert.timestamp(laravel::now());
     insert.sql = format!(
         r#"INSERT INTO "{}"
-               (actor, idempotency_key, name, payload, status, attempts, available_at, created_at, updated_at)
-           VALUES ({actor}, {key}, {name}, {payload}::json, 'pending', 0, {now}, {now}, {now})
+               (actor, idempotency_key, name, payload, correlation, log_context, status, attempts, available_at,
+                created_at, updated_at)
+           VALUES ({actor}, {key}, {name}, {payload}::json, {correlation}, {log_context}::json, 'pending', 0, {now}, {now}, {now})
            ON CONFLICT (actor, idempotency_key) DO NOTHING
            RETURNING id"#,
         tables.commands
@@ -105,6 +109,20 @@ fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
     );
     earlier
 }
+
+/// The row of a claimed command: its id, actor, key, name, payload, correlation, log context,
+/// attempts, and claims.
+type ClaimedRow = (
+    i64,
+    Option<String>,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    i32,
+    i32,
+);
 
 /// Claims the oldest available pending command in `tables` for one attempt, under `lease`.
 ///
@@ -138,15 +156,15 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
                LIMIT 1
                FOR UPDATE SKIP LOCKED
            )
-           RETURNING id, idempotency_key, name, payload::text, attempts, claims"#,
+           RETURNING id, actor, idempotency_key, name, payload::text, correlation, log_context::text, attempts, claims"#,
         commands = tables.commands
     );
     let claimed = claim
         .on(&connection(tables)?)
-        .select_one_as::<(i64, String, String, String, i32, i32)>()
+        .select_one_as::<ClaimedRow>()
         .await
         .map_err(storage)?;
-    let Some((id, key, name, payload, attempts, claims)) = claimed else {
+    let Some((id, actor, key, name, payload, correlation, log_context, attempts, claims)) = claimed else {
         return Ok(None);
     };
     let attempts = u32::try_from(attempts)
@@ -155,9 +173,14 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
         .map_err(|error| lamport_core::internal_err!("the command {id} has {claims} claims: {error}"))?;
     Ok(Some(Claimed {
         id: CommandId::new(id),
+        actor: actor.map(Actor::new).transpose()?,
         key: AppendId::new(key)?,
         name: CommandName::new(name)?,
         payload: Payload::from_json(payload)?,
+        correlation: correlation.map(CorrelationId::new).transpose()?,
+        log_context: serde_json::from_str(&log_context).map_err(|error| {
+            lamport_core::internal_err!("the log context of the command {id} does not decode: {error}")
+        })?,
         attempts,
         claims,
     }))

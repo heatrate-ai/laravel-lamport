@@ -52,6 +52,7 @@ on_both_stores!(
     an_idempotency_key_names_one_subscription_of_a_student,
     students_who_send_the_same_idempotency_key_each_get_their_own_subscription,
     an_event_records_the_request_id_the_response_carries,
+    an_event_a_worker_appends_records_the_request_that_submitted_its_command,
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
@@ -425,4 +426,19 @@ async fn an_event_records_the_request_id_the_response_carries(app: Application) 
             (Some("ada".to_owned()), Some("req-1".to_owned())),
         ]
     );
+}
+
+async fn an_event_a_worker_appends_records_the_request_that_submitted_its_command(app: Application) {
+    define(&app, "rust-101", 2).await.assert_created();
+    let accepted = subscribe_durably(&app, "rust-101", "ada", "key-1").await;
+
+    work(&app).await;
+
+    let given = accepted.header("X-Request-Id").expect("the response carries an id");
+    let by = stored(&app).await.pop().unwrap().metadata;
+    let causation = by.causation.unwrap();
+    assert_eq!(by.actor.unwrap().as_str(), "ada");
+    assert_eq!(by.correlation.unwrap().as_str(), given);
+    assert_eq!(causation.command.as_str(), "Subscribe");
+    assert_eq!(json!(causation.id.unwrap().value()), accepted.json()["command"]);
 }

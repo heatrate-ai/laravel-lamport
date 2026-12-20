@@ -134,6 +134,7 @@ pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
                 .add_command::<Refuse>()
                 .add_command::<Broken>()
                 .add_command::<crate::command_payloads::Remind>()
+                .add_command::<crate::work::Observe>()
                 .add::<Forgotten>();
         })
         .with_config(|config, env| {
@@ -156,6 +157,8 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
         key: lamport::AppendId::new("req-1").unwrap(),
         name: lamport::CommandName::new("Tally").unwrap(),
         payload: lamport::Payload::from_json(payload).unwrap(),
+        correlation: None,
+        log_context: serde_json::Map::new(),
     };
     let first = store.submit(&context, &command(r#"{"ada":1,"bob":2}"#)).await.unwrap();
 

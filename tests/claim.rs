@@ -123,9 +123,12 @@ mod slow {
             claimed,
             Some(Claimed {
                 id,
+                actor: None,
                 key: AppendId::new("req-ada").unwrap(),
                 name: CommandName::new("Enroll").unwrap(),
                 payload: Payload::from_json(r#"{"course":"c1","student":"ada"}"#).unwrap(),
+                correlation: None,
+                log_context: serde_json::Map::new(),
                 attempts: 1,
                 claims: 1,
             })

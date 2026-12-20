@@ -6,13 +6,12 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use lamport_commands::{ACTOR, CORRELATION};
 use lamport_core::{Actor, Error};
 use laravel::auth::Authenticatable;
 use laravel::context;
 use laravel::http::{Middleware, Next, Request, Response};
 use serde_json::Value;
-
-use crate::actor::{ACTOR, CORRELATION};
 
 /// Records who sends each request, as the application's guard for `U` found them.
 ///
