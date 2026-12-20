@@ -6,11 +6,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS};
+use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, Limits, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
-    SubmittedCommand, TagKey,
+    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, Result, Selection, StoredEvent,
+    Submitted, SubmittedCommand, TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -523,6 +523,85 @@ impl Store {
             .set(behind);
         }
         Ok(batch)
+    }
+
+    /// Returns the events `processor` parked in `context` because applying them failed, in
+    /// position order, each with how many parked events wait for it.
+    ///
+    /// The events that only wait are counted, not listed. Nothing of an event's payload is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.parked", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn parked(&self, context: &ContextName, processor: &ProcessorName) -> Result<Vec<ParkedFailure>> {
+        let rows = match &self.engine {
+            Engine::Memory(engine) => engine.parked(context, processor).await,
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::list_parked(tables(contexts, context)?, processor).await?,
+        };
+        Ok(failures(&rows))
+    }
+
+    /// Makes every event `processor` parked in `context` because applying it failed due at once,
+    /// by Laravel's clock, and returns how many there were.
+    ///
+    /// The processor's next batch tries them again, first. Their attempts stay counted, so one
+    /// that fails again waits as long as it would have.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.retry_parked", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn retry_parked(&self, context: &ContextName, processor: &ProcessorName) -> Result<usize> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.retry_parked(context, processor, (self.clock)()).await),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::retry_parked(tables(contexts, context)?, processor).await,
+        }
+    }
+
+    /// Counts the events `processor` has parked in `context`, failed or waiting, and records the
+    /// count as the gauge [`PROCESSOR_PARKED_EVENTS`](lamport_core::metrics::PROCESSOR_PARKED_EVENTS).
+    /// A tick in queue workers calls it every 15 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.count_parked", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> Result<u64> {
+        let count = match &self.engine {
+            Engine::Memory(engine) => engine.count_parked(context, processor).await,
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::count_parked(tables(contexts, context)?, processor).await?,
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a gauge is a float; a count past 2^53 events rounds"
+        )]
+        let gauge = count as f64;
+        metrics::gauge!(
+            PROCESSOR_PARKED_EVENTS,
+            "context" => context.as_str().to_owned(),
+            "processor" => processor.as_str().to_owned()
+        )
+        .set(gauge);
+        Ok(count)
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use lamport::{Append, Batch, ContextName, ProcessorName, Store, TagKey};
+use lamport::{Append, Batch, ContextName, ParkedFailure, ProcessorName, Store, TagKey};
 use laravel::Application;
 use laravel::time::Timestamp;
 
@@ -325,6 +325,52 @@ async fn a_processor_that_parks_by_another_tag_fails_until_it_is_replayed(_app: 
     assert!(matches!(replayed, Batch::Applied { applied: 4, .. }), "{replayed:?}");
 }
 
+async fn the_failed_events_are_listed_with_how_many_wait_for_them(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"], &["rust"], &["go"], &["go"], &["go"], &["java"]]).await;
+    let roster = Roster::new(store, [0, 2]);
+    roster.batch(10).await;
+
+    let listed = store
+        .parked(&ContextName::default(), &ProcessorName::new("Roster").unwrap())
+        .await
+        .unwrap();
+
+    let failure = |position: u64, waiting: usize| ParkedFailure {
+        position: lamport::Position::new(position),
+        name: lamport::EventName::new("Enrolled").unwrap(),
+        attempts: 1,
+        error: format!("{position} does not fit"),
+        retry_at: clock() + std::time::Duration::from_secs(10),
+        waiting,
+    };
+    assert_eq!(listed, [failure(0, 1), failure(2, 2)]);
+}
+
+async fn retrying_makes_every_failed_event_due_at_once(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"], &["rust"], &["go"]]).await;
+    let roster = Roster::new(store, [0, 2]);
+    roster.batch(10).await;
+    roster.order();
+    let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
+    roster.fail_at([2]);
+
+    let counted = store.count_parked(&context, &processor).await.unwrap();
+    let made_due = store.retry_parked(&context, &processor).await.unwrap();
+    let again = roster.batch(10).await;
+
+    assert_eq!((counted, made_due), (3, 2));
+    assert_eq!(again, went(3, 3, 2, &[(2, 2)], 3), "0 and 1 heal, and 2 fails again");
+    assert_eq!(roster.applied(), [0, 1]);
+    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 1);
+    assert_eq!(
+        store.parked(&context, &processor).await.unwrap()[0].retry_at,
+        clock() + std::time::Duration::from_secs(20),
+        "its attempts stay counted"
+    );
+}
+
 /// Returns the time by Laravel's clock, which tests travel with, as the provider gives the memory
 /// store.
 fn clock() -> SystemTime {
@@ -441,6 +487,8 @@ on_both_stores![
     a_batch_tries_again_no_more_events_than_it_holds,
     a_rewind_lets_go_of_what_the_processor_parked,
     a_processor_that_parks_by_another_tag_fails_until_it_is_replayed,
+    the_failed_events_are_listed_with_how_many_wait_for_them,
+    retrying_makes_every_failed_event_due_at_once,
 ];
 
 mod postgres {

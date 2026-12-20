@@ -12,8 +12,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use lamport_core::{
-    Criterion, Parked, Parking, Position, ProcessorName, Result, Selection, StoredEvent, TagKey, TagValue, Walked,
-    internal_err,
+    Criterion, EventName, Parked, Parking, Position, ProcessorName, Result, Selection, StoredEvent, TagKey, TagValue,
+    Walked, internal_err,
 };
 use laravel::db::Connection;
 
@@ -157,27 +157,110 @@ async fn parking<'k>(
     }
     let rows = rows
         .into_iter()
-        .map(|(position, values, attempts, error, retry_at)| {
-            let undecoded = |what: &str, error: &dyn fmt::Display| {
-                internal_err!("the {what} of the event `{processor}` parked at {position} do not decode: {error}")
-            };
-            let values: Vec<String> = serde_json::from_str(&values).map_err(|error| undecoded("values", &error))?;
-            Ok(Parked {
-                position: Position::new(u64::try_from(position).map_err(|error| undecoded("position", &error))?),
-                values: values.into_iter().map(TagValue::new).collect::<Result<_>>()?,
-                attempts: u32::try_from(attempts).map_err(|error| undecoded("attempts", &error))?,
-                error,
-                retry_at: retry_at
-                    .map(|micros| {
-                        u64::try_from(micros)
-                            .map(|micros| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
-                            .map_err(|error| undecoded("next try", &error))
-                    })
-                    .transpose()?,
-            })
-        })
+        .map(|row| decode(processor, row))
         .collect::<Result<Vec<_>>>()?;
     Ok(Parking::with_rows(key, rows, at))
+}
+
+/// Decodes a row `processor` parked.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`](lamport_core::Error::Internal) if the row does not decode.
+fn decode(processor: &ProcessorName, (position, values, attempts, error, retry_at): Row) -> Result<Parked> {
+    let undecoded = |what: &str, error: &dyn fmt::Display| {
+        internal_err!("the {what} of the event `{processor}` parked at {position} do not decode: {error}")
+    };
+    let values: Vec<String> = serde_json::from_str(&values).map_err(|error| undecoded("values", &error))?;
+    Ok(Parked {
+        position: Position::new(u64::try_from(position).map_err(|error| undecoded("position", &error))?),
+        values: values.into_iter().map(TagValue::new).collect::<Result<_>>()?,
+        attempts: u32::try_from(attempts).map_err(|error| undecoded("attempts", &error))?,
+        error,
+        retry_at: retry_at
+            .map(|micros| {
+                u64::try_from(micros)
+                    .map(|micros| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
+                    .map_err(|error| undecoded("next try", &error))
+            })
+            .transpose()?,
+    })
+}
+
+/// Reads every event `processor` parked, in position order, with its event's name.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails, and
+/// [`Error::Internal`](lamport_core::Error::Internal) if a row does not decode.
+pub(crate) async fn list(tables: &ContextTables, processor: &ProcessorName) -> Result<Vec<(Parked, EventName)>> {
+    let mut read = Statement::default();
+    let of = read.text(processor.as_str());
+    read.sql = format!(
+        r#"SELECT p.position, array_to_json(p.tag_values)::text, p.attempts, p.error,
+                  (extract(epoch FROM p.retry_at) * 1000000)::bigint, e.name
+           FROM "{}" p JOIN "{}" e ON e.position = p.position
+           WHERE p.processor = {of}
+           ORDER BY p.position"#,
+        tables.parked, tables.events
+    );
+    let rows = read
+        .on(&connection(tables)?)
+        .select_as::<(i64, String, i32, Option<String>, Option<i64>, String)>()
+        .await
+        .map_err(storage)?;
+    rows.into_iter()
+        .map(|(position, values, attempts, error, retry_at, name)| {
+            Ok((
+                decode(processor, (position, values, attempts, error, retry_at))?,
+                EventName::new(name)?,
+            ))
+        })
+        .collect()
+}
+
+/// Makes every event `processor` parked because applying it failed due now, by Laravel's clock,
+/// and returns how many there were.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+pub(crate) async fn retry(tables: &ContextTables, processor: &ProcessorName) -> Result<usize> {
+    let mut retry = Statement::default();
+    let now = retry.timestamp(laravel::now());
+    let of = retry.text(processor.as_str());
+    retry.sql = format!(
+        r#"WITH due AS (
+               UPDATE "{}" SET retry_at = {now} WHERE processor = {of} AND retry_at IS NOT NULL RETURNING 1
+           )
+           SELECT count(*) FROM due"#,
+        tables.parked
+    );
+    let due = retry
+        .on(&connection(tables)?)
+        .scalar::<i64>()
+        .await
+        .map_err(storage)?
+        .unwrap_or_default();
+    usize::try_from(due).map_err(|error| internal_err!("a count of parked events is negative: {error}"))
+}
+
+/// Counts the events `processor` parked, failed or waiting.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+pub(crate) async fn count(tables: &ContextTables, processor: &ProcessorName) -> Result<u64> {
+    let mut count = Statement::default();
+    let of = count.text(processor.as_str());
+    count.sql = format!(r#"SELECT count(*) FROM "{}" WHERE processor = {of}"#, tables.parked);
+    let counted = count
+        .on(&connection(tables)?)
+        .scalar::<i64>()
+        .await
+        .map_err(storage)?
+        .unwrap_or_default();
+    u64::try_from(counted).map_err(|error| internal_err!("a count of parked events is negative: {error}"))
 }
 
 /// Reads how many events `processor` has parked because they failed, and every value that others

@@ -10,6 +10,7 @@
 )]
 
 mod memory_processors;
+mod parked;
 mod parking;
 mod process;
 mod processor_crashes;

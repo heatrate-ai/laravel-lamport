@@ -6,6 +6,7 @@
     - [Append time and conflicts](#append-time-and-conflicts)
     - [Inbox depth](#inbox-depth)
     - [Processor lag](#processor-lag)
+    - [Parked events](#parked-events)
 
 <a name="introduction"></a>
 ## Introduction
@@ -49,6 +50,7 @@ use lamport::metrics::INBOX_DEPTH;
 | `lamport_append_duration_seconds` | Histogram | `context`, `outcome` |
 | `lamport_inbox_depth` | Gauge | `context` |
 | `lamport_processor_lag_events` | Gauge | `context`, `processor` |
+| `lamport_processor_parked_events` | Gauge | `context`, `processor` |
 
 Every label takes one of a few values: a context your config declares, a processor you register, or an outcome. None of them holds an event's or a command's data.
 
@@ -82,3 +84,8 @@ A depth that keeps growing means commands arrive faster than your workers run th
 `lamport_processor_lag_events` is how many events an [event processor](processors.md) is behind its context's head, recorded after each batch it applies: the events after its checkpoint, whether its criteria select them or not. It is 0 once the processor has caught up.
 
 A failed batch records nothing, so the gauge keeps its last value while the processor is stuck. A lag that stays above 0 for minutes means the processor is failing or can't keep up; its errors are in your logs.
+
+<a name="parked-events"></a>
+### Parked events
+
+`lamport_processor_parked_events` is how many events a processor that names a tag to park by has set aside: those it failed to apply, and those waiting behind them. Queue workers count it for every registered processor every 15 seconds, on PostgreSQL. A parked event doesn't hold up the checkpoint, so the lag stays low while this gauge climbs. Alert when it stays above 0, and run `lamport:parked` to see why.

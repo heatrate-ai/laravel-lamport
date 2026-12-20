@@ -52,4 +52,4 @@ pub use metadata::{Causation, Metadata, TraceContext, TraceParent};
 pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };
-pub use park::{Parked, Parking, Walk, Walked, check_tag};
+pub use park::{Parked, ParkedFailure, Parking, Walk, Walked, check_tag, failures};

@@ -11,10 +11,12 @@
     )
 )]
 
+mod parked;
 mod processor;
 mod registry;
 mod run;
 
+pub use parked::{ParkedEvents, count_parked, parked, retry_parked};
 pub use processor::Processor;
 pub use registry::{Processors, RegistersProcessors};
 pub use run::{Processed, Progress, Replayed, catch_up, process, replay};

@@ -307,6 +307,22 @@ async fn on_the_memory_store_a_processor_parks_an_event_it_panics_on_and_goes_on
     );
 }
 
+#[laravel::test(app = parking)]
+async fn on_the_memory_store_lamport_parked_lists_the_failed_events_and_retry_parked_makes_them_due(app: Application) {
+    enroll(&app, &["ada", "bob", "cy", "bob"]).await;
+    lamport::process().await.unwrap();
+
+    app.command("lamport:parked")
+        .await
+        .assert_successful()
+        .assert_output_contains("Seats")
+        .assert_output_contains("it panicked: bob does not fit");
+    app.command("lamport:retry-parked Seats")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 failed event of `Seats` will be tried again at its next run.");
+}
+
 /// The first event of a context: `ada`'s enrollment.
 async fn one_event(store: &Store) -> (ContextName, ProcessorName) {
     let context = ContextName::default();

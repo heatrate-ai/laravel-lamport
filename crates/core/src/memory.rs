@@ -13,7 +13,7 @@ use crate::event::{Appended, NewEvent, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
-use crate::names::{Actor, AppendId, ContextName, Position, ProcessorName, TagKey};
+use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
 
 /// The events a read selected, with the head of the context when it was read.
@@ -147,6 +147,41 @@ impl MemoryEngine {
         processing.parked.extend(walked.parked.iter().cloned());
         processing.parked_by = Some(key.clone());
         Ok(walked.batch(from, to, selection.head))
+    }
+
+    /// Returns every event `processor` parked in `context`, in position order, with its event's
+    /// name, once any batch it is applying has ended.
+    pub async fn parked(&self, context: &ContextName, processor: &ProcessorName) -> Vec<(Parked, EventName)> {
+        let processing = self.processing(context, processor);
+        let processing = processing.lock().await;
+        let positions: Vec<Position> = processing.parked.iter().map(|row| row.position).collect();
+        let events = self.events_at(context, &positions);
+        processing
+            .parked
+            .iter()
+            .cloned()
+            .zip(events.into_iter().map(|event| event.name))
+            .collect()
+    }
+
+    /// Makes every event `processor` parked in `context` because applying it failed due at `now`,
+    /// and returns how many there were.
+    pub async fn retry_parked(&self, context: &ContextName, processor: &ProcessorName, now: SystemTime) -> usize {
+        let processing = self.processing(context, processor);
+        let mut processing = processing.lock().await;
+        let mut due = 0_usize;
+        for row in processing.parked.iter_mut().filter(|row| row.retry_at.is_some()) {
+            row.retry_at = Some(now);
+            due = due.saturating_add(1);
+        }
+        due
+    }
+
+    /// Counts the events `processor` parked in `context`, failed or waiting.
+    pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> u64 {
+        let processing = self.processing(context, processor);
+        let count = processing.lock().await.parked.len();
+        u64::try_from(count).unwrap_or(u64::MAX)
     }
 
     /// Returns the events of `context` at `positions`, in position order.

@@ -22,7 +22,7 @@ use crate::checkpoint::Batch;
 use crate::error::{Error, Result};
 use crate::event::StoredEvent;
 use crate::memory::Selection;
-use crate::names::{Position, ProcessorName, TagKey, TagValue};
+use crate::names::{EventName, Position, ProcessorName, TagKey, TagValue};
 
 /// The most failed events a processor may have parked. Past it, the cause is more likely an outage
 /// or a broken deployment than the events, so the processor stops at the next failure.
@@ -79,6 +79,56 @@ pub struct Parked {
     /// When the event is tried again, or `None` for one that waits: it is tried once nothing
     /// parked before it shares one of its values.
     pub retry_at: Option<SystemTime>,
+}
+
+/// A parked event that failed, with how many wait behind it, as `lamport:parked` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkedFailure {
+    /// The event's position in its context.
+    pub position: Position,
+    /// The event's name.
+    pub name: EventName,
+    /// How many times applying the event failed.
+    pub attempts: u32,
+    /// Why applying the event failed the last time.
+    pub error: String,
+    /// When the event is tried again.
+    pub retry_at: SystemTime,
+    /// How many parked events wait for it: those that share one of its values, and those behind
+    /// them in turn.
+    pub waiting: usize,
+}
+
+/// Returns the failed events among a processor's parked `rows`, in position order, each with how
+/// many of the others wait for it.
+///
+/// Give the rows in position order, each with its event's name.
+#[must_use]
+pub fn failures(rows: &[(Parked, EventName)]) -> Vec<ParkedFailure> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(at, (row, name))| {
+            let (Some(error), Some(retry_at)) = (&row.error, row.retry_at) else {
+                return None;
+            };
+            let mut held: HashSet<&TagValue> = row.values.iter().collect();
+            let mut waiting = 0_usize;
+            for (later, _) in rows.iter().skip(at.saturating_add(1)) {
+                if later.error.is_none() && later.values.iter().any(|value| held.contains(value)) {
+                    waiting = waiting.saturating_add(1);
+                    held.extend(&later.values);
+                }
+            }
+            Some(ParkedFailure {
+                position: row.position,
+                name: name.clone(),
+                attempts: row.attempts,
+                error: error.clone(),
+                retry_at,
+                waiting,
+            })
+        })
+        .collect()
 }
 
 /// What a processor has parked, as far as it decides about its next events.
@@ -599,6 +649,30 @@ mod tests {
         assert_eq!(
             walked.stopped,
             Some((Position::new(3), Some("3 does not fit".to_owned())))
+        );
+    }
+
+    #[test]
+    fn each_failed_event_is_listed_with_the_events_that_wait_for_it_in_turn() {
+        let name = || crate::names::EventName::new("Enrolled").unwrap();
+        let rows = vec![
+            (tried(0, &["rust"], 2, 5), name()),
+            (waiting(1, &["rust", "go"]), name()),
+            (waiting(2, &["go"]), name()),
+            (tried(3, &["java"], 1, 9), name()),
+            (waiting(4, &["java", "go"]), name()),
+            (waiting(5, &["c"]), name()),
+        ];
+
+        let listed: Vec<(u64, u32, usize)> = super::failures(&rows)
+            .into_iter()
+            .map(|failure| (failure.position.value(), failure.attempts, failure.waiting))
+            .collect();
+
+        assert_eq!(
+            listed,
+            [(0, 2, 3), (3, 1, 1)],
+            "1 and 2 wait for 0 through `go`, and so does 4, which waits for 3 too"
         );
     }
 

@@ -1,7 +1,7 @@
-//! The metrics the store records: each append's time by outcome, and how far each processor
-//! is behind the head.
+//! The metrics the store records: each append's time by outcome, how far each processor is
+//! behind the head, and how many events it parked.
 
-use lamport::metrics::{APPEND_DURATION_SECONDS, PROCESSOR_LAG_EVENTS};
+use lamport::metrics::{APPEND_DURATION_SECONDS, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport::{Append, Condition, ContextName, Error, Position, ProcessorName, Store, TagKey};
 
 use crate::support::{event, recording, tagged};
@@ -123,6 +123,41 @@ async fn a_batch_that_stops_partway_records_how_far_its_processor_is_behind() {
     assert_eq!(
         recorded.get(PROCESSOR_LAG_EVENTS, &[("context", "lamport"), ("processor", "Roster")]),
         Some(2.0)
+    );
+}
+
+#[tokio::test]
+async fn counting_a_processors_parked_events_records_them() {
+    let metrics = recording();
+    let store = Store::memory();
+    let context = ContextName::default();
+    let processor = ProcessorName::new("Roster").unwrap();
+    store.append(&context, &append(2)).await.unwrap();
+    let labels = [("context", "lamport"), ("processor", "Roster")];
+
+    let nothing = store.count_parked(&context, &processor).await.unwrap();
+    let before = metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels);
+    store
+        .process(
+            &context,
+            &processor,
+            &[],
+            2,
+            Some(&TagKey::new("course").unwrap()),
+            async |events| match events[0].position.value() {
+                0 => Err("refused"),
+                _ => Ok(()),
+            },
+        )
+        .await
+        .unwrap();
+    let counted = store.count_parked(&context, &processor).await.unwrap();
+
+    assert_eq!((nothing, before), (0, Some(0.0)));
+    assert_eq!(
+        (counted, metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels)),
+        (2, Some(2.0)),
+        "the failed event and the one waiting for it"
     );
 }
 
