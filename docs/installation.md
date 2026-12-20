@@ -4,6 +4,7 @@
 - [Adding the package](#adding-the-package)
 - [Registering the provider](#registering-the-provider)
 - [Creating the tables](#creating-the-tables)
+- [Recording who sends a request](#recording-who-sends-a-request)
 - [Next steps](#next-steps)
 
 <a name="introduction"></a>
@@ -67,6 +68,36 @@ laravel migrate
 ```
 
 The migration creates the tables the configuration names, so if you rename a table or the default context, the migration follows. An application with more than one context adds a migration for each, as the [configuration guide](configuration.md#contexts) shows.
+
+<a name="recording-who-sends-a-request"></a>
+## Recording who sends a request
+
+Lamport keeps each user's [idempotency keys](commands.md#idempotency-keys) apart, so it needs to know who sends a request. Add the `Record` middleware to your routes with your user type, after the middleware that authenticates them:
+
+```rust
+use lamport::http::Record;
+use laravel::auth::Authenticate;
+use laravel::prelude::*;
+
+use crate::http::guards::ApiTokens;
+use crate::models::User;
+
+pub fn api(route: &mut Router) {
+    route
+        .middleware((Authenticate::via::<ApiTokens>(), Record::<User>::new()))
+        .group(|route| {
+            route.post("/courses/{course}/subscriptions", subscribe);
+        });
+}
+```
+
+`Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id, or `None` for a guest.
+
+A request to a route without `Record` counts as a guest's, even when the user is logged in, so add the middleware to every route that runs or submits commands. A console command counts as a guest too.
+
+Lamport keeps the id as text, without the type of the user. If your application has two user types, give them ids that can't be equal, such as ULIDs. An id that is empty, longer than 255 bytes, or holds a control character fails the request with `500`.
+
+In a test, a request sent with `acting_as(&user)` is recorded as that user's.
 
 <a name="next-steps"></a>
 ## Next steps
