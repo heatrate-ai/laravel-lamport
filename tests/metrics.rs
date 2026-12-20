@@ -127,7 +127,7 @@ async fn a_batch_that_stops_partway_records_how_far_its_processor_is_behind() {
 }
 
 #[tokio::test]
-async fn counting_a_processors_parked_events_records_them() {
+async fn measuring_a_processor_records_its_lag_and_parked_events() {
     let metrics = recording();
     let store = Store::memory();
     let context = ContextName::default();
@@ -135,8 +135,12 @@ async fn counting_a_processors_parked_events_records_them() {
     store.append(&context, &append(2)).await.unwrap();
     let labels = [("context", "lamport"), ("processor", "Roster")];
 
-    let nothing = store.count_parked(&context, &processor).await.unwrap();
-    let before = metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels);
+    let nothing = store.measure(&context, &processor).await.unwrap();
+    let snapshot = metrics.snapshot();
+    let before = (
+        snapshot.get(PROCESSOR_LAG_EVENTS, &labels),
+        snapshot.get(PROCESSOR_PARKED_EVENTS, &labels),
+    );
     store
         .process(
             &context,
@@ -151,13 +155,20 @@ async fn counting_a_processors_parked_events_records_them() {
         )
         .await
         .unwrap();
-    let counted = store.count_parked(&context, &processor).await.unwrap();
+    store.append(&context, &append(1)).await.unwrap();
+    let measured = store.measure(&context, &processor).await.unwrap();
+    let snapshot = metrics.snapshot();
 
-    assert_eq!((nothing, before), (0, Some(0.0)));
+    assert_eq!((nothing.behind(), before), (2, (Some(2.0), Some(0.0))), "never run");
     assert_eq!(
-        (counted, metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels)),
-        (2, Some(2.0)),
-        "the failed event and the one waiting for it"
+        (
+            measured.behind(),
+            measured.failed + measured.waiting,
+            snapshot.get(PROCESSOR_LAG_EVENTS, &labels),
+            snapshot.get(PROCESSOR_PARKED_EVENTS, &labels)
+        ),
+        (1, 2, Some(1.0), Some(2.0)),
+        "one appended since, and the failed event and the one waiting for it"
     );
 }
 

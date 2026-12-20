@@ -216,13 +216,6 @@ impl MemoryEngine {
         due
     }
 
-    /// Counts the events `processor` parked in `context`, failed or waiting.
-    #[must_use]
-    pub fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> u64 {
-        let committed = self.status(context, processor);
-        committed.failed.saturating_add(committed.waiting)
-    }
-
     /// Returns where `processor` is in `context`, with the context's head and how many events it
     /// has parked, failed and waiting, as its last batch or rewind left them.
     #[must_use]

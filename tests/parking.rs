@@ -356,14 +356,14 @@ async fn retrying_makes_every_failed_event_due_at_once(app: &Application, store:
     let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
     roster.fail_at([2]);
 
-    let counted = store.count_parked(&context, &processor).await.unwrap();
+    let (_, _, failed, waiting) = status(store, "Roster").await;
     let made_due = store.retry_parked(&context, &processor).await.unwrap();
     let again = roster.batch(10).await;
 
-    assert_eq!((counted, made_due), (3, 2));
+    assert_eq!((failed, waiting, made_due), (2, 1, 2));
     assert_eq!(again, went(3, 3, 2, &[(2, 2)], 3), "0 and 1 heal, and 2 fails again");
     assert_eq!(roster.applied(), [0, 1]);
-    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 1);
+    assert_eq!(status(store, "Roster").await, (3, 3, 1, 0));
     assert_eq!(
         store.parked(&context, &processor).await.unwrap()[0].retry_at,
         clock() + std::time::Duration::from_secs(20),
@@ -394,8 +394,7 @@ async fn the_events_freed_by_a_heal_go_on_over_as_many_batches_as_they_take(app:
         "the rest, with nothing due any more"
     );
     assert_eq!(roster.order(), [0, 1, 2, 3, 4]);
-    let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
-    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 0);
+    assert_eq!(status(store, "Roster").await, (5, 5, 0, 0));
 }
 
 /// Returns where the processor `name` is: its position, the head, and its failed and waiting events.

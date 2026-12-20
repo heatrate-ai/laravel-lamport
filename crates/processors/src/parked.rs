@@ -1,4 +1,5 @@
-//! What the registered processors parked: listing it, retrying it, and counting it.
+//! What the registered processors parked: listing it and retrying it; and measuring every
+//! processor.
 
 use lamport_core::{ContextName, Error, ParkedFailure, ProcessorName, Result};
 use lamport_store::Store;
@@ -60,24 +61,24 @@ pub async fn retry_parked(store: &Store, processors: &Processors, default: &Cont
         .await
 }
 
-/// Counts the events every registered processor parked in `store`, which records each count as a
-/// gauge.
+/// Measures every registered processor in `store`, which records how far behind each is and how
+/// many events it has parked as gauges.
 ///
-/// A processor whose count fails is logged, and the others are counted.
+/// A processor whose measure fails is logged, and the others are measured.
 ///
 /// # Errors
 ///
-/// Returns the first processor's error, after counting the others.
-pub async fn count_parked(store: &Store, processors: &Processors, default: &ContextName) -> Result<()> {
+/// Returns the first processor's error, after measuring the others.
+pub async fn measure(store: &Store, processors: &Processors, default: &ContextName) -> Result<()> {
     let mut failed = None;
     for (name, context, _) in processors.entries() {
-        let counted = async {
+        let measured = async {
             store
-                .count_parked(&context_of(context, default)?, &ProcessorName::new(name)?)
+                .measure(&context_of(context, default)?, &ProcessorName::new(name)?)
                 .await
         };
-        if let Err(error) = counted.await {
-            tracing::error!(processor = name, error = %error, "counting a processor's parked events failed");
+        if let Err(error) = measured.await {
+            tracing::error!(processor = name, error = %error, "measuring a processor failed");
             failed.get_or_insert(error);
         }
     }

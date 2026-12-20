@@ -174,7 +174,7 @@ pub mod slow {
         .create()
     }
 
-    fn roster_and_broken() -> Application {
+    pub fn roster_and_broken() -> Application {
         with(|processors| {
             processors.add(Broken).add(Roster);
         })

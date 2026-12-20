@@ -379,7 +379,7 @@ pub(crate) async fn measure_tick() -> laravel::Result<()> {
             failed.get_or_insert(error);
         }
     }
-    if let Err(error) = crate::process::count_parked()
+    if let Err(error) = crate::process::measure()
         .instrument(lamport_store::trace::untraced())
         .await
     {

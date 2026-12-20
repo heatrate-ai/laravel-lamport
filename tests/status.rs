@@ -5,9 +5,11 @@ mod slow {
     use lamport::{Append, ContextName, Store};
     use laravel::testing::prelude::*;
 
+    use lamport::metrics::PROCESSOR_LAG_EVENTS;
+
     use crate::parked::slow::park_bob;
-    use crate::process::slow::{read_models, seats};
-    use crate::support::event;
+    use crate::process::slow::{append, read_models, roster_and_broken, seats};
+    use crate::support::{event, recording};
 
     /// Appends `count` enrollments of carol that no processor has run.
     async fn appended_since(app: &Application, count: usize) {
@@ -72,6 +74,33 @@ mod slow {
         assert!(
             refused.to_string().contains("no processor is named `Nobody`"),
             "{refused}"
+        );
+    }
+
+    #[laravel::test(app = roster_and_broken)]
+    async fn the_queue_workers_tick_shows_the_lag_of_a_processor_that_fails_every_run(app: Application) {
+        let metrics = recording();
+        read_models().await;
+        let lag = |processor: &str| {
+            metrics.snapshot().get(
+                PROCESSOR_LAG_EVENTS,
+                &[("context", "lamport"), ("processor", processor)],
+            )
+        };
+        append(&app, "lamport", &[("Enrolled", "bob")]).await;
+        lamport::process().await.unwrap();
+
+        app.tick("lamport:measure").await.unwrap();
+        let first = (lag("Broken"), lag("Roster"));
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "ada")]).await;
+        lamport::process().await.unwrap();
+        app.tick("lamport:measure").await.unwrap();
+
+        assert_eq!(first, (Some(1.0), Some(0.0)));
+        assert_eq!(
+            (lag("Broken"), lag("Roster")),
+            (Some(3.0), Some(0.0)),
+            "Broken fails at bob every run, so its lag rises with each event appended"
         );
     }
 }
