@@ -134,8 +134,7 @@ async fn enroll(app: &Application, students: &[&str]) {
                     .iter()
                     .map(|student| event("Enrolled", &[("student", student)]))
                     .collect(),
-                condition: None,
-                id: None,
+                ..Append::default()
             },
         )
         .await
@@ -188,8 +187,7 @@ async fn one_event(store: &Store) -> (ContextName, ProcessorName) {
             &context,
             &Append {
                 events: vec![event("Enrolled", &[("student", "ada")])],
-                condition: None,
-                id: None,
+                ..Append::default()
             },
         )
         .await

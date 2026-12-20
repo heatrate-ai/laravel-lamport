@@ -180,6 +180,54 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn the_receipts_take_each_actors_append_id_once(_app: Application) {
+        let insert = |actor: &str, id: &str| {
+            format!(
+                "INSERT INTO lamport_append_receipts (actor, append_id, first_position, next_position, written_at) \
+                 VALUES ({actor}, '{id}', 0, 1, '2026-12-13T00:00:00Z')"
+            )
+        };
+        let run =
+            async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
+
+        assert_eq!(
+            columns("lamport_append_receipts").await,
+            [
+                "id",
+                "actor",
+                "append_id",
+                "first_position",
+                "next_position",
+                "written_at"
+            ]
+        );
+        for actor in ["'7'", "'8'", "NULL"] {
+            run(insert(actor, "cmd-1")).await.unwrap();
+            let repeated = run(insert(actor, "cmd-1")).await.unwrap_err().to_string();
+
+            assert!(
+                repeated.contains("violates unique constraint"),
+                "an append id {actor} repeats is a unique violation: {repeated}"
+            );
+        }
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn every_table_has_a_primary_key_so_its_rows_can_be_replicated(_app: Application) {
+        let without = db::query!(
+            "SELECT c.relname::text FROM pg_class c \
+             WHERE c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace \
+             AND c.relname LIKE 'lamport\\_%' \
+             AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)"
+        )
+        .select_as::<String>()
+        .await
+        .unwrap();
+
+        assert_eq!(without, [] as [String; 0]);
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn a_checkpoint_holds_each_processors_position_once(_app: Application) {
         let insert = |processor: &str, position: i64| {
             format!("INSERT INTO lamport_checkpoints (processor, position) VALUES ('{processor}', {position})")

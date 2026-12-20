@@ -127,8 +127,7 @@ mod slow {
                             .iter()
                             .map(|student| event("Enrolled", &[("student", student)]))
                             .collect(),
-                        condition: None,
-                        id: None,
+                        ..Append::default()
                     },
                 )
                 .await

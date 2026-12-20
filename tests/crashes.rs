@@ -149,7 +149,11 @@ mod slow {
             );
             let store = app.resolve::<Store>().await;
             let receipt = store
-                .receipt(&ContextName::new(context()).unwrap(), &AppendId::new("req-1").unwrap())
+                .receipt(
+                    &ContextName::new(context()).unwrap(),
+                    None,
+                    &AppendId::new("req-1").unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(

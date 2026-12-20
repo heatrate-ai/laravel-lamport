@@ -11,8 +11,7 @@ fn append(events: usize) -> Append {
         events: (0..events)
             .map(|_| event("CourseDefined", &[("course", "c1")]))
             .collect(),
-        condition: None,
-        id: None,
+        ..Append::default()
     }
 }
 

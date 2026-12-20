@@ -10,8 +10,8 @@ use crate::support::event;
 fn once(id: &str) -> Append {
     Append {
         events: vec![event("A", &[])],
-        condition: None,
         id: Some(AppendId::new(id).unwrap()),
+        ..Append::default()
     }
 }
 

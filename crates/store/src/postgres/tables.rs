@@ -85,7 +85,7 @@ pub struct ContextTables {
     pub events: TableName,
     /// Each event's tags, one row per tag, which criteria are answered from.
     pub tags: TableName,
-    /// The receipts of appends made under an identifier.
+    /// The receipts of appends made under an identifier, one row per actor and identifier.
     pub append_receipts: TableName,
     /// One row: the position the next event gets, locked by each append.
     pub head: TableName,
@@ -208,12 +208,17 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 PRIMARY KEY (key, value, position)
             )"#
         ),
+        // The receipts, found by actor and identifier. Anonymous appends have no actor, which a
+        // primary key can't hold, so `id` is the key logical replication needs to prune rows.
         format!(
             r#"CREATE TABLE "{append_receipts}" (
-                id text PRIMARY KEY,
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                actor text,
+                append_id text NOT NULL,
                 first_position bigint NOT NULL,
                 next_position bigint NOT NULL,
-                written_at timestamptz NOT NULL
+                written_at timestamptz NOT NULL,
+                UNIQUE NULLS NOT DISTINCT (actor, append_id)
             )"#
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),

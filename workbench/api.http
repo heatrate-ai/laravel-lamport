@@ -17,6 +17,15 @@ Content-Type: application/json
 
 { "course": "{{course}}", "capacity": 2 }
 
+### Define another course under a key: 201, however often it is sent
+POST {{host}}/api/courses
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer token-ada
+Idempotency-Key: {{course}}-advanced
+
+{ "course": "{{course}}-advanced", "capacity": 2 }
+
 ### Subscribe without a token: 401
 POST {{host}}/api/courses/{{course}}/subscriptions
 Accept: application/json

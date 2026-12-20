@@ -11,7 +11,7 @@ use crate::decide::{Append, Decision, Earlier, decide};
 use crate::event::{Appended, NewEvent, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::memory_inbox::Inbox;
-use crate::names::{AppendId, ContextName, Position, ProcessorName};
+use crate::names::{Actor, AppendId, ContextName, Position, ProcessorName};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +27,8 @@ pub struct Selection {
 struct Context {
     /// The context's events; each one's position is its index.
     events: Vec<StoredEvent>,
-    receipts: HashMap<AppendId, Appended>,
+    /// The receipt of each identified append, by who made it and its identifier.
+    receipts: HashMap<(Option<Actor>, AppendId), Appended>,
 }
 
 impl Context {
@@ -171,11 +172,15 @@ impl MemoryEngine {
         }
     }
 
-    /// Returns the positions the append made to `context` under `id` got, if there was one.
+    /// Returns the positions the append `actor` made to `context` under `id` got, if there was one.
     #[must_use]
-    pub fn receipt(&self, context: &ContextName, id: &AppendId) -> Option<Appended> {
+    pub fn receipt(&self, context: &ContextName, actor: Option<&Actor>, id: &AppendId) -> Option<Appended> {
         let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        contexts.get(context)?.receipts.get(id).copied()
+        contexts
+            .get(context)?
+            .receipts
+            .get(&(actor.cloned(), id.clone()))
+            .copied()
     }
 
     /// Appends to `context`, as [`decide`] decides.
@@ -187,10 +192,10 @@ impl MemoryEngine {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let stored = contexts.entry(context.clone()).or_default();
         let head = stored.head();
-        let earlier = append
-            .id
+        let key = append.id.clone().map(|id| (append.actor.clone(), id));
+        let earlier = key
             .as_ref()
-            .and_then(|id| stored.receipts.get(id))
+            .and_then(|key| stored.receipts.get(key))
             .map(|&appended| Earlier {
                 appended,
                 same_events: stored.stored_the_same(appended, &append.events),
@@ -217,8 +222,8 @@ impl MemoryEngine {
                     payload: event.payload.clone(),
                 });
             }
-            if let Some(id) = &append.id {
-                stored.receipts.insert(id.clone(), appended);
+            if let Some(key) = key {
+                stored.receipts.insert(key, appended);
             }
         }
         Ok(decision.appended())
@@ -320,8 +325,7 @@ mod tests {
     fn plain(events: Vec<NewEvent>) -> Append {
         Append {
             events,
-            condition: None,
-            id: None,
+            ..Append::default()
         }
     }
 
@@ -403,7 +407,7 @@ mod tests {
                 marker: read.head,
                 criteria: by_course("c1"),
             }),
-            id: None,
+            ..Append::default()
         };
         assert_eq!(engine.append(&context, &guarded), Err(Error::ConditionFailed));
         assert_eq!(positions(&engine, &context, &[]), [0]);

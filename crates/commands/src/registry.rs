@@ -154,7 +154,7 @@ where
                 other => other,
             })
         })?;
-        execute(store, context, retries, &command, None)
+        execute(store, context, retries, &command, None, None)
             .await
             .map_err(|error| match error {
                 CommandError::Rejected(rejection) => CommandError::Rejected(rejection.to_string()),

@@ -27,8 +27,8 @@ fn in_memory() -> Application {
 fn one_event(id: Option<&str>) -> Append {
     Append {
         events: vec![event("A", &[])],
-        condition: None,
         id: id.map(|id| lamport::AppendId::new(id).unwrap()),
+        ..Append::default()
     }
 }
 

@@ -2,6 +2,7 @@
 
 use laravel::db::{self, col};
 use laravel::prelude::*;
+use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
 use crate::workbench::auth::Student;
@@ -18,15 +19,22 @@ pub struct NewCourse {
 
 /// Defines a course.
 ///
+/// With an `Idempotency-Key` header, a repeat under the key is answered as the first request was,
+/// and defines nothing.
+///
 /// # Errors
 ///
 /// Answers `422` if the course exists or has no seats.
-pub async fn define(Valid(input): Valid<NewCourse>) -> laravel::Result<(StatusCode, Json<Value>)> {
-    lamport::execute(DefineCourse {
+pub async fn define(input: ValidRequest<NewCourse>) -> laravel::Result<(StatusCode, Json<Value>)> {
+    let (input, request) = input.into_parts();
+    let mut execution = lamport::execute(DefineCourse {
         course: input.course.clone(),
         capacity: input.capacity,
-    })
-    .await?;
+    });
+    if let Some(key) = request.header("idempotency-key") {
+        execution = execution.idempotency_key(key);
+    }
+    execution.await?;
 
     Ok((
         StatusCode::CREATED,

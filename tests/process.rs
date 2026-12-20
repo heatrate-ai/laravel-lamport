@@ -185,8 +185,7 @@ pub mod slow {
                         .iter()
                         .map(|(name, student)| event(name, &[("student", student)]))
                         .collect(),
-                    condition: None,
-                    id: None,
+                    ..Append::default()
                 },
             )
             .await

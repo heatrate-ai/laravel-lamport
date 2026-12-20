@@ -127,8 +127,7 @@ impl Scenario {
         let context = ContextName::default();
         let given = lamport_core::Append {
             events: self.given,
-            condition: None,
-            id: None,
+            ..lamport_core::Append::default()
         };
         if let Err(error) = engine.append(&context, &given) {
             panic!("the given events cannot be appended: {error}");

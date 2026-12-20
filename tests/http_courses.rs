@@ -43,6 +43,8 @@ on_both_stores!(
     a_course_is_defined_once_and_with_a_seat,
     students_subscribe_until_the_course_is_full,
     a_student_subscribes_once_and_only_to_a_defined_course,
+    a_course_defined_again_under_its_idempotency_key_is_answered_as_the_first_time,
+    students_who_send_the_same_idempotency_key_each_define_their_own_course,
     a_guest_cannot_subscribe,
     a_student_subscribes_only_themselves,
     a_subscription_with_an_idempotency_key_is_accepted_then_carried_out_once,
@@ -78,6 +80,15 @@ pub fn with_database(store: &str) -> Application {
 pub async fn define(app: &Application, course: &str, capacity: u32) -> TestResponse {
     app.post("/api/courses")
         .json(json!({ "course": course, "capacity": capacity }))
+        .await
+}
+
+/// Defines a course as a student, under an idempotency key.
+async fn define_once(app: &Application, course: &str, student: &str, key: &str) -> TestResponse {
+    app.post("/api/courses")
+        .token(token(student))
+        .header("Idempotency-Key", key)
+        .json(json!({ "course": course, "capacity": 2 }))
         .await
 }
 
@@ -180,6 +191,24 @@ async fn a_student_subscribes_once_and_only_to_a_defined_course(app: Application
 
     assert_eq!(students(&app, "rust-101").await, ["ada"]);
     assert_eq!(students(&app, "go-101").await.len(), 0);
+}
+
+async fn a_course_defined_again_under_its_idempotency_key_is_answered_as_the_first_time(app: Application) {
+    for _ in 0..2 {
+        define_once(&app, "rust-101", "ada", "req-1").await.assert_created();
+    }
+
+    assert_eq!(stored(&app).await.len(), 1);
+    define(&app, "rust-101", 2).await.assert_status(422);
+}
+
+async fn students_who_send_the_same_idempotency_key_each_define_their_own_course(app: Application) {
+    define_once(&app, "rust-101", "ada", "req-1").await.assert_created();
+    define_once(&app, "go-101", "grace", "req-1").await.assert_created();
+
+    for course in ["rust-101", "go-101"] {
+        subscribe(&app, course, "linus").await.assert_created();
+    }
 }
 
 async fn a_guest_cannot_subscribe(app: Application) {

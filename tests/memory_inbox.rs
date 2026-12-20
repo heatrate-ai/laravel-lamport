@@ -91,7 +91,7 @@ async fn the_memory_store_works_the_oldest_available_command_under_its_key(app: 
     assert_eq!(
         store(&app)
             .await
-            .receipt(&ContextName::default(), &AppendId::new("req-1").unwrap())
+            .receipt(&ContextName::default(), None, &AppendId::new("req-1").unwrap())
             .await,
         Ok(None),
         "a durable run leaves no receipt under the command's key"

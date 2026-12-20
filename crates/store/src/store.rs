@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::Error;
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS};
 use lamport_core::{
-    Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Failure,
-    MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, SubmittedCommand,
+    Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter,
+    Failure, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
+    SubmittedCommand,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -157,8 +158,8 @@ impl Store {
     /// Appends events to `context`, unless the append's condition fails.
     ///
     /// The events get consecutive positions from the context's head. An append with an
-    /// identifier is made at most once while its receipt is kept: repeated, it is answered with
-    /// the positions it got the first time. See [`Store::prune_receipts`].
+    /// identifier is made at most once while its receipt is kept: repeated by the same actor, it is
+    /// answered with the positions it got the first time. See [`Store::prune_receipts`].
     ///
     /// # Errors
     ///
@@ -192,7 +193,10 @@ impl Store {
         appended
     }
 
-    /// Returns the positions the append made to `context` under `id` got, while its receipt is kept.
+    /// Returns the positions the append `actor` made to `context` under `id` got.
+    ///
+    /// It returns `None` once the receipt is pruned, and for an identifier only another actor
+    /// used. Without an actor, it looks for an anonymous append.
     ///
     /// # Errors
     ///
@@ -203,11 +207,16 @@ impl Store {
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.receipt", skip_all, fields(context = %context))]
-    pub async fn receipt(&self, context: &ContextName, id: &AppendId) -> Result<Option<Appended>> {
+    pub async fn receipt(
+        &self,
+        context: &ContextName,
+        actor: Option<&Actor>,
+        id: &AppendId,
+    ) -> Result<Option<Appended>> {
         match &self.engine {
-            Engine::Memory(engine) => Ok(engine.receipt(context, id)),
+            Engine::Memory(engine) => Ok(engine.receipt(context, actor, id)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, id).await,
+            Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, actor, id).await,
         }
     }
 
