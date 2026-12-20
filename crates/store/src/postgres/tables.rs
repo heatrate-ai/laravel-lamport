@@ -219,7 +219,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
         // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
         // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
-        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`, so PostgreSQL 15.
+        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`.
         format!(
             r#"CREATE TABLE "{commands}" (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

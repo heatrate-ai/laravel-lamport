@@ -6,7 +6,7 @@ Lamport is an event sourcing library for [Laravel for Rust](https://laravel.com/
 
 Lamport gives you:
 
-- Tagged [events](docs/events.md) with gap-free positions, kept in PostgreSQL or in memory.
+- Tagged [events](docs/events.md) with gap-free positions, kept in PostgreSQL (18 or newer) or in memory.
 - [Commands](docs/commands.md) that decide against the events they read, and nothing else.
 - [Durable commands](docs/durable-commands.md), accepted into an inbox and run exactly once by a worker, with dead letters for the ones that keep failing.
 - [Event processors](docs/processors.md) that keep your read models up to date and rebuild them from the first event when their shape changes.

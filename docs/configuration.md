@@ -42,7 +42,7 @@ A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the applic
 <a name="the-store"></a>
 ## The store
 
-With `LAMPORT_STORE=postgres`, the default, events are kept in `PostgreSQL`, which needs the package's `database-postgres` feature. Appends take turns on a lock that needs `READ COMMITTED`, `PostgreSQL`'s default isolation level; under `REPEATABLE READ` or `SERIALIZABLE`, an append that waits for another fails.
+With `LAMPORT_STORE=postgres`, the default, events are kept in `PostgreSQL` 18 or newer, which needs the package's `database-postgres` feature. Appends take turns on a lock that needs `READ COMMITTED`, `PostgreSQL`'s default isolation level; under `REPEATABLE READ` or `SERIALIZABLE`, an append that waits for another fails.
 
 With `LAMPORT_STORE=memory`, events are kept in the application's process and are gone when it exits. Use it for development without a database; tests [fake the store](testing.md#faking-the-store) instead.
 

@@ -46,10 +46,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest PostgreSQL the package supports, and the one of compose.yaml.
+        postgres: [18, 19]
     services:
       postgres:
-        # The image of compose.yaml.
-        image: postgres:19-alpine
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: password

@@ -62,6 +62,8 @@ It needs no `.env`: `workbench/main.rs` holds its settings, and a variable set i
 - PostgreSQL tests run against the server at `LAMPORT_TEST_DATABASE_URL`, by default the one of
   `compose.yaml`, `postgres://postgres:password@127.0.0.1:5433/lamport_test`. Each test borrows a
   copy of the database.
+- PostgreSQL 18 is the oldest supported. `compose.yaml` runs 19, and CI runs the tests on both, so
+  use nothing that only 19 has.
 - The end-to-end layer is the suite `workbench`: whatever a user can reach through the package
   gets a test over HTTP in `tests/http_<topic>.rs`, written once and run on both stores, with the
   PostgreSQL half under `slow`. To run this suite alone, with the server of `compose.yaml` up:
