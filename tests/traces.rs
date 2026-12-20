@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lamport::config::Lamport;
 use lamport::{
     Append, ContextName, Criterion, Decider, Error, Events, LamportServiceProvider, Position, RegistersCommands,
-    RegistersProcessors, Store, StoredEvent, TraceParent,
+    RegistersProcessors, Store, StoredEvent, TraceParent, Worked,
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -240,9 +240,9 @@ async fn wait_with(app: &Application, state: &str, note: &str) {
 }
 
 /// Runs one attempt, as a worker does: outside the request, and in no trace.
-async fn attempt(app: &Application) {
+async fn attempt(app: &Application) -> Worked {
     app.scope(async || lamport::work().await.unwrap().expect("a command to work"))
-        .await;
+        .await
 }
 
 /// A durable command's attempts are spans beneath the request that submitted it, however long
@@ -295,7 +295,7 @@ async fn an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_pa
     wait(&app, FAILS_ONCE).await;
     attempt(&app).await;
     app.travel_to("2026-12-14T09:00:10Z".parse::<Timestamp>().unwrap());
-    attempt(&app).await;
+    let worked = attempt(&app).await;
 
     let spans = exported();
     let [failed, done] = named(&spans, "Wait")[..] else {
@@ -309,7 +309,7 @@ async fn an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_pa
             ("messaging.operation.name", Value::from("process")),
             ("messaging.operation.type", Value::from("process")),
             ("messaging.destination.name", Value::from("lamport")),
-            ("messaging.message.id", Value::from("1")),
+            ("messaging.message.id", Value::from(worked.id.to_string())),
         ] {
             assert_eq!(attribute(span, key), Some(value), "{key}");
         }
