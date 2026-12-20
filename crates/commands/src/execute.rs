@@ -144,7 +144,7 @@ where
         });
     }
     let metadata = Metadata {
-        trace: crate::trace::current().map(|trace| trace.parent),
+        trace: lamport_store::trace::current().map(|trace| trace.parent),
         ..metadata.clone()
     };
     let attempts = retries.saturating_add(1);

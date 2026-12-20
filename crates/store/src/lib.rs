@@ -14,6 +14,7 @@
 #[cfg(feature = "database-postgres")]
 mod postgres;
 mod store;
+pub mod trace;
 
 #[cfg(feature = "database-postgres")]
 pub use postgres::{ContextTables, TableName, create_context_tables, drop_context_tables};

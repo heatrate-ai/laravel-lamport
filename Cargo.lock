@@ -2224,12 +2224,9 @@ dependencies = [
  "laravel-lamport-core",
  "laravel-lamport-store",
  "laravel-rust",
- "opentelemetry",
- "opentelemetry_sdk",
  "serde",
  "serde_json",
  "tracing",
- "tracing-opentelemetry",
 ]
 
 [[package]]
@@ -2273,9 +2270,12 @@ dependencies = [
  "laravel-lamport-core",
  "laravel-rust",
  "metrics",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-opentelemetry",
 ]
 
 [[package]]

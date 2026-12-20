@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use lamport::config::Lamport;
 use lamport::{
-    Append, ContextName, Criterion, Decider, Error, Events, LamportServiceProvider, Position, RegistersCommands, Store,
-    StoredEvent, TraceParent,
+    Append, ContextName, Criterion, Decider, Error, Events, LamportServiceProvider, Position, RegistersCommands,
+    RegistersProcessors, Store, StoredEvent, TraceParent,
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -16,6 +16,7 @@ use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 
 use crate::courses::{defined, subscribe};
+use crate::idle::Roster;
 
 /// The trace a client's request is part of.
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -23,7 +24,7 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CALLER: &str = "00f067aa0ba902b7";
 
 /// What the process's application exported; nextest gives each test a process of its own.
-static EXPORTED: LazyLock<InMemorySpanExporter> = LazyLock::new(InMemorySpanExporter::default);
+pub static EXPORTED: LazyLock<InMemorySpanExporter> = LazyLock::new(InMemorySpanExporter::default);
 
 /// The note of the [`Wait`] whose first attempt fails.
 const FAILS_ONCE: &str = "secret: fails once";
@@ -75,13 +76,14 @@ async fn waiting(note: String) -> laravel::Result<StatusCode> {
 
 /// Adds Lamport to `builder`, with a route that runs a command, one that submits a durable one, and
 /// the context `billing`, whose tables the test migrations create.
-fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
+pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
     builder
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
         })
         .with_services(|app| {
             app.lamport_commands().add_command::<Wait>();
+            app.lamport_processors().add(Roster);
         })
         .with_config(|config, env| {
             config.section_mut::<Lamport>().add_context(env, "billing");
@@ -95,7 +97,7 @@ fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
 }
 
 /// Has Laravel export the traces of `builder`'s application to [`EXPORTED`].
-fn exporting(builder: ApplicationBuilder) -> Application {
+pub fn exporting(builder: ApplicationBuilder) -> Application {
     builder
         .with_logging(move |logging, _| {
             let provider = SdkTracerProvider::builder().with_simple_exporter(EXPORTED.clone());
@@ -111,7 +113,7 @@ fn memory() -> ApplicationBuilder {
 }
 
 /// Returns an application on the memory engine, with Laravel exporting its traces.
-fn in_memory() -> Application {
+pub fn in_memory() -> Application {
     exporting(memory())
 }
 
@@ -121,7 +123,7 @@ fn untraced() -> Application {
 }
 
 /// Returns every span exported so far.
-fn exported() -> Vec<SpanData> {
+pub fn exported() -> Vec<SpanData> {
     EXPORTED.get_finished_spans().unwrap()
 }
 
@@ -155,7 +157,7 @@ fn parent(span: &SpanData) -> TraceParent {
 }
 
 /// The spans named `name`.
-fn named<'a>(spans: &'a [SpanData], name: &str) -> Vec<&'a SpanData> {
+pub fn named<'a>(spans: &'a [SpanData], name: &str) -> Vec<&'a SpanData> {
     spans.iter().filter(|span| span.name == name).collect()
 }
 
@@ -261,6 +263,12 @@ async fn each_attempt_continues_the_trace_of_the_request_that_submitted_its_comm
         assert_eq!(attempt.parent_span_id, request.span_context.span_id());
         assert_eq!(attempt.span_context.trace_state().header(), "vendor=abc");
     }
+    assert!(
+        spans
+            .iter()
+            .all(|span| span.span_context.trace_id().to_string() == TRACE),
+        "a worker exports its attempts, not how it looks for commands: {spans:#?}"
+    );
     let store = app.resolve::<Store>().await;
     let read = store.read(&ContextName::default(), &[], Position::ZERO, None).await;
     let events = read.unwrap().events;
@@ -338,12 +346,12 @@ async fn a_memory_command_refused_does_not_fail_its_span(app: Application) {
     a_refused_command_does_not_fail_its_span(app).await;
 }
 
-mod slow {
+pub mod slow {
     use laravel::testing::prelude::*;
 
     use crate::support::configure;
 
-    fn on_postgres() -> Application {
+    pub fn on_postgres() -> Application {
         super::exporting(super::installed(configure()))
     }
 

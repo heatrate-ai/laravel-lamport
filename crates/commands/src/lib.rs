@@ -15,12 +15,10 @@ mod carried;
 mod execute;
 mod registry;
 mod submit;
-mod trace;
 mod work;
 
 pub use carried::{ACTOR, CORRELATION};
 pub use execute::{CommandError, Executed, execute};
 pub use registry::{Commands, RegistersCommands};
 pub use submit::SubmitError;
-pub use trace::current as current_trace;
 pub use work::{Policy, Worked, work};

@@ -15,7 +15,7 @@ pub fn current() -> Option<TraceContext> {
 }
 
 /// Makes `span`, not entered yet, a child of the span `trace` names, if there is one.
-pub(crate) fn continue_from(span: &Span, trace: Option<&TraceContext>) {
+pub fn continue_from(span: &Span, trace: Option<&TraceContext>) {
     #[cfg(feature = "opentelemetry")]
     if let Some(trace) = trace {
         propagation::continue_from(span, trace);
@@ -24,12 +24,25 @@ pub(crate) fn continue_from(span: &Span, trace: Option<&TraceContext>) {
     let _ = (span, trace);
 }
 
+/// Returns a span beneath which nothing is traced: run in it how a worker looks for work.
+///
+/// Laravel does the same for its queue workers. A span that continues a trace of its own, or that
+/// names another parent, is traced again.
+#[must_use]
+pub fn untraced() -> Span {
+    #[cfg(feature = "opentelemetry")]
+    return propagation::untraced();
+    #[cfg(not(feature = "opentelemetry"))]
+    Span::none()
+}
+
 /// What Laravel does for its queued jobs, whose helpers are private to it.
 #[cfg(feature = "opentelemetry")]
 mod propagation {
     use std::collections::HashMap;
 
     use lamport_core::{TraceContext, TraceParent};
+    use opentelemetry::Context;
     use opentelemetry::propagation::TextMapPropagator as _;
     use opentelemetry_sdk::propagation::TraceContextPropagator;
     use tracing::Span;
@@ -55,5 +68,13 @@ mod propagation {
         }
         // Fails only for a span no layer exports, which has no trace to continue.
         let _ = span.set_parent(TraceContextPropagator::new().extract(&fields));
+    }
+
+    pub(super) fn untraced() -> Span {
+        // Laravel leaves spans of this target out of its log lines.
+        let span = tracing::debug_span!(target: "laravel::untraced", "untraced");
+        // Fails only for a span no layer exports, beneath which nothing is traced anyway.
+        let _ = span.set_parent(Context::new().with_telemetry_suppressed());
+        span
     }
 }

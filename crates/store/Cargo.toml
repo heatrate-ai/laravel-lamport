@@ -19,14 +19,19 @@ doc = false
 database-postgres = ["dep:laravel", "laravel/database-postgres", "dep:serde_json"]
 ## Failpoints in the durable worker, for Lamport's own crash tests.
 failure_injection = ["dep:fail", "fail/failpoints"]
+## The OpenTelemetry traces of commands, events, and processors.
+opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
 
 [dependencies]
 fail = { workspace = true, optional = true }
 lamport_core.workspace = true
 laravel = { workspace = true, optional = true }
 metrics.workspace = true
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing.workspace = true
+tracing-opentelemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

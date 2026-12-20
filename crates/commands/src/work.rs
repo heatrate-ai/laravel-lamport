@@ -13,7 +13,7 @@ use std::time::Duration;
 use lamport_core::{
     Attempted, Causation, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Metadata, Result,
 };
-use lamport_store::Store;
+use lamport_store::{Store, trace};
 use tracing::{Instrument as _, Span};
 
 use crate::carried::Carried;
@@ -79,8 +79,8 @@ pub struct Worked {
 /// Until the attempt is recorded, the current context has the values the command was submitted
 /// with, and the attempt has a span of its own, named after the command, in the trace it was
 /// submitted in. The span fails with any failure but a rejection, as an HTTP request's fails with
-/// a `5xx` and not with a `422`, and never says more of the error than its kind. Call it inside an
-/// application's context.
+/// a `5xx` and not with a `422`, and never says more of the error than its kind. The claim isn't
+/// traced, so an idle worker exports nothing. Call it inside an application's context.
 ///
 /// # Errors
 ///
@@ -93,13 +93,13 @@ pub async fn work(
     context: &ContextName,
     policy: &Policy,
 ) -> Result<Option<Worked>> {
-    let Some(claimed) = store.claim(context, policy.lease).await? else {
+    let Some(claimed) = store.claim(context, policy.lease).instrument(trace::untraced()).await? else {
         return Ok(None);
     };
     #[cfg(feature = "failure_injection")]
     fail::fail_point!(lamport_core::failpoints::AFTER_CLAIM);
     let span = span(context, &claimed);
-    crate::trace::continue_from(&span, claimed.trace.as_ref());
+    trace::continue_from(&span, claimed.trace.as_ref());
     async {
         let worked = attempt(store, commands, context, policy, claimed).await;
         let failure = match &worked {
