@@ -1,7 +1,9 @@
 //! Events as the store keeps them: a name, tags, and a JSON payload.
 
 use std::fmt;
+use std::time::SystemTime;
 
+use crate::metadata::Metadata;
 use crate::names::{EventName, Position, Tag};
 use crate::{Error, Result};
 
@@ -142,6 +144,13 @@ pub struct StoredEvent {
     pub tags: Vec<Tag>,
     /// The event's body.
     pub payload: Payload,
+    /// Who caused the event, the request it came from, and what led to it.
+    pub metadata: Metadata,
+    /// When the event was appended, by Laravel's clock. `PostgreSQL` keeps it to the microsecond.
+    ///
+    /// Events appended together share it. Order events by [`position`](Self::position) instead:
+    /// clocks of two servers can disagree, and a clock can be set back.
+    pub recorded_at: SystemTime,
 }
 
 impl StoredEvent {

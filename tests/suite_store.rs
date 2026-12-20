@@ -16,5 +16,6 @@ mod model;
 mod names;
 mod payloads;
 mod receipts;
+mod recorded_at;
 mod store;
 mod tables;

@@ -6,13 +6,12 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use lamport_commands::{ACTOR, CORRELATION};
 use lamport_core::{Actor, Error};
 use laravel::auth::Authenticatable;
 use laravel::context;
 use laravel::http::{Middleware, Next, Request, Response};
 use serde_json::Value;
-
-use crate::actor::{ACTOR, CORRELATION};
 
 /// Records who sends each request, as the application's guard for `U` found them.
 ///
@@ -29,8 +28,9 @@ use crate::actor::{ACTOR, CORRELATION};
 /// types with the same id are the same actor, so give such types ids that cannot be equal, such as
 /// ULIDs.
 ///
-/// The middleware also keeps the request's `X-Request-Id`. Both are hidden values of Laravel's
-/// context, so log lines do not carry them.
+/// The middleware also keeps the request's `X-Request-Id`. The events of a command that
+/// [`execute`](crate::execute) runs record both. They are hidden values of Laravel's context, so
+/// log lines do not carry them.
 ///
 /// A request fails with `500` if the guard fails, if the route has no guard for `U`, or if the
 /// user's id is not a valid [`Actor`]. Taking such a user for a guest would mix their requests

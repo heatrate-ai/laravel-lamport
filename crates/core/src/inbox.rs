@@ -4,7 +4,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use crate::{Actor, AppendId, CommandName, Decider, Error, Payload, Result};
+use serde_json::{Map, Value};
+
+use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, TraceContext};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,10 +90,17 @@ pub struct NewCommand {
     pub name: CommandName,
     /// The command's fields.
     pub payload: Payload,
+    /// The id of the request the command is submitted in.
+    pub correlation: Option<CorrelationId>,
+    /// The values the request's log lines carry, which those of the command's attempts carry too.
+    pub log_context: Map<String, Value>,
+    /// The trace the command is submitted in, which its attempts continue.
+    pub trace: Option<TraceContext>,
 }
 
 impl NewCommand {
-    /// Returns `command` as the inbox keeps it, submitted by `actor` under `key`.
+    /// Returns `command` as the inbox keeps it, submitted by `actor` under `key`, outside a
+    /// request.
     ///
     /// # Errors
     ///
@@ -103,6 +112,9 @@ impl NewCommand {
             key,
             name: CommandName::new(C::NAME)?,
             payload: command.encode()?,
+            correlation: None,
+            log_context: Map::new(),
+            trace: None,
         })
     }
 }
@@ -189,12 +201,20 @@ pub struct Submitted {
 pub struct Claimed {
     /// The inbox's identifier for the command.
     pub id: CommandId,
+    /// Who submitted the command, or `None` if it was an anonymous request.
+    pub actor: Option<Actor>,
     /// The key the command was submitted under.
     pub key: AppendId,
     /// The command's name, which it is run by.
     pub name: CommandName,
     /// The command's fields.
     pub payload: Payload,
+    /// The id of the request the command was submitted in.
+    pub correlation: Option<CorrelationId>,
+    /// The values that request's log lines carried.
+    pub log_context: Map<String, Value>,
+    /// The trace the command was submitted in.
+    pub trace: Option<TraceContext>,
     /// The attempt this claim is, counting from 1.
     pub attempts: u32,
     /// The command's claims so far, this one included; unlike `attempts`, a retry never resets it.

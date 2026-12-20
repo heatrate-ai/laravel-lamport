@@ -8,6 +8,7 @@
     - [The derive beneath the attribute](#the-derive-beneath-the-attribute)
 - [Changing events](#changing-events)
 - [Reading events back](#reading-events-back)
+- [Who did what](#who-did-what)
 - [Positions](#positions)
 
 <a name="introduction"></a>
@@ -165,7 +166,7 @@ pub struct CourseOpened {
 <a name="reading-events-back"></a>
 ## Reading events back
 
-Commands receive stored events as `lamport::StoredEvent`, which carries the event's `position`, `name`, `tags`, and `payload`. To turn one back into your type, call `decode`:
+Commands receive stored events as `lamport::StoredEvent`, which carries the event's `position`, `name`, `tags`, and `payload`, and its record of [who did what](#who-did-what). To turn one back into your type, call `decode`:
 
 ```rust
 if let Some(defined) = event.decode::<CourseDefined>()? {
@@ -176,6 +177,54 @@ if let Some(defined) = event.decode::<CourseDefined>()? {
 `decode` returns `None` for an event stored under another name, so a command that selects several kinds of event tries each in turn. It fails if the payload doesn't fit the type, such as after a field was added without `Option` or `#[lamport(default)]`.
 
 Errors never quote an event's payload, which may hold personal data. A decoding error names the event, its position, and the field, but not what it holds: ``the event at position 7 does not decode: the field `capacity` of `CourseDefined` is missing``.
+
+<a name="who-did-what"></a>
+## Who did what
+
+Lamport records who caused each event and what led to it. You don't write any of this yourself. A `StoredEvent` has it in `metadata` and `recorded_at`:
+
+| Field | What it holds |
+| --- | --- |
+| `metadata.actor` | The id of the user who sent the request |
+| `metadata.correlation` | The request's id, the `X-Request-Id` of its response |
+| `metadata.causation` | The `command` that appended the event, and its `id` in the inbox if it was [durable](durable-commands.md) |
+| `metadata.trace` | The OpenTelemetry span that appended the event, with [tracing](tracing.md) on |
+| `recorded_at` | The time it was appended, by Laravel's clock |
+
+The fields in `metadata` are `None` when there is nothing to record. The actor and the correlation come from the [`Record` middleware](installation.md#recording-who-sends-a-request), so they are `None` on a route without it and in a console command. A guest's request has a correlation and no actor.
+
+This handler lists what happened to a course. It asks for a logged-in user, since the list names people:
+
+```rust
+use lamport::{ContextName, Criterion, Position, Store, Tag};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::{Value, json};
+
+use crate::models::User;
+
+pub async fn history(
+    Authenticated(_user): Authenticated<User>,
+    Params(course): Params<String>,
+) -> laravel::Result<Json<Vec<Value>>> {
+    let store = laravel::container::resolve::<Store>().await?;
+    let about_the_course = [Criterion { names: vec![], tags: vec![Tag::new("course", course)?] }];
+    let read = store.read(&ContextName::default(), &about_the_course, Position::ZERO, None).await?;
+
+    let mut history = Vec::new();
+    for event in read.events {
+        history.push(json!({
+            "event": event.name.to_string(),
+            "by": event.metadata.actor.map(|actor| actor.to_string()),
+            "at": Timestamp::try_from(event.recorded_at)?.to_string(),
+        }));
+    }
+
+    Ok(Json(history))
+}
+```
+
+The record is for looking back, not for deciding. A command that decides on who is asking takes them [as a field](commands.md#deciding-on-whos-asking), and a fact your application needs, such as who approved an invoice, belongs in the event itself.
 
 <a name="positions"></a>
 ## Positions

@@ -18,6 +18,10 @@ use crate::execute::{Running, running};
 /// dead, with a dead letter. Returns `None` when no command is available. Name another context
 /// with [`context`](Work::context).
 ///
+/// The attempt has the actor, the request id, and the logged context values the command was
+/// submitted with, in place of the worker's own, which are back once it ends. Its events record
+/// the command's id in the inbox as their [`causation`](crate::Metadata::causation).
+///
 /// # Examples
 ///
 /// ```ignore

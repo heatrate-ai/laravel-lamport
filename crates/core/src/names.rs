@@ -118,6 +118,11 @@ name!(
     "a" "context name"
 );
 name!(
+    /// The id of a request, such as its `X-Request-Id`, which everything it led to shares.
+    CorrelationId,
+    "a" "correlation id"
+);
+name!(
     /// The name of an event, such as `StudentSubscribed`.
     EventName,
     "an" "event name"

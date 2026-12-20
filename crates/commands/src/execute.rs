@@ -12,7 +12,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use lamport_core::{
-    Actor, Append, AppendId, Appended, Condition, ContextName, Decider, Error, NewEvent, Position, Selection,
+    Append, AppendId, Appended, Condition, ContextName, Decider, Error, Metadata, NewEvent, Position, Selection,
 };
 use lamport_store::Store;
 use laravel::http::StatusCode;
@@ -110,8 +110,11 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// that nothing the criteria select was appended since the read. A command deciding nothing
 /// appends nothing, unless it runs under a key, whose receipt is then kept.
 ///
-/// Under `key`, a run whose `actor` already has a receipt for the key is answered with its
-/// positions, without deciding: the key names one request of that actor, which runs once.
+/// The events are stored with `metadata`, and with the trace of this run in place of its own.
+///
+/// Under `key`, a run whose actor, as `metadata` has them, already has a receipt for the key is
+/// answered with its positions, without deciding: the key names one request of that actor, which
+/// runs once.
 ///
 /// # Errors
 ///
@@ -125,12 +128,13 @@ pub async fn execute<C>(
     context: &ContextName,
     retries: u32,
     command: &C,
-    actor: Option<&Actor>,
+    metadata: &Metadata,
     key: Option<&AppendId>,
 ) -> Result<Executed, CommandError<C::Rejection>>
 where
     C: Decider + Sync,
 {
+    let actor = metadata.actor.as_ref();
     if let Some(key) = key
         && let Some(appended) = store.receipt(context, actor, key).await?
     {
@@ -139,6 +143,10 @@ where
             deduplicated: true,
         });
     }
+    let metadata = Metadata {
+        trace: lamport_store::trace::current().map(|trace| trace.parent),
+        ..metadata.clone()
+    };
     let attempts = retries.saturating_add(1);
     // ponytail: runs again at once, without backoff; add jittered backoff if contended
     // commands ever waste their runs.
@@ -158,7 +166,7 @@ where
         let append = Append {
             events: decided,
             condition: Some(Condition { marker: head, criteria }),
-            actor: actor.cloned(),
+            metadata: metadata.clone(),
             id: key.cloned(),
         };
         // ponytail: a run racing another under the same key that decided the same events gets

@@ -1,14 +1,33 @@
 //! Reads: the events criteria select, with the head, in one statement.
 
 use std::fmt::Write as _;
+use std::time::SystemTime;
 
-use lamport_core::{Criterion, Error, EventName, Payload, Position, Result, Selection, StoredEvent, Tag};
+use lamport_core::{
+    Actor, Causation, CommandId, CommandName, CorrelationId, Criterion, Error, EventName, Metadata, Payload, Position,
+    Result, Selection, StoredEvent, Tag, TraceParent,
+};
+use laravel::db::FromRow;
+use laravel::time::Timestamp;
 
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
-/// A row of a read: the head, then the event's columns, `None` when the head has no events.
-type Row = (i64, Option<i64>, Option<String>, Option<String>, Option<String>);
+/// A row of a read: the head, then the event's columns, all `None` when the read selects no event.
+#[derive(Debug, Clone, Default, FromRow)]
+struct Row {
+    head: i64,
+    position: Option<i64>,
+    name: Option<String>,
+    payload: Option<String>,
+    tags: Option<String>,
+    actor: Option<String>,
+    correlation: Option<String>,
+    causation: Option<String>,
+    causation_id: Option<i64>,
+    trace: Option<String>,
+    recorded_at: Option<Timestamp>,
+}
 
 /// Reads the events of a context that `criteria` select, from `from` on, at most `limit`.
 ///
@@ -48,7 +67,7 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             Some(limit) => format!(" ORDER BY position LIMIT {limit}"),
             None => " ORDER BY position".to_owned(),
         };
-        format!(r#"SELECT position, name, payload, tags FROM "{events}" WHERE position >= {from}{limited}"#)
+        format!(r#"SELECT * FROM "{events}" WHERE position >= {from}{limited}"#)
     } else {
         let matches: Vec<String> = criteria
             .iter()
@@ -59,12 +78,12 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             None => " ORDER BY u.position".to_owned(),
         };
         format!(
-            r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN "{events}" v ON v.position = m.position"#,
+            r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.* FROM matches m JOIN "{events}" v ON v.position = m.position"#,
             matches.join(" UNION ")
         )
     };
     read.sql = format!(
-        r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
+        r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
     );
     read
 }
@@ -132,38 +151,40 @@ fn names(read: &mut Statement, names: &[EventName]) -> String {
 /// Returns [`Error::Internal`] if there is no row, as the head table always has one, or if a
 /// row does not decode.
 fn selection(rows: Vec<Row>) -> Result<Selection> {
-    let Some(&(head, ..)) = rows.first() else {
+    let Some(&Row { head, .. }) = rows.first() else {
         return Err(Error::Internal("the context's head table has no row".to_owned()));
     };
-    let mut events = Vec::with_capacity(rows.len());
-    for row in rows {
-        let (_, Some(position), Some(name), Some(payload), Some(tags)) = row else {
-            continue;
-        };
-        events.push(stored(position, name, &payload, &tags)?);
-    }
+    let events = rows.into_iter().filter_map(|row| stored(row).transpose());
     Ok(Selection {
+        events: events.collect::<Result<_>>()?,
         head: Position::new(
             u64::try_from(head).map_err(|error| Error::Internal(format!("the head is negative: {error}")))?,
         ),
-        events,
     })
 }
 
-/// Decodes one stored event. Tags are stored as a JSON array of `[key, value]` pairs, in order.
+/// Decodes the event of `row`, or returns `None` if it has none. Tags are stored as a JSON array
+/// of `[key, value]` pairs, in order.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Internal`] if a column does not decode; the message never quotes the
 /// payload.
-fn stored(position: i64, name: String, payload: &str, tags: &str) -> Result<StoredEvent> {
+fn stored(row: Row) -> Result<Option<StoredEvent>> {
+    let (Some(position), Some(name), Some(payload), Some(tags), Some(recorded_at)) =
+        (row.position, row.name, row.payload, row.tags, row.recorded_at)
+    else {
+        return Ok(None);
+    };
     let internal = |what: &str, error: &dyn std::fmt::Display| {
         Error::Internal(format!(
             "the stored {what} of position {position} do not decode: {error}"
         ))
     };
-    let pairs: Vec<(String, String)> = serde_json::from_str(tags).map_err(|error| internal("tags", &error))?;
-    Ok(StoredEvent {
+    let pairs: Vec<(String, String)> = serde_json::from_str(&tags).map_err(|error| internal("tags", &error))?;
+    let metadata = |error: Error| internal("metadata", &error);
+    let causation_id = row.causation_id.map(CommandId::new);
+    Ok(Some(StoredEvent {
         position: Position::new(u64::try_from(position).map_err(|error| internal("position", &error))?),
         name: EventName::new(name).map_err(|error| internal("name", &error))?,
         tags: pairs
@@ -172,14 +193,31 @@ fn stored(position: i64, name: String, payload: &str, tags: &str) -> Result<Stor
             .collect::<Result<_>>()
             .map_err(|error| internal("tags", &error))?,
         payload: Payload::from_json(payload).map_err(|error| internal("payload", &error))?,
-    })
+        metadata: Metadata {
+            actor: row.actor.map(Actor::new).transpose().map_err(metadata)?,
+            correlation: row.correlation.map(CorrelationId::new).transpose().map_err(metadata)?,
+            causation: row
+                .causation
+                .map(|command| {
+                    Ok(Causation {
+                        command: CommandName::new(command)?,
+                        id: causation_id,
+                    })
+                })
+                .transpose()
+                .map_err(metadata)?,
+            trace: row.trace.map(TraceParent::new).transpose().map_err(metadata)?,
+        },
+        recorded_at: SystemTime::try_from(recorded_at).map_err(|error| internal("time", &error))?,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use lamport_core::{ContextName, Criterion, Error, EventName, Position, Tag};
+    use laravel::time::Timestamp;
 
-    use super::{selection, statement};
+    use super::{Row, selection, statement};
     use crate::postgres::statement::Bind;
     use crate::postgres::tables::ContextTables;
 
@@ -201,7 +239,7 @@ mod tests {
         Bind::Text(value.to_owned())
     }
 
-    const HEAD: &str = r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "billing_head" h LEFT JOIN LATERAL ("#;
+    const HEAD: &str = r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "billing_head" h LEFT JOIN LATERAL ("#;
     const TAIL: &str = ") e ON true ORDER BY e.position";
 
     #[test]
@@ -211,16 +249,14 @@ mod tests {
         assert_eq!(
             read.sql,
             format!(
-                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position LIMIT $2::bigint{TAIL}"#
+                r#"{HEAD}SELECT * FROM "billing_events" WHERE position >= $1::bigint ORDER BY position LIMIT $2::bigint{TAIL}"#
             )
         );
         assert_eq!(read.binds, [Bind::Integer(3), Bind::Integer(10)]);
         let unlimited = statement(&tables(), &[criterion(&[], &[])], Position::ZERO, None);
         assert_eq!(
             unlimited.sql,
-            format!(
-                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position{TAIL}"#
-            )
+            format!(r#"{HEAD}SELECT * FROM "billing_events" WHERE position >= $1::bigint ORDER BY position{TAIL}"#)
         );
     }
 
@@ -245,7 +281,7 @@ mod tests {
                  AND EXISTS (SELECT 1 FROM \"billing_events\" n WHERE n.position = t.position AND n.name IN ($7::text, $8::text)) \
                  ORDER BY t.position LIMIT $2::bigint)\
                  ) u ORDER BY u.position LIMIT $2::bigint) \
-                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+                 SELECT v.* FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
             )
         );
         assert_eq!(
@@ -279,7 +315,7 @@ mod tests {
                  (SELECT n.position FROM \"billing_events\" n WHERE n.name IN ($2::text) AND n.position >= $1::bigint) \
                  UNION (SELECT t.position FROM \"billing_tags\" t WHERE t.key = $3::text AND t.value = $4::text AND t.position >= $1::bigint)\
                  ) u ORDER BY u.position) \
-                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+                 SELECT v.* FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
             )
         );
         assert_eq!(
@@ -288,17 +324,24 @@ mod tests {
         );
     }
 
+    /// Returns the row of an event without metadata, under the head 9.
+    fn row(position: i64, name: &str, payload: &str, tags: &str) -> Row {
+        Row {
+            head: 9,
+            position: Some(position),
+            name: Some(name.to_owned()),
+            payload: Some(payload.to_owned()),
+            tags: Some(tags.to_owned()),
+            recorded_at: Some(Timestamp::UNIX_EPOCH),
+            ..Row::default()
+        }
+    }
+
     #[test]
     fn rows_decode_into_the_head_and_the_events_with_their_tags_in_order() {
         let selected = selection(vec![
-            (
-                9,
-                Some(2),
-                Some("A".into()),
-                Some(r#"{"x": 1}"#.into()),
-                Some(r#"[["course", "c1"], ["student", "s1"]]"#.into()),
-            ),
-            (9, Some(4), Some("B".into()), Some("{}".into()), Some("[]".into())),
+            row(2, "A", r#"{"x": 1}"#, r#"[["course", "c1"], ["student", "s1"]]"#),
+            row(4, "B", "{}", "[]"),
         ])
         .unwrap();
 
@@ -314,7 +357,11 @@ mod tests {
         );
         assert_eq!(selected.events[1].position, Position::new(4));
 
-        let nothing = selection(vec![(3, None, None, None, None)]).unwrap();
+        let nothing = selection(vec![Row {
+            head: 3,
+            ..Row::default()
+        }])
+        .unwrap();
         assert_eq!((nothing.head, nothing.events.len()), (Position::new(3), 0));
     }
 
@@ -324,18 +371,20 @@ mod tests {
             selection(Vec::new()),
             Err(Error::Internal("the context's head table has no row".to_owned()))
         );
-        let Err(Error::Internal(message)) = selection(vec![(
-            1,
-            Some(0),
-            Some("A".into()),
-            Some("{}".into()),
-            Some("{}".into()),
-        )]) else {
-            panic!("expected an internal error");
-        };
-        assert!(
-            message.starts_with("the stored tags of position 0 do not decode"),
-            "{message}"
-        );
+        for (row, message) in [
+            (row(0, "A", "{}", "{}"), "the stored tags of position 0 do not decode"),
+            (
+                Row {
+                    trace: Some("a trace".to_owned()),
+                    ..row(1, "A", "{}", "[]")
+                },
+                "the stored metadata of position 1 do not decode",
+            ),
+        ] {
+            let Err(Error::Internal(found)) = selection(vec![row]) else {
+                panic!("expected an internal error");
+            };
+            assert!(found.starts_with(message), "{found}");
+        }
     }
 }

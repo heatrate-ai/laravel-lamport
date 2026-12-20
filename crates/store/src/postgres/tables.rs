@@ -196,6 +196,11 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 name text NOT NULL,
                 payload json NOT NULL,
                 tags jsonb NOT NULL,
+                actor text,
+                correlation text,
+                causation text,
+                causation_id bigint,
+                trace text,
                 recorded_at timestamptz NOT NULL
             )"#
         ),
@@ -232,6 +237,10 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 idempotency_key text NOT NULL,
                 name text NOT NULL,
                 payload json NOT NULL,
+                correlation text,
+                log_context json NOT NULL,
+                trace text,
+                trace_state text,
                 status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
                 attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                 claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),

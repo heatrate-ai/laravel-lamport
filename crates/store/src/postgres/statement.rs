@@ -52,6 +52,12 @@ impl Statement {
         format!("${}::bigint", self.binds.len())
     }
 
+    /// Binds `value` as [`integer`](Self::integer) does, or returns a null of type `bigint` for
+    /// `None`.
+    pub(crate) fn optional_integer(&mut self, value: Option<i64>) -> String {
+        value.map_or_else(|| "NULL::bigint".to_owned(), |value| self.integer(value))
+    }
+
     /// Returns the statement as a query on `connection`, with its values bound.
     pub(crate) fn on(self, connection: &Connection) -> Query<'static> {
         bind(connection.query(AssertSqlSafe(self.sql)), self.binds)

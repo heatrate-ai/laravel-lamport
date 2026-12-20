@@ -1,7 +1,13 @@
 //! The handlers of the courses' routes.
 
+use lamport::config::Lamport;
+use lamport::{
+    Actor, CommandId, ContextName, CorrelationId, Criterion, Position, Store, StoredEvent, Tag, TraceParent,
+};
+use laravel::Error;
 use laravel::db::{self, col};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::validation::ValidRequest;
 use serde_json::{Value, json};
 
@@ -92,4 +98,50 @@ pub async fn roster(Params(course): Params<String>) -> laravel::Result<Json<Vec<
         .await?;
 
     Ok(Json(students))
+}
+
+/// Lists what happened to a course, in order, with who did it: the user, their request, the
+/// command, the request's trace if Laravel exports traces, and the time.
+///
+/// It reads the events themselves, so a subscription appears in it as soon as it is made.
+///
+/// # Errors
+///
+/// Answers `401` to a guest, since the history names people, and `422` if the course's name is not
+/// one an event can have. Fails if the store does.
+// ponytail: answers with the whole history, which a course's seats keep short; page through
+// `Store::read`'s positions for one that grows.
+pub async fn history(
+    Authenticated(_student): Authenticated<Student>,
+    Params(course): Params<String>,
+) -> laravel::Result<Json<Vec<Value>>> {
+    let course = Tag::new("course", course).map_err(|error| Error::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+    let criteria = [Criterion {
+        names: Vec::new(),
+        tags: vec![course],
+    }];
+    let store = laravel::container::resolve::<Store>().await?;
+    let context = ContextName::new(&laravel::config().section::<Lamport>().default_context)?;
+    let read = store.read(&context, &criteria, Position::ZERO, None).await?;
+
+    read.events.iter().map(entry).collect::<laravel::Result<_>>().map(Json)
+}
+
+/// Returns an event as the history lists it.
+///
+/// # Errors
+///
+/// Fails if the event's time is out of Laravel's range, which its clock never gives.
+fn entry(event: &StoredEvent) -> laravel::Result<Value> {
+    let by = &event.metadata;
+    Ok(json!({
+        "event": event.name.as_str(),
+        "actor": by.actor.as_ref().map(Actor::as_str),
+        "correlation": by.correlation.as_ref().map(CorrelationId::as_str),
+        "causation": by.causation.as_ref().map(|causation| {
+            json!({ "command": causation.command.as_str(), "id": causation.id.map(CommandId::value) })
+        }),
+        "trace": by.trace.as_ref().map(TraceParent::as_str),
+        "recorded_at": Timestamp::try_from(event.recorded_at)?.to_string(),
+    }))
 }

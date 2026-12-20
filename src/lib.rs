@@ -50,9 +50,10 @@ pub use lamport_core::failpoints;
 pub use lamport_core::metrics;
 #[doc(inline)]
 pub use lamport_core::{
-    Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, Command, CommandId, CommandName, CommandStatus,
-    Condition, ContextName, Criterion, DeadLetter, Decider, Error, Event, EventName, Events, Failure, NewCommand,
-    NewEvent, Payload, Position, ProcessorName, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue,
+    Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
+    CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
+    Events, Failure, Metadata, NewCommand, NewEvent, Payload, Position, ProcessorName, Result, Selection, StoredEvent,
+    Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};

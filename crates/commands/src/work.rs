@@ -10,9 +10,13 @@
 
 use std::time::Duration;
 
-use lamport_core::{Attempted, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Result};
-use lamport_store::Store;
+use lamport_core::{
+    Attempted, Causation, Claimed, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Metadata, Result,
+};
+use lamport_store::{Store, trace};
+use tracing::{Instrument as _, Span};
 
+use crate::carried::Carried;
 use crate::{CommandError, Commands, Executed};
 
 /// How a worker runs durable commands: their lease, their reruns on conflict, and their retries.
@@ -72,6 +76,12 @@ pub struct Worked {
 /// attempt, because a worker stopped mid-attempt and its lease ran out, is made dead without
 /// running. Returns `None` when no command is available.
 ///
+/// Until the attempt is recorded, the current context has the values the command was submitted
+/// with, and the attempt has a span of its own, named after the command, in the trace it was
+/// submitted in. The span fails with any failure but a rejection, as an HTTP request's fails with
+/// a `5xx` and not with a `422`, and never says more of the error than its kind. The claim isn't
+/// traced, so an idle worker exports nothing. Call it inside an application's context.
+///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] for a lease of zero or a backoff too long for Laravel's clock, and [`Error::Storage`] if the
@@ -83,11 +93,97 @@ pub async fn work(
     context: &ContextName,
     policy: &Policy,
 ) -> Result<Option<Worked>> {
-    let Some(claimed) = store.claim(context, policy.lease).await? else {
+    let Some(claimed) = store.claim(context, policy.lease).instrument(trace::untraced()).await? else {
         return Ok(None);
     };
     #[cfg(feature = "failure_injection")]
     fail::fail_point!(lamport_core::failpoints::AFTER_CLAIM);
+    let span = span(context, &claimed);
+    trace::continue_from(&span, claimed.trace.as_ref());
+    async {
+        let worked = attempt(store, commands, context, policy, claimed).await;
+        let failure = match &worked {
+            Ok(Worked { outcome, .. }) => failure(outcome),
+            Err(error) => Some(kind(error)),
+        };
+        if let Some(failure) = failure {
+            Span::current()
+                .record("otel.status_code", "error")
+                .record("error.type", failure);
+        }
+        worked.map(Some)
+    }
+    .instrument(span)
+    .await
+}
+
+/// Returns the span of the attempt `claimed`, with the attributes Laravel gives the span of a
+/// queued job's attempt.
+fn span(context: &ContextName, claimed: &Claimed) -> Span {
+    tracing::info_span!(
+        "lamport.attempt",
+        attempt = claimed.attempts,
+        otel.name = %claimed.name,
+        otel.kind = "consumer",
+        otel.status_code = tracing::field::Empty,
+        error.type = tracing::field::Empty,
+        sentry.name = %claimed.name,
+        sentry.op = "queue.process",
+        messaging.system = "lamport",
+        messaging.operation.name = "process",
+        messaging.operation.type = "process",
+        messaging.destination.name = %context,
+        messaging.message.id = %claimed.id,
+    )
+}
+
+/// Returns what failed an attempt, or `None` if it succeeded or the command was rejected.
+///
+/// It names the error's kind only: its message can quote the command's payload.
+fn failure(outcome: &Attempted<Executed, CommandError<String>>) -> Option<&'static str> {
+    match outcome {
+        Attempted::Done(_) | Attempted::Failed(CommandError::Rejected(_)) => None,
+        Attempted::LeaseLost => Some("lease_lost"),
+        Attempted::Failed(CommandError::Conflict { .. }) => Some("conflict"),
+        Attempted::Failed(CommandError::Invalid(error) | CommandError::Failed(error)) => Some(kind(error)),
+    }
+}
+
+/// Returns the kind of `error`, as OpenTelemetry's `error.type`.
+fn kind(error: &Error) -> &'static str {
+    match error {
+        Error::ConditionFailed => "conflict",
+        Error::Invalid(_) => "invalid",
+        Error::Internal(_) => "internal",
+        Error::Storage(_) => "storage",
+        Error::Unsupported(_) => "unsupported",
+        // What OpenTelemetry names an error without a name of its own.
+        _ => "_OTHER",
+    }
+}
+
+/// Runs the claimed command `claimed`, and records how the attempt leaves it.
+///
+/// # Errors
+///
+/// Returns the errors of [`work`], but for those of the claim.
+async fn attempt(
+    store: &Store,
+    commands: &Commands,
+    context: &ContextName,
+    policy: &Policy,
+    claimed: Claimed,
+) -> Result<Worked> {
+    let _carried = Carried::from(&claimed);
+    let metadata = Metadata {
+        actor: claimed.actor.clone(),
+        correlation: claimed.correlation.clone(),
+        causation: Some(Causation {
+            command: claimed.name.clone(),
+            id: Some(claimed.id),
+        }),
+        trace: None,
+    };
     let outcome = if claimed.attempts > policy.max_attempts {
         Attempted::Failed(CommandError::Failed(Error::Internal(format!(
             "the command used its {} attempts: the last ended with its lease, before it finished",
@@ -102,7 +198,7 @@ pub async fn work(
             Some(run) => {
                 store
                     .complete(context, &claimed, async || {
-                        run(store, context, policy.conflict_retries, &claimed.payload).await
+                        run(store, context, policy.conflict_retries, &claimed.payload, &metadata).await
                     })
                     .await?
             }
@@ -129,11 +225,11 @@ pub async fn work(
         settled = ?settled,
         "worked a durable command"
     );
-    Ok(Some(Worked {
+    Ok(Worked {
         id: claimed.id,
         name: claimed.name,
         attempts: claimed.attempts,
         outcome,
         settled,
-    }))
+    })
 }

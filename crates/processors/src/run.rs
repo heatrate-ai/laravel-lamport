@@ -8,8 +8,9 @@
     clippy::indexing_slicing
 )]
 
-use lamport_core::{Batch, ContextName, Position, ProcessorName, Result};
-use lamport_store::Store;
+use lamport_core::{Batch, ContextName, Position, ProcessorName, Result, StoredEvent};
+use lamport_store::{Store, trace};
+use tracing::{Instrument as _, Span};
 
 use crate::Processors;
 use crate::registry::Erased;
@@ -86,7 +87,9 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
             },
         };
         if let Progress::Failed { error } = &progress {
-            tracing::error!(processor = name, error = %error, "an event processor failed");
+            // In no span: Laravel can export a log line with the span it is in, and the error can
+            // quote an event.
+            tracing::error!(parent: None, processor = name, error = %error, "an event processor failed");
         }
         match ProcessorName::new(name) {
             Ok(processor) => processed.push(Processed { processor, progress }),
@@ -202,7 +205,42 @@ impl Ran {
     }
 }
 
+/// Applies `events` to the read model of `processor`, in the current span, which fails with them.
+///
+/// # Errors
+///
+/// Returns the first error of the processor.
+async fn apply(processor: &dyn Erased, events: &[StoredEvent]) -> laravel::Result<()> {
+    for event in events {
+        if let Err(error) = processor.apply(event).await {
+            // The error is the application's, and its message can quote the event.
+            Span::current()
+                .record("otel.status_code", "error")
+                .record("error.type", "_OTHER");
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the span of a batch of `events` events, beneath `parent`, named after the processor.
+fn span(parent: &Span, context: &ContextName, processor: &ProcessorName, events: usize) -> Span {
+    tracing::info_span!(
+        parent: parent.id(),
+        "lamport.apply",
+        context = %context,
+        events,
+        otel.name = %processor,
+        otel.status_code = tracing::field::Empty,
+        error.type = tracing::field::Empty,
+        sentry.name = %processor,
+    )
+}
+
 /// Runs one processor until it is caught up, or for at most [`MAX_BATCHES`] batches.
+///
+/// A batch's events are applied in a span of their own. How the runner looks for them, and how it
+/// keeps the checkpoint, isn't traced, so a run with nothing to apply exports nothing.
 ///
 /// # Errors
 ///
@@ -219,16 +257,20 @@ async fn run(
     let context = context.map(ContextName::new).transpose()?;
     let context = context.as_ref().unwrap_or(default);
     let criteria = processor.criteria()?;
+    let caller = Span::current();
     let mut advanced: Option<(Position, Position, usize)> = None;
     let mut stopped = Stopped::AtCap;
     for _ in 0..MAX_BATCHES {
         let batch = store
             .process(context, &name, &criteria, BATCH, async |events| {
-                for event in events {
-                    processor.apply(event).await?;
+                if events.is_empty() {
+                    return Ok(());
                 }
-                Ok::<_, laravel::Error>(())
+                apply(processor, events)
+                    .instrument(span(&caller, context, &name, events.len()))
+                    .await
             })
+            .instrument(trace::untraced())
             .await?;
         match batch {
             Batch::Busy => {

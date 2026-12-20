@@ -32,7 +32,7 @@ enum Engine {
 #[derive(Debug, Clone)]
 pub struct Store {
     engine: Engine,
-    /// The clock the memory engine's inbox reads; the PostgreSQL engine reads Laravel's.
+    /// The clock the memory engine's times come from; the PostgreSQL engine reads Laravel's.
     clock: fn() -> SystemTime,
 }
 
@@ -46,11 +46,11 @@ impl Store {
         }
     }
 
-    /// Returns the store with the memory engine's inbox reading its times from `clock`.
+    /// Returns the store with the memory engine's times read from `clock`.
     ///
-    /// Lamport's provider gives the memory store Laravel's clock, so leases and backoffs follow
-    /// the application's time, travel in tests included. The `PostgreSQL` engine always reads
-    /// Laravel's clock.
+    /// Lamport's provider gives the memory store Laravel's clock, so the times of events, leases,
+    /// and backoffs follow the application's time, travel in tests included. The `PostgreSQL`
+    /// engine always reads Laravel's clock.
     #[doc(hidden)]
     #[must_use]
     pub fn __with_clock(mut self, clock: fn() -> SystemTime) -> Self {
@@ -175,7 +175,7 @@ impl Store {
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         let started = Instant::now();
         let appended = match &self.engine {
-            Engine::Memory(engine) => engine.append(context, append),
+            Engine::Memory(engine) => engine.append(context, append, (self.clock)()),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
         };

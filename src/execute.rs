@@ -4,7 +4,7 @@ use std::fmt;
 use std::pin::Pin;
 
 use lamport_commands::{CommandError, Executed};
-use lamport_core::{AppendId, ContextName, Decider, Error};
+use lamport_core::{AppendId, Causation, CommandName, ContextName, Decider, Error, Metadata};
 use lamport_store::Store;
 
 use crate::config::Lamport;
@@ -17,6 +17,10 @@ use crate::config::Lamport;
 /// [`Lamport::conflict_retries`] more times. Name another context with
 /// [`context`](Execution::context), and make the run idempotent with
 /// [`idempotency_key`](Execution::idempotency_key).
+///
+/// Each event records the command's name, and the user and the id of the request, if the route has
+/// the middleware [`Record`](crate::http::Record). With the feature `opentelemetry`, it also records
+/// the trace Laravel exports the run under. A command whose name breaks the rule for names fails.
 ///
 /// `?` turns a [`CommandError`] into a [`laravel::Error`] with an HTTP status: `422` for a
 /// rejection, with the rejection as the message, or for invalid input, such as a tag value with
@@ -93,12 +97,21 @@ where
         Box::pin(async move {
             let Running { config, context, store } = running(self.context).await?;
             let key = self.key.map(AppendId::new).transpose().map_err(CommandError::Invalid)?;
+            let metadata = Metadata {
+                actor: crate::actor(),
+                correlation: crate::actor::correlation(),
+                causation: Some(Causation {
+                    command: CommandName::new(C::NAME)?,
+                    id: None,
+                }),
+                trace: None,
+            };
             lamport_commands::execute(
                 &store,
                 &context,
                 config.conflict_retries,
                 &self.command,
-                crate::actor().as_ref(),
+                &metadata,
                 key.as_ref(),
             )
             .await

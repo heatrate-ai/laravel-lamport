@@ -1,6 +1,6 @@
-//! Checked names: contexts, events, tags, and append ids.
+//! Checked names: contexts, events, tags, append ids, and trace parents.
 
-use lamport::{ContextName, Error, EventName, Tag, TagKey};
+use lamport::{ContextName, Error, EventName, Tag, TagKey, TraceParent};
 
 fn invalid(result: lamport::Result<impl std::fmt::Debug>) -> String {
     match result {
@@ -36,4 +36,28 @@ fn a_tag_checks_its_key_and_its_value() {
 #[test]
 fn the_default_context_is_named_lamport() {
     assert_eq!(ContextName::default().as_str(), "lamport");
+}
+
+#[test]
+fn a_trace_parent_is_a_w3c_traceparent_of_version_00() {
+    let sampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    assert_eq!(TraceParent::new(sampled).unwrap().to_string(), sampled);
+
+    for other in [
+        "",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-more",
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e473-600f067aa0ba902b7-01",
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0é",
+    ] {
+        assert_eq!(
+            invalid(TraceParent::new(other)),
+            "a trace parent must be a W3C `traceparent` of version 00",
+            "{other}"
+        );
+    }
 }

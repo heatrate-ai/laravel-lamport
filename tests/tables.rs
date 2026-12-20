@@ -153,6 +153,25 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn an_event_is_stored_with_its_metadata(_app: Application) {
+        assert_eq!(
+            columns("lamport_events").await,
+            [
+                "position",
+                "name",
+                "payload",
+                "tags",
+                "actor",
+                "correlation",
+                "causation",
+                "causation_id",
+                "trace",
+                "recorded_at"
+            ]
+        );
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn the_inbox_holds_each_command_by_its_key_with_its_status_and_lease(_app: Application) {
         assert_eq!(
             columns("lamport_commands").await,
@@ -162,6 +181,10 @@ mod slow {
                 "idempotency_key",
                 "name",
                 "payload",
+                "correlation",
+                "log_context",
+                "trace",
+                "trace_state",
                 "status",
                 "attempts",
                 "claims",
@@ -254,8 +277,8 @@ mod slow {
     async fn the_inbox_takes_each_actors_idempotency_key_once_and_known_statuses_only(_app: Application) {
         let insert = |actor: &str, key: &str, status: &str| {
             format!(
-                "INSERT INTO lamport_commands (actor, idempotency_key, name, payload, status, available_at, \
-                 created_at, updated_at) VALUES ({actor}, '{key}', 'Subscribe', '{{}}', '{status}', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z')"
+                "INSERT INTO lamport_commands (actor, idempotency_key, name, payload, log_context, status, available_at, \
+                 created_at, updated_at) VALUES ({actor}, '{key}', 'Subscribe', '{{}}', '{{}}', '{status}', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z')"
             )
         };
         let run =

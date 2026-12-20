@@ -2,12 +2,12 @@
 
 use std::panic::AssertUnwindSafe;
 
-use lamport::Events;
-use lamport::LamportServiceProvider;
 use lamport::testing::{RunsCommands, concurrently, fake};
+use lamport::{Actor, Causation, CommandName, CorrelationId, Events, LamportServiceProvider, Metadata};
 use laravel::testing::prelude::*;
 
 use crate::courses::{CourseDefined, Refused, StudentSubscribed, defined, subscribe, subscribed};
+use crate::execute::{User, in_memory};
 use crate::scenario::panic_message;
 
 /// Returns an application configured for `PostgreSQL`, with no database to reach.
@@ -80,6 +80,57 @@ async fn the_fake_counts_what_the_application_appended_and_not_what_was_given() 
             lamport.assert_nothing_appended();
         }),
         "expected nothing appended, but the application appended `StudentSubscribed` [course=c1, student=s1] at 1"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_says_who_appended_an_event() {
+    let app = in_memory();
+    let lamport = fake(&app);
+    lamport.given(Events::one(&defined("c1", 5)));
+
+    app.post("/api/subscribe")
+        .acting_as(&User(7))
+        .header("X-Request-Id", "req-1")
+        .await
+        .assert_status(201);
+    app.lamport_command(subscribe("s2")).await.assert_succeeded();
+
+    lamport
+        .assert_appended_by::<StudentSubscribed>(7)
+        .assert_appended_by::<StudentSubscribed>("7");
+    let appended = "`StudentSubscribed` [course=c1, student=s1] at 1 by 7, \
+                    `StudentSubscribed` [course=c1, student=s2] at 2 by no one";
+    assert_eq!(
+        failure(|| {
+            lamport.assert_appended_by::<StudentSubscribed>(8);
+        }),
+        format!("expected a `StudentSubscribed` appended by 8, but the application appended {appended}")
+    );
+    assert_eq!(
+        failure(|| {
+            lamport.assert_appended_by::<CourseDefined>(7);
+        }),
+        format!("expected a `CourseDefined` appended by 7, but the application appended {appended}")
+    );
+    let command = Metadata {
+        causation: Some(Causation {
+            command: CommandName::new("Subscribe").unwrap(),
+            id: None,
+        }),
+        ..Metadata::default()
+    };
+    let metadata: Vec<_> = lamport.appended().into_iter().map(|event| event.metadata).collect();
+    assert_eq!(
+        metadata,
+        [
+            Metadata {
+                actor: Some(Actor::new("7").unwrap()),
+                correlation: Some(CorrelationId::new("req-1").unwrap()),
+                ..command.clone()
+            },
+            command
+        ]
     );
 }
 

@@ -14,6 +14,7 @@ use lamport_processors::{Progress, Replayed};
 use laravel::console::{Console, command};
 use laravel::task;
 use laravel::time::Timestamp;
+use tracing::Instrument as _;
 
 use crate::config::{Lamport, StoreKind};
 use crate::execute::{Running, running};
@@ -246,14 +247,17 @@ pub(crate) async fn measure_tick() -> laravel::Result<()> {
     failed.map_or(Ok(()), Err)
 }
 
-/// Counts the inbox of `context`, which records its depth.
+/// Counts the inbox of `context`, which records its depth, in no trace.
 ///
 /// # Errors
 ///
 /// Returns an error if `context` is not declared or the store fails.
 async fn measure(context: &str) -> laravel::Result<()> {
     let Running { context, store, .. } = running(Some(context.to_owned())).await?;
-    store.inbox_depth(&context).await?;
+    store
+        .inbox_depth(&context)
+        .instrument(lamport_store::trace::untraced())
+        .await?;
     Ok(())
 }
 
@@ -264,14 +268,16 @@ async fn measure(context: &str) -> laravel::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if Lamport's config is not set, and the first processor's error, after
-/// running the others.
+/// Returns an error if Lamport's config is not set, and one that names the first processor to
+/// fail, after running the others.
 pub(crate) async fn process_tick() -> laravel::Result<()> {
     let failed = crate::process()
         .await?
         .into_iter()
         .find_map(|processed| match processed.progress {
-            Progress::Failed { error } => Some(format!("the processor `{}` failed: {error}", processed.processor)),
+            // Laravel exports this text with the tick's span, and the processor's error can quote
+            // an event; the runner has logged it.
+            Progress::Failed { .. } => Some(format!("the processor `{}` failed", processed.processor)),
             Progress::Advanced { .. } | Progress::Busy => None,
         });
     match failed {

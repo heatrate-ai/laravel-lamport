@@ -1,4 +1,192 @@
-//! `lamport::work`: a claimed durable command run, and marked done, in one transaction.
+//! `lamport::work`: a claimed durable command run, and marked done, in one transaction, as the
+//! request that submitted it.
+
+use lamport::{
+    Actor, Causation, CommandName, ContextName, CorrelationId, Criterion, Decider, Events, Metadata, Position, Store,
+    StoredEvent,
+};
+use laravel::context;
+use laravel::testing::prelude::*;
+use serde_json::{Value, json};
+
+use crate::submit::{Broken, in_memory};
+
+/// What a command's attempt found in Laravel's context.
+#[derive(Debug, PartialEq, lamport::Event)]
+struct Observed {
+    logged: Value,
+    actor: Option<String>,
+}
+
+/// Records what its attempt finds in Laravel's context, and leaves a value there.
+#[derive(lamport::Command)]
+pub struct Observe;
+
+impl Decider for Observe {
+    const NAME: &'static str = "Observe";
+    type State = ();
+    type Rejection = String;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(Vec::new())
+    }
+
+    fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+        Ok(())
+    }
+
+    fn decide(&self, (): &()) -> Result<Events, String> {
+        let observed = Observed {
+            logged: context::all().into(),
+            actor: lamport::actor().map(|actor| actor.to_string()),
+        };
+        context::add("left-behind", true);
+        Ok(Events::one(&observed))
+    }
+}
+
+/// Makes the current context that of the request `id`, sent by `actor` in `tenant`.
+fn in_request(id: &str, actor: &str, tenant: &str) {
+    context::add_hidden("lamport.actor", actor);
+    context::add_hidden("lamport.correlation", id);
+    context::add("tenant", tenant);
+}
+
+/// Returns the metadata of an event that `command`, the inbox's `id`, appended.
+fn caused_by(command: &str, id: lamport::CommandId) -> Metadata {
+    Metadata {
+        causation: Some(Causation {
+            command: CommandName::new(command).unwrap(),
+            id: Some(id),
+        }),
+        ..Metadata::default()
+    }
+}
+
+/// Returns every event `Observe` appended, with its metadata.
+async fn observed(app: &Application) -> Vec<(Observed, Metadata)> {
+    let store = app.resolve::<Store>().await;
+    let read = store.read(&ContextName::default(), &[], Position::ZERO, None).await;
+    read.unwrap()
+        .events
+        .into_iter()
+        .map(|event| (event.decode::<Observed>().unwrap().unwrap(), event.metadata))
+        .collect()
+}
+
+/// Submitted in a request and run by a worker, a command's events say who sent the request, its
+/// id, and the inbox's id of the command, and its attempt has the request's logged values.
+async fn an_attempt_runs_as_the_request_that_submitted_its_command(app: Application) {
+    let sent = app
+        .scope(async || {
+            in_request("req-1", "7", "acme");
+            lamport::submit(Observe, "key-1").await.unwrap()
+        })
+        .await;
+    let anonymous = app
+        .scope(async || lamport::submit(Observe, "key-1").await.unwrap())
+        .await;
+
+    app.scope(async || {
+        lamport::work().await.unwrap().unwrap();
+        lamport::work().await.unwrap().unwrap();
+    })
+    .await;
+
+    assert_eq!(
+        observed(&app).await,
+        [
+            (
+                Observed {
+                    logged: json!({ "tenant": "acme" }),
+                    actor: Some("7".to_owned()),
+                },
+                Metadata {
+                    actor: Some(Actor::new("7").unwrap()),
+                    correlation: Some(CorrelationId::new("req-1").unwrap()),
+                    ..caused_by("Observe", sent.id)
+                }
+            ),
+            (
+                Observed {
+                    logged: json!({}),
+                    actor: None,
+                },
+                caused_by("Observe", anonymous.id)
+            ),
+        ]
+    );
+}
+
+/// A worker's own values are not a command's, and are there again once its attempt ends, however
+/// it ends.
+async fn a_worker_has_its_own_context_again_after_each_attempt(app: Application) {
+    app.scope(async || {
+        in_request("req-1", "7", "acme");
+        lamport::submit(Observe, "key-1").await.unwrap();
+        lamport::submit(Broken, "key-2").await.unwrap();
+    })
+    .await;
+
+    app.scope(async || {
+        in_request("req-2", "8", "umbrella");
+        context::add("worker", "w1");
+
+        for status in [lamport::CommandStatus::Done, lamport::CommandStatus::Pending] {
+            let worked = lamport::work().await.unwrap().unwrap();
+
+            assert_eq!(worked.settled, Some(status));
+            assert_eq!(
+                Value::from(context::all()),
+                json!({ "tenant": "umbrella", "worker": "w1" })
+            );
+            assert_eq!(lamport::actor(), Some(Actor::new("8").unwrap()));
+            assert_eq!(
+                context::get_hidden::<String>("lamport.correlation").as_deref(),
+                Some("req-2")
+            );
+        }
+    })
+    .await;
+
+    let observed = observed(&app).await;
+    assert_eq!(observed[0].0.logged, json!({ "tenant": "acme" }));
+}
+
+/// A client's retry is a new request, which submits nothing.
+async fn a_command_submitted_again_runs_as_its_first_request(app: Application) {
+    for (request, deduplicated) in [("req-1", false), ("req-2", true)] {
+        let submitted = app
+            .scope(async || {
+                in_request(request, "7", request);
+                lamport::submit(Observe, "key-1").await.unwrap()
+            })
+            .await;
+        assert_eq!(submitted.deduplicated, deduplicated);
+    }
+
+    app.scope(async || lamport::work().await.unwrap().unwrap()).await;
+
+    let observed = observed(&app).await;
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].0.logged, json!({ "tenant": "req-1" }));
+    assert_eq!(observed[0].1.correlation, Some(CorrelationId::new("req-1").unwrap()));
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_attempt_runs_as_the_request_that_submitted_its_command(app: Application) {
+    an_attempt_runs_as_the_request_that_submitted_its_command(app).await;
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_worker_has_its_own_context_again_after_each_attempt(app: Application) {
+    a_worker_has_its_own_context_again_after_each_attempt(app).await;
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_command_submitted_again_runs_as_its_first_request(app: Application) {
+    a_command_submitted_again_runs_as_its_first_request(app).await;
+}
 
 mod slow {
     use std::time::Duration;
@@ -63,6 +251,21 @@ mod slow {
             },
             deduplicated: false,
         })
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn an_attempt_runs_as_the_request_that_submitted_its_command(app: Application) {
+        super::an_attempt_runs_as_the_request_that_submitted_its_command(app).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn a_worker_has_its_own_context_again_after_each_attempt(app: Application) {
+        super::a_worker_has_its_own_context_again_after_each_attempt(app).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn a_command_submitted_again_runs_as_its_first_request(app: Application) {
+        super::a_command_submitted_again_runs_as_its_first_request(app).await;
     }
 
     #[laravel::test(app = on_postgres)]

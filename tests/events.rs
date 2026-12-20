@@ -1,6 +1,8 @@
 //! Application event types, as the store keeps them.
 
-use lamport::{Error, Event, Events, NewEvent, Payload, Position, StoredEvent, Tag};
+use std::time::SystemTime;
+
+use lamport::{Error, Event, Events, Metadata, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
 /// The hand-written implementation the derive must match.
@@ -107,6 +109,8 @@ fn stored(new: NewEvent) -> StoredEvent {
         name: new.name,
         tags: new.tags,
         payload: new.payload,
+        metadata: Metadata::default(),
+        recorded_at: SystemTime::UNIX_EPOCH,
     }
 }
 

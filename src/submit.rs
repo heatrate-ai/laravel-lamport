@@ -19,6 +19,10 @@ use crate::execute::{Running, running};
 /// A key belongs to the [`actor`](crate::actor()) who sends it, so no user is answered from
 /// another's command. Anonymous requests share their keys, so ask guests for random ones.
 ///
+/// The command runs as the request that submitted it: its events record the user and the id of
+/// the request, if the route has the middleware [`Record`](crate::http::Record), and its attempts
+/// have the values added with [`laravel::context::add`]. A repeat changes none of them.
+///
 /// Name another context with [`context`](Submission::context). The command type must be registered
 /// with `add_command`, so that a worker can run it.
 ///
@@ -93,7 +97,12 @@ where
                     std::any::type_name::<C>()
                 ))));
             }
-            let command = NewCommand::from_command(&self.command, crate::actor(), key).map_err(SubmitError::Failed)?;
+            let command = NewCommand {
+                correlation: crate::actor::correlation(),
+                log_context: laravel::context::all(),
+                trace: lamport_store::trace::current(),
+                ..NewCommand::from_command(&self.command, crate::actor(), key).map_err(SubmitError::Failed)?
+            };
             store.submit(&context, &command).await.map_err(|error| match error {
                 Error::Invalid(_) => SubmitError::Invalid(error),
                 error => SubmitError::Failed(error),

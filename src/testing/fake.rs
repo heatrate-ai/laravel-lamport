@@ -1,5 +1,6 @@
 //! `fake`: a memory store in place of an application's own, and what was appended to it.
 
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use lamport_commands::Worked;
@@ -7,7 +8,7 @@ use lamport_core::{Append, ContextName, Decider, Event, Events, Position, Stored
 use lamport_store::Store;
 use laravel::Application;
 
-use super::{at_once, described};
+use super::{at_once, describe, described};
 use crate::config::Lamport;
 
 /// Swaps a memory [`Store`] into `app` for this test, and returns a handle to check it.
@@ -164,6 +165,33 @@ impl StoreFake {
         self
     }
 
+    /// Checks that the user whose id is `actor` appended an event of type `E`.
+    ///
+    /// Pass the id as your user type has it, such as `user.id`. An event is by the user who sent
+    /// the request, or who submitted the durable command, if the route has the middleware
+    /// [`Record`](crate::http::Record); any other is by no one. For the rest of an event's
+    /// [`Metadata`](crate::Metadata), look at [`appended`](StoreFake::appended).
+    ///
+    /// # Panics
+    ///
+    /// Panics if no appended `E` is by `actor`.
+    #[track_caller]
+    pub fn assert_appended_by<E: Event>(&self, actor: impl fmt::Display) -> &Self {
+        let actor = actor.to_string();
+        let appended = self.appended();
+        let by_actor = appended.iter().any(|event| {
+            let by = event.metadata.actor.as_ref();
+            event.name.as_str() == E::NAME && by.is_some_and(|by| by.as_str() == actor)
+        });
+        assert!(
+            by_actor,
+            "expected a `{}` appended by {actor}, but the application appended {}",
+            E::NAME,
+            attributed(&appended)
+        );
+        self
+    }
+
     /// Checks that the application appended nothing.
     ///
     /// # Panics
@@ -276,6 +304,21 @@ impl StoreFake {
             dead.join(", ")
         );
     }
+}
+
+/// Describes stored events for a failure message, each with who appended it, or says there are none.
+fn attributed(events: &[StoredEvent]) -> String {
+    if events.is_empty() {
+        return described(events);
+    }
+    events
+        .iter()
+        .map(|event| match &event.metadata.actor {
+            Some(actor) => format!("{} by {actor}", describe(event)),
+            None => format!("{} by no one", describe(event)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Describes submitted commands for a failure message, or says there are none.

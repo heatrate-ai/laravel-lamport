@@ -11,7 +11,8 @@ Lamport gives you:
 - [Durable commands](docs/durable-commands.md), accepted into an inbox and run exactly once by a worker, with dead letters for the ones that keep failing.
 - [Event processors](docs/processors.md) that keep your read models up to date and rebuild them from the first event when their shape changes.
 - [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
-- [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, and processor lag.
+- A record of [who did what](docs/events.md#who-did-what): the user, the request, and the command behind each event.
+- [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, and processor lag, and OpenTelemetry [traces](docs/tracing.md).
 
 Lamport is in early development and not yet published to crates.io.
 
@@ -121,7 +122,8 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 4. [Event processors](docs/processors.md)
 5. [Testing](docs/testing.md)
 6. [Metrics](docs/metrics.md)
-7. [Configuration](docs/configuration.md)
+7. [Tracing](docs/tracing.md)
+8. [Configuration](docs/configuration.md)
 
 [ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 

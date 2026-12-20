@@ -183,16 +183,16 @@ impl MemoryEngine {
             .copied()
     }
 
-    /// Appends to `context`, as [`decide`] decides.
+    /// Appends to `context` at `now`, as [`decide`] decides.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`decide`].
-    pub fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
+    pub fn append(&self, context: &ContextName, append: &Append, now: SystemTime) -> Result<Appended> {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let stored = contexts.entry(context.clone()).or_default();
         let head = stored.head();
-        let key = append.id.clone().map(|id| (append.actor.clone(), id));
+        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
         let earlier = key
             .as_ref()
             .and_then(|key| stored.receipts.get(key))
@@ -220,6 +220,8 @@ impl MemoryEngine {
                     name: event.name.clone(),
                     tags: event.tags.clone(),
                     payload: event.payload.clone(),
+                    metadata: append.metadata.clone(),
+                    recorded_at: now,
                 });
             }
             if let Some(key) = key {
@@ -300,12 +302,16 @@ impl MemoryEngine {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::MemoryEngine;
     use crate::Error;
     use crate::criteria::{Condition, Criterion};
     use crate::decide::Append;
     use crate::event::{Appended, NewEvent, Payload};
     use crate::names::{AppendId, ContextName, EventName, Position, Tag};
+
+    const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
     fn event(name: &str, course: &str) -> NewEvent {
         NewEvent {
@@ -344,9 +350,9 @@ mod tests {
         let context = ContextName::default();
 
         let first = engine
-            .append(&context, &plain(vec![event("A", "c1"), event("A", "c2")]))
+            .append(&context, &plain(vec![event("A", "c1"), event("A", "c2")]), NOW)
             .unwrap();
-        let second = engine.append(&context, &plain(vec![event("B", "c1")])).unwrap();
+        let second = engine.append(&context, &plain(vec![event("B", "c1")]), NOW).unwrap();
 
         assert_eq!(
             first,
@@ -378,6 +384,7 @@ mod tests {
                     event("B", "c1"),
                     event("C", "c1"),
                 ]),
+                NOW,
             )
             .unwrap();
 
@@ -399,7 +406,7 @@ mod tests {
         let engine = MemoryEngine::default();
         let context = ContextName::default();
         let read = engine.read(&context, &by_course("c1"), Position::ZERO, None);
-        engine.append(&context, &plain(vec![event("A", "c1")])).unwrap();
+        engine.append(&context, &plain(vec![event("A", "c1")]), NOW).unwrap();
 
         let guarded = Append {
             events: vec![event("B", "c1")],
@@ -409,7 +416,7 @@ mod tests {
             }),
             ..Append::default()
         };
-        assert_eq!(engine.append(&context, &guarded), Err(Error::ConditionFailed));
+        assert_eq!(engine.append(&context, &guarded, NOW), Err(Error::ConditionFailed));
         assert_eq!(positions(&engine, &context, &[]), [0]);
 
         let unrelated = Append {
@@ -419,7 +426,10 @@ mod tests {
             }),
             ..guarded
         };
-        assert_eq!(engine.append(&context, &unrelated).unwrap().first, Position::new(1));
+        assert_eq!(
+            engine.append(&context, &unrelated, NOW).unwrap().first,
+            Position::new(1)
+        );
     }
 
     #[test]
@@ -431,9 +441,9 @@ mod tests {
             ..plain(vec![event("A", "c1")])
         };
 
-        let first = engine.append(&context, &once).unwrap();
-        engine.append(&context, &plain(vec![event("B", "c1")])).unwrap();
-        let again = engine.append(&context, &once).unwrap();
+        let first = engine.append(&context, &once, NOW).unwrap();
+        engine.append(&context, &plain(vec![event("B", "c1")]), NOW).unwrap();
+        let again = engine.append(&context, &once, NOW).unwrap();
 
         assert_eq!(again, first);
         assert_eq!(positions(&engine, &context, &[]), [0, 1]);
@@ -444,11 +454,14 @@ mod tests {
         let engine = MemoryEngine::default();
         let other = ContextName::new("billing").unwrap();
         engine
-            .append(&ContextName::default(), &plain(vec![event("A", "c1")]))
+            .append(&ContextName::default(), &plain(vec![event("A", "c1")]), NOW)
             .unwrap();
 
         assert_eq!(
-            engine.append(&other, &plain(vec![event("A", "c1")])).unwrap().first,
+            engine
+                .append(&other, &plain(vec![event("A", "c1")]), NOW)
+                .unwrap()
+                .first,
             Position::ZERO
         );
         assert_eq!(positions(&engine, &other, &[]), [0]);
