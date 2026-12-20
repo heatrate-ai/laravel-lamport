@@ -15,6 +15,7 @@ mod carried;
 mod execute;
 mod registry;
 mod submit;
+mod trace;
 mod work;
 
 pub use carried::{ACTOR, CORRELATION};

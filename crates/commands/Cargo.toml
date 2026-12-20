@@ -18,15 +18,19 @@ doc = false
 [features]
 ## Failpoints in the durable worker, for Lamport's own crash tests.
 failure_injection = ["dep:fail", "fail/failpoints"]
+## The OpenTelemetry trace of each event.
+opentelemetry = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
 
 [dependencies]
 fail = { workspace = true, optional = true }
 lamport_core.workspace = true
 lamport_store.workspace = true
 laravel.workspace = true
+opentelemetry = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+tracing-opentelemetry = { workspace = true, optional = true }
 
 [lints]
 workspace = true

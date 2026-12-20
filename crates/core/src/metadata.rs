@@ -20,7 +20,10 @@ pub struct Metadata {
     pub correlation: Option<CorrelationId>,
     /// The command that appended the event.
     pub causation: Option<Causation>,
-    /// The OpenTelemetry span that appended the event.
+    /// The OpenTelemetry span that appended the event, sampled or not.
+    ///
+    /// It is `None` without the feature `opentelemetry`, and while Laravel exports no traces. A
+    /// client can choose the id of its trace, so decide nothing on it.
     pub trace: Option<TraceParent>,
 }
 

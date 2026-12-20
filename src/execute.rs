@@ -19,8 +19,8 @@ use crate::config::Lamport;
 /// [`idempotency_key`](Execution::idempotency_key).
 ///
 /// Each event records the command's name, and the user and the id of the request, if the route has
-/// the middleware [`Record`](crate::http::Record). A command whose name breaks the rule for names
-/// fails.
+/// the middleware [`Record`](crate::http::Record). With the feature `opentelemetry`, it also records
+/// the trace Laravel exports the run under. A command whose name breaks the rule for names fails.
 ///
 /// `?` turns a [`CommandError`] into a [`laravel::Error`] with an HTTP status: `422` for a
 /// rejection, with the rejection as the message, or for invalid input, such as a tag value with

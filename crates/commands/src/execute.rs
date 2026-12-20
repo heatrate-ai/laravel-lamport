@@ -110,7 +110,7 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// that nothing the criteria select was appended since the read. A command deciding nothing
 /// appends nothing, unless it runs under a key, whose receipt is then kept.
 ///
-/// The events are stored with `metadata`.
+/// The events are stored with `metadata`, and with the trace of this run in place of its own.
 ///
 /// Under `key`, a run whose actor, as `metadata` has them, already has a receipt for the key is
 /// answered with its positions, without deciding: the key names one request of that actor, which
@@ -143,6 +143,10 @@ where
             deduplicated: true,
         });
     }
+    let metadata = Metadata {
+        trace: crate::trace::current(),
+        ..metadata.clone()
+    };
     let attempts = retries.saturating_add(1);
     // ponytail: runs again at once, without backoff; add jittered backoff if contended
     // commands ever waste their runs.

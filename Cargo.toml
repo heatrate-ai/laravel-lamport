@@ -46,6 +46,11 @@ name = "workbench"
 path = "tests/suite_workbench.rs"
 required-features = ["database-postgres"]
 
+[[test]]
+name = "telemetry"
+path = "tests/suite_telemetry.rs"
+required-features = ["opentelemetry"]
+
 [[bench]]
 name = "execute"
 harness = false
@@ -59,6 +64,9 @@ required-features = ["database-postgres"]
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
 database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
+## The OpenTelemetry trace of each event. It turns on the feature of the same name of
+## `laravel-rust`, which exports the traces.
+opentelemetry = ["lamport_commands/opentelemetry", "laravel/opentelemetry"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = ["dep:futures-util"]
 ## Failpoints in the durable worker, for Lamport's own crash tests. Not for applications.
@@ -83,7 +91,8 @@ criterion.workspace = true
 laravel = { workspace = true, features = ["database-postgres"] }
 fail = { workspace = true, features = ["failpoints"] }
 metrics-util.workspace = true
-laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "testing"] }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "opentelemetry", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -127,6 +136,11 @@ metrics = "0.25"
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# The versions `laravel-rust` uses: with others, Lamport would see none of its spans. The suite
+# `telemetry` fails if they differ.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 proptest = "1"
 serde = "1"
 serde_json = "1"
