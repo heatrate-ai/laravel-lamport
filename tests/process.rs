@@ -394,20 +394,19 @@ pub mod slow {
                 ContextName::new(context()).unwrap(),
                 ProcessorName::new("Roster").unwrap(),
             );
-            let (locked, holding) = tokio::sync::oneshot::channel::<()>();
-            let (release, released) = tokio::sync::oneshot::channel::<()>();
+            let (locked, released) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
 
-            let first = store.process(&context, &processor, &[], 10, async move |_| {
-                locked.send(()).unwrap();
-                released.await.unwrap();
+            let first = store.process(&context, &processor, &[], 10, None, async |_| {
+                locked.notify_one();
+                released.notified().await;
                 Ok::<_, String>(())
             });
             let second = async {
-                holding.await.unwrap();
+                locked.notified().await;
                 let second = store
-                    .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+                    .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
                     .await;
-                release.send(()).unwrap();
+                released.notify_one();
                 second
             };
             let (first, second) = tokio::join!(first, second);
@@ -419,6 +418,7 @@ pub mod slow {
                     from: Position::ZERO,
                     to: Position::ZERO,
                     applied: 0,
+                    parked: 0,
                     head: Position::ZERO
                 })
             );

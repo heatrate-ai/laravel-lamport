@@ -9,10 +9,12 @@
     clippy::indexing_slicing
 )]
 
-use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent};
+use std::fmt;
 
-use super::ContextTables;
+use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent, TagKey, Walked};
+
 use super::statement::{Statement, bigint, connection, storage};
+use super::{ContextTables, parked};
 
 /// Applies one batch of the events `criteria` select after `processor`'s checkpoint in
 /// `tables`, and advances the checkpoint, in one transaction on the tables' connection.
@@ -24,16 +26,20 @@ use super::statement::{Statement, bigint, connection, storage};
 /// and moves the checkpoint past the last one if the batch is full, and otherwise to the head:
 /// positions become visible in commit order, so no event before the head is still to come.
 ///
+/// With the tag `park_by`, the events that fail are parked in the same transaction, as
+/// [`parked::apply`] says.
+///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored
-/// checkpoint is negative.
-pub(crate) async fn process<E>(
+/// checkpoint is negative or a parked row does not decode.
+pub(crate) async fn process<E: fmt::Display>(
     tables: &ContextTables,
     processor: &ProcessorName,
     criteria: &[Criterion],
     limit: usize,
-    apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
+    park_by: Option<&TagKey>,
+    apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
 ) -> Result<Batch<E>> {
     let connection = connection(tables)?;
     start(tables, processor)
@@ -51,26 +57,23 @@ pub(crate) async fn process<E>(
             };
             let from = position(from)?;
             let selection = super::read::read(tables, criteria, from, Some(limit)).await?;
-            let applied = selection.events.len();
-            let to = match selection.events.last() {
-                Some(last) if applied == limit => Position::new(last.position.value().saturating_add(1)),
-                _ => selection.head,
+            let walked = if let Some(key) = park_by {
+                parked::apply(tables, processor, key, &selection.events, apply).await?
+            } else {
+                let events: Vec<&StoredEvent> = selection.events.iter().collect();
+                if let Err(error) = apply(&events).await {
+                    *slot = Some(error);
+                    return Err(laravel::Error::msg("the processor failed to apply its batch"));
+                }
+                Walked::all(events.len())
             };
-            if let Err(error) = apply(&selection.events).await {
-                *slot = Some(error);
-                return Err(laravel::Error::msg("the processor failed to apply its batch"));
-            }
+            let to = walked.checkpoint(&selection, limit);
             #[cfg(feature = "failure_injection")]
             fail::fail_point!(lamport_core::failpoints::BEFORE_CHECKPOINT);
             if to != from {
                 advance(tables, processor, to).within(tx).statement().await?;
             }
-            Ok(Some(Batch::Applied {
-                from,
-                to,
-                applied,
-                head: selection.head,
-            }))
+            Ok(Some(walked.batch(from, to, selection.head)))
         })
         .await;
     match (committed, failed) {

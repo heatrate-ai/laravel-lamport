@@ -3,6 +3,7 @@
 mod append;
 mod checkpoint;
 mod inbox;
+mod parked;
 mod prune;
 mod read;
 mod statement;

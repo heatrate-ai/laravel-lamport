@@ -24,6 +24,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [lints]

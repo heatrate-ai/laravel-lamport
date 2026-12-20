@@ -2,6 +2,7 @@
 
 #[cfg(feature = "database-postgres")]
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -9,7 +10,7 @@ use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
     Failure, Limits, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
-    SubmittedCommand,
+    SubmittedCommand, TagKey,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -457,6 +458,14 @@ impl Store {
     /// batch rolls back and the checkpoint stays ([`Batch::Failed`]). The memory engine has no
     /// transactions: what a failed `apply` wrote stays, and only the checkpoint is kept.
     ///
+    /// With `park_by`, the tag the read model is ordered by, a failing event doesn't hold up the
+    /// rest. It is parked, as is every later event that shares one of its values of the tag, and the
+    /// checkpoint moves on. `apply` gets the events together first, and if that fails, again one at a
+    /// time, after what it wrote is undone; on the memory engine, always one at a time. The batch
+    /// ends early ([`Batch::Stopped`]), keeping what came before, at an event without the tag that
+    /// fails or that comes while anything is parked, and at a failure once 100 failed events are
+    /// parked.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a `limit` of zero, and
@@ -467,13 +476,14 @@ impl Store {
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
     #[tracing::instrument(name = "lamport.process", skip_all, fields(context = %context, processor = %processor))]
-    pub async fn process<E>(
+    pub async fn process<E: fmt::Display>(
         &self,
         context: &ContextName,
         processor: &ProcessorName,
         criteria: &[Criterion],
         limit: usize,
-        apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
+        park_by: Option<&TagKey>,
+        apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
     ) -> Result<Batch<E>> {
         if limit == 0 {
             return Err(Error::Invalid(
@@ -481,13 +491,17 @@ impl Store {
             ));
         }
         let batch = match &self.engine {
-            Engine::Memory(engine) => engine.process(context, processor, criteria, limit, apply).await,
+            Engine::Memory(engine) => {
+                engine
+                    .process(context, processor, criteria, limit, park_by, apply)
+                    .await
+            }
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => {
-                postgres::process(tables(contexts, context)?, processor, criteria, limit, apply).await?
+                postgres::process(tables(contexts, context)?, processor, criteria, limit, park_by, apply).await?
             }
         };
-        if let Batch::Applied { to, head, .. } = &batch {
+        if let Batch::Applied { to, head, .. } | Batch::Stopped { to, head, .. } = &batch {
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a gauge is a float; a lag past 2^53 events rounds"

@@ -247,7 +247,7 @@ fn panicked(panic: &(dyn Any + Send)) -> String {
 /// # Errors
 ///
 /// Returns the first error of the processor, or its panic as one.
-async fn apply(processor: &dyn Erased, events: &[StoredEvent]) -> laravel::Result<()> {
+async fn apply(processor: &dyn Erased, events: &[&StoredEvent]) -> laravel::Result<()> {
     for event in events {
         if let Err(error) = caught(async { processor.apply(event).await }, laravel::Error::msg).await {
             // The error is the application's, and its message can quote the event.
@@ -299,7 +299,7 @@ async fn run(
     let mut stopped = Stopped::AtCap;
     for _ in 0..MAX_BATCHES {
         let batch = store
-            .process(context, &name, &criteria, BATCH, async |events| {
+            .process(context, &name, &criteria, BATCH, None, async |events| {
                 if events.is_empty() {
                     return Ok(());
                 }
@@ -318,10 +318,23 @@ async fn run(
                 stopped = Stopped::Failed(error.to_string());
                 break;
             }
-            Batch::Applied { from, to, applied, .. } => {
+            Batch::Stopped { to, error, .. } => {
+                stopped = Stopped::Failed(error.map_or_else(
+                    || format!("the event at {to} lacks the tag it parks by, so it waits until nothing is parked"),
+                    |error| error.to_string(),
+                ));
+                break;
+            }
+            Batch::Applied {
+                from,
+                to,
+                applied,
+                parked,
+                ..
+            } => {
                 let (first, _, total) = advanced.unwrap_or((from, from, 0));
                 advanced = Some((first, to, total.saturating_add(applied)));
-                if applied < BATCH {
+                if applied.saturating_add(parked) < BATCH {
                     stopped = Stopped::CaughtUp;
                     break;
                 }

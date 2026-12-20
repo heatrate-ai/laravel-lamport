@@ -266,20 +266,19 @@ async fn one_event(store: &Store) -> (ContextName, ProcessorName) {
 async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
     let store = Store::memory();
     let (context, processor) = one_event(&store).await;
-    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (locked, released) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
 
-    let first = store.process(&context, &processor, &[], 10, async move |_| {
-        locked.send(()).unwrap();
-        released.await.unwrap();
+    let first = store.process(&context, &processor, &[], 10, None, async |_| {
+        locked.notify_one();
+        released.notified().await;
         Ok::<_, String>(())
     });
     let second = async {
-        holding.await.unwrap();
+        locked.notified().await;
         let second = store
-            .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+            .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
             .await;
-        release.send(()).unwrap();
+        released.notify_one();
         second
     };
     let (first, second) = tokio::join!(first, second);
@@ -291,6 +290,7 @@ async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
             from: Position::ZERO,
             to: Position::new(1),
             applied: 1,
+            parked: 0,
             head: Position::new(1)
         })
     );
@@ -301,30 +301,29 @@ async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_th
     let store = Store::memory();
     let (context, processor) = one_event(&store).await;
     let order = Mutex::new(Vec::new());
-    let (locked, holding) = tokio::sync::oneshot::channel::<()>();
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (locked, released) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
 
-    let batch = store.process(&context, &processor, &[], 10, async |_| {
-        locked.send(()).unwrap();
-        released.await.unwrap();
+    let batch = store.process(&context, &processor, &[], 10, None, async |_| {
+        locked.notify_one();
+        released.notified().await;
         order.lock().unwrap().push("applied");
         Ok::<_, String>(())
     });
     let rewind = async {
-        holding.await.unwrap();
+        locked.notified().await;
         let rewind = store.rewind(&context, &processor, async || {
             order.lock().unwrap().push("reset");
             Ok::<_, String>(())
         });
         let releasing = async {
             tokio::task::yield_now().await;
-            release.send(()).unwrap();
+            released.notify_one();
         };
         tokio::join!(rewind, releasing).0
     };
     let (batch, rewind) = tokio::join!(batch, rewind);
     let again = store
-        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
         .await;
 
     assert!(matches!(batch, Ok(Batch::Applied { .. })), "{batch:?}");
@@ -340,6 +339,7 @@ async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_th
             from: Position::ZERO,
             to: Position::new(1),
             applied: 1,
+            parked: 0,
             head: Position::new(1)
         }),
         "the processor starts over"
@@ -351,7 +351,7 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
     let store = Store::memory();
     let (context, processor) = one_event(&store).await;
     store
-        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
         .await
         .unwrap();
 
@@ -359,7 +359,7 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
         .rewind(&context, &processor, async || Err::<(), _>("in use"))
         .await;
     let again = store
-        .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+        .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
         .await;
 
     assert_eq!(rewind, Ok(Err("in use")));
@@ -369,6 +369,7 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
             from: Position::new(1),
             to: Position::new(1),
             applied: 0,
+            parked: 0,
             head: Position::new(1)
         })
     );
