@@ -542,6 +542,39 @@ async fn lamport_replay_refuses_the_memory_store_and_leaves_the_read_model(app: 
     assert_eq!(seen(&app, "Roster").await, ["ada"], "the read model is untouched");
 }
 
+#[laravel::test(app = in_memory)]
+async fn lamport_processors_refuses_the_memory_store(app: Application) {
+    app.command("lamport:processors")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("`lamport:processors` needs the PostgreSQL store");
+}
+
+#[laravel::test(app = in_memory)]
+async fn lamport_processors_on_the_memory_store_shows_each_processor_in_registration_order(app: Application) {
+    enroll(&app, &["ada", "bob"]).await;
+    lamport::process().await.unwrap();
+
+    let states: Vec<(String, u64, u64)> = lamport::processors(None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|state| {
+            (
+                state.processor.to_string(),
+                state.status.position.value(),
+                state.status.head.value(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        states,
+        [("Broken".to_owned(), 0, 2), ("Roster".to_owned(), 2, 2)],
+        "the broken one stays at the first event"
+    );
+}
+
 /// Opens once, when `Gated` applies the last event of its first batch.
 #[derive(Default)]
 struct Gate(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);

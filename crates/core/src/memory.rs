@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::Result;
-use crate::checkpoint::Batch;
+use crate::checkpoint::{Batch, ProcessorStatus};
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
 use crate::event::{Appended, NewEvent, StoredEvent};
@@ -64,8 +64,45 @@ struct Processing {
     parked_by: Option<TagKey>,
 }
 
-/// What a processor has done, held while a batch or a rewind runs.
-type Held = Arc<tokio::sync::Mutex<Processing>>;
+impl Processing {
+    /// Returns where the processor is and how many events it has parked.
+    fn committed(&self) -> Committed {
+        let failed = self.parked.iter().filter(|row| row.error.is_some()).count();
+        let count = |rows: usize| u64::try_from(rows).unwrap_or(u64::MAX);
+        Committed {
+            position: self.position,
+            failed: count(failed),
+            waiting: count(self.parked.len().saturating_sub(failed)),
+        }
+    }
+}
+
+/// Where a processor is and how many events it has parked, as its last batch or rewind left it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Committed {
+    position: Position,
+    failed: u64,
+    waiting: u64,
+}
+
+/// What a processor has done.
+#[derive(Debug, Default)]
+struct Slot {
+    /// What it has done, held while a batch or a rewind runs.
+    processing: tokio::sync::Mutex<Processing>,
+    /// What its last batch or rewind left, for reads that don't wait for a batch to end.
+    committed: Mutex<Committed>,
+}
+
+impl Slot {
+    /// Records what a batch or a rewind left in `processing`.
+    fn commit(&self, processing: &Processing) {
+        *self.committed.lock().unwrap_or_else(PoisonError::into_inner) = processing.committed();
+    }
+}
+
+/// What a processor has done, shared by the batches and reads of it.
+type Held = Arc<Slot>;
 
 /// Contexts kept in memory, each with its events and the receipts of its identified appends.
 #[derive(Debug, Default)]
@@ -105,8 +142,8 @@ impl MemoryEngine {
         now: SystemTime,
         apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
     ) -> Result<Batch<E>> {
-        let processing = self.processing(context, processor);
-        let Ok(mut processing) = processing.try_lock() else {
+        let held = self.processing(context, processor);
+        let Ok(mut processing) = held.processing.try_lock() else {
             return Ok(Batch::Busy);
         };
         let parked_by = processing.parked_by.as_ref().filter(|_| !processing.parked.is_empty());
@@ -121,6 +158,7 @@ impl MemoryEngine {
             let walked = Walked::all(events.len());
             let to = walked.checkpoint(from, &selection, limit);
             processing.position = to;
+            held.commit(&processing);
             return Ok(walked.batch(from, to, selection.head));
         };
         // ponytail: no transactions, so what a failed `apply` wrote stays, and parking takes one
@@ -146,14 +184,15 @@ impl MemoryEngine {
         }
         processing.parked.extend(walked.parked.iter().cloned());
         processing.parked_by = Some(key.clone());
+        held.commit(&processing);
         Ok(walked.batch(from, to, selection.head))
     }
 
     /// Returns every event `processor` parked in `context`, in position order, with its event's
     /// name, once any batch it is applying has ended.
     pub async fn parked(&self, context: &ContextName, processor: &ProcessorName) -> Vec<(Parked, EventName)> {
-        let processing = self.processing(context, processor);
-        let processing = processing.lock().await;
+        let held = self.processing(context, processor);
+        let processing = held.processing.lock().await;
         let positions: Vec<Position> = processing.parked.iter().map(|row| row.position).collect();
         let events = self.events_at(context, &positions);
         processing
@@ -167,8 +206,8 @@ impl MemoryEngine {
     /// Makes every event `processor` parked in `context` because applying it failed due at `now`,
     /// and returns how many there were.
     pub async fn retry_parked(&self, context: &ContextName, processor: &ProcessorName, now: SystemTime) -> usize {
-        let processing = self.processing(context, processor);
-        let mut processing = processing.lock().await;
+        let held = self.processing(context, processor);
+        let mut processing = held.processing.lock().await;
         let mut due = 0_usize;
         for row in processing.parked.iter_mut().filter(|row| row.retry_at.is_some()) {
             row.retry_at = Some(now);
@@ -177,11 +216,27 @@ impl MemoryEngine {
         due
     }
 
-    /// Counts the events `processor` parked in `context`, failed or waiting.
-    pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> u64 {
-        let processing = self.processing(context, processor);
-        let count = processing.lock().await.parked.len();
-        u64::try_from(count).unwrap_or(u64::MAX)
+    /// Returns where `processor` is in `context`, with the context's head and how many events it
+    /// has parked, failed and waiting, as its last batch or rewind left them.
+    #[must_use]
+    pub fn status(&self, context: &ContextName, processor: &ProcessorName) -> ProcessorStatus {
+        let committed = *self
+            .processing(context, processor)
+            .committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let head = self
+            .contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(context)
+            .map_or(Position::ZERO, Context::head);
+        ProcessorStatus {
+            position: committed.position,
+            head,
+            failed: committed.failed,
+            waiting: committed.waiting,
+        }
     }
 
     /// Returns the events of `context` at `positions`, in position order.
@@ -213,12 +268,13 @@ impl MemoryEngine {
         processor: &ProcessorName,
         reset: impl AsyncFnOnce() -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let processing = self.processing(context, processor);
-        let mut processing = processing.lock().await;
+        let held = self.processing(context, processor);
+        let mut processing = held.processing.lock().await;
         // ponytail: no transactions, so what a failed `reset` removed stays removed.
         reset().await?;
         processing.position = Position::ZERO;
         processing.parked.clear();
+        held.commit(&processing);
         Ok(())
     }
 

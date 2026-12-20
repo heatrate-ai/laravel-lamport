@@ -81,9 +81,9 @@ A depth that keeps growing means commands arrive faster than your workers run th
 <a name="processor-lag"></a>
 ### Processor lag
 
-`lamport_processor_lag_events` is how many events an [event processor](processors.md) is behind its context's head, recorded after each batch it applies: the events after its checkpoint, whether its criteria select them or not. It is 0 once the processor has caught up.
+`lamport_processor_lag_events` is how many events an [event processor](processors.md) is behind its context's head: the events after its checkpoint, whether its criteria select them or not. It is 0 once the processor has caught up. It is recorded after each batch the processor applies, and by queue workers for every registered processor every 15 seconds, on PostgreSQL, so the lag of a processor whose batches fail rises as events are appended.
 
-A failed batch records nothing, so the gauge keeps its last value while the processor is stuck. A lag that stays above 0 for minutes means the processor is failing or can't keep up; its errors are in your logs.
+A lag that stays above 0 for minutes means the processor is failing or can't keep up; its errors are in your logs, and [`lamport:processors`](processors.md#seeing-where-processors-are) shows where it is.
 
 <a name="parked-events"></a>
 ### Parked events

@@ -96,12 +96,39 @@ async fn a_course_whose_event_fails_waits_while_the_others_go_on_and_catches_up_
     project::<CourseRoster>().await;
 }
 
+async fn the_status_shows_the_roster_caught_up_and_behind_once_more_are_subscribed(app: Application) {
+    define(&app, "rust-101", 10).await.assert_created();
+    for student in ["grace", "ada"] {
+        subscribe(&app, "rust-101", student).await.assert_created();
+    }
+    let status = async || {
+        let listed = lamport::processors(Some("CourseRoster")).await.unwrap();
+        let [state] = listed.as_slice() else {
+            panic!("one processor is named `CourseRoster`: {listed:?}");
+        };
+        assert_eq!(state.park_by.as_ref().map(lamport::TagKey::as_str), Some("course"));
+        (state.status.behind(), state.status.failed, state.status.waiting)
+    };
+    lamport::process().await.unwrap();
+    let caught_up = status().await;
+
+    subscribe(&app, "rust-101", "alan").await.assert_created();
+
+    assert_eq!(caught_up, (0, 0, 0));
+    assert_eq!(status().await, (1, 0, 0), "alan's subscription is still to come");
+}
+
 mod slow {
     mod memory {
         use laravel::testing::prelude::*;
 
         fn create() -> Application {
             crate::http_courses::with_database("memory")
+        }
+
+        #[laravel::test(app = create)]
+        async fn the_status_shows_the_roster_caught_up_and_behind_once_more_are_subscribed(app: Application) {
+            super::super::the_status_shows_the_roster_caught_up_and_behind_once_more_are_subscribed(app).await;
         }
 
         #[laravel::test(app = create)]
@@ -125,6 +152,11 @@ mod slow {
 
         fn create() -> Application {
             crate::http_courses::with_database("postgres")
+        }
+
+        #[laravel::test(app = create)]
+        async fn the_status_shows_the_roster_caught_up_and_behind_once_more_are_subscribed(app: Application) {
+            super::super::the_status_shows_the_roster_caught_up_and_behind_once_more_are_subscribed(app).await;
         }
 
         #[laravel::test(app = create)]

@@ -23,8 +23,8 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
 /// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
 /// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:replay`,
-/// which builds an event processor's read model again, and `lamport:parked` and
-/// `lamport:retry-parked`, for the events a processor parked. On the `PostgreSQL`
+/// which builds an event processor's read model again, `lamport:processors`, which shows where
+/// each one is, and `lamport:parked` and `lamport:retry-parked`, for the events a processor parked. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
 /// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
 /// as often. Boot fails if the config is not usable: a context or table name

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, Result, Selection, StoredEvent,
-    Submitted, SubmittedCommand, TagKey, failures,
+    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, ProcessorStatus, Result,
+    Selection, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -510,19 +510,30 @@ impl Store {
             }
         };
         if let Batch::Applied { to, head, .. } | Batch::Stopped { to, head, .. } = &batch {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a gauge is a float; a lag past 2^53 events rounds"
-            )]
-            let behind = head.value().saturating_sub(to.value()) as f64;
-            metrics::gauge!(
-                PROCESSOR_LAG_EVENTS,
-                "context" => context.as_str().to_owned(),
-                "processor" => processor.as_str().to_owned(),
-            )
-            .set(behind);
+            lag(context, processor, head.value().saturating_sub(to.value()));
         }
         Ok(batch)
+    }
+
+    /// Returns where `processor` is in `context`, and how many events it has parked.
+    ///
+    /// It reads what batches have committed, without waiting for one that is running.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.status", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn status(&self, context: &ContextName, processor: &ProcessorName) -> Result<ProcessorStatus> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.status(context, processor)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::status(tables(contexts, context)?, processor).await,
+        }
     }
 
     /// Returns the events `processor` parked in `context` because applying them failed, in
@@ -571,9 +582,11 @@ impl Store {
         }
     }
 
-    /// Counts the events `processor` has parked in `context`, failed or waiting, and records the
-    /// count as the gauge [`PROCESSOR_PARKED_EVENTS`](lamport_core::metrics::PROCESSOR_PARKED_EVENTS).
-    /// A tick in queue workers calls it every 15 seconds.
+    /// Reads where `processor` is in `context`, as [`status`](Self::status) does, and records how
+    /// far behind it is and how many events it has parked, as the gauges
+    /// [`PROCESSOR_LAG_EVENTS`](lamport_core::metrics::PROCESSOR_LAG_EVENTS) and
+    /// [`PROCESSOR_PARKED_EVENTS`](lamport_core::metrics::PROCESSOR_PARKED_EVENTS). A tick in queue
+    /// workers calls it every 15 seconds, so the lag rises for a processor whose batches fail.
     ///
     /// # Errors
     ///
@@ -583,25 +596,22 @@ impl Store {
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
-    #[tracing::instrument(name = "lamport.count_parked", skip_all, fields(context = %context, processor = %processor))]
-    pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> Result<u64> {
-        let count = match &self.engine {
-            Engine::Memory(engine) => engine.count_parked(context, processor).await,
-            #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::count_parked(tables(contexts, context)?, processor).await?,
-        };
+    #[tracing::instrument(name = "lamport.measure", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn measure(&self, context: &ContextName, processor: &ProcessorName) -> Result<ProcessorStatus> {
+        let status = self.status(context, processor).await?;
+        lag(context, processor, status.behind());
         #[expect(
             clippy::cast_precision_loss,
             reason = "a gauge is a float; a count past 2^53 events rounds"
         )]
-        let gauge = count as f64;
+        let parked = status.failed.saturating_add(status.waiting) as f64;
         metrics::gauge!(
             PROCESSOR_PARKED_EVENTS,
             "context" => context.as_str().to_owned(),
             "processor" => processor.as_str().to_owned()
         )
-        .set(gauge);
-        Ok(count)
+        .set(parked);
+        Ok(status)
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back
@@ -697,4 +707,20 @@ fn default_connection_name() -> Option<String> {
     laravel::db::default_connection()
         .ok()
         .map(|connection| connection.name().to_owned())
+}
+
+/// Records that `processor` is `behind` events behind the head of `context`, as the gauge
+/// [`PROCESSOR_LAG_EVENTS`].
+fn lag(context: &ContextName, processor: &ProcessorName, behind: u64) {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a gauge is a float; a lag past 2^53 events rounds"
+    )]
+    let behind = behind as f64;
+    metrics::gauge!(
+        PROCESSOR_LAG_EVENTS,
+        "context" => context.as_str().to_owned(),
+        "processor" => processor.as_str().to_owned(),
+    )
+    .set(behind);
 }

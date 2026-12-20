@@ -2,7 +2,7 @@
 //! they parked.
 
 use lamport_core::Error;
-use lamport_processors::{ParkedEvents, Processed, Processors, Replayed};
+use lamport_processors::{ParkedEvents, Processed, ProcessorState, Processors, Replayed};
 
 use crate::execute::{Running, running};
 
@@ -88,6 +88,31 @@ pub async fn parked(processor: Option<&str>) -> Result<Vec<ParkedEvents>, Error>
     lamport_processors::parked(&store, &*registry().await?, &context, processor).await
 }
 
+/// Returns where the processor named `processor` is, or every registered processor without one, in
+/// the order they were registered.
+///
+/// Each comes with its context, the tag it parks by, its checkpoint, its context's head, how far
+/// behind that it is, and how many events it has parked, failed and waiting. It reads what batches
+/// have committed, without waiting for one that is running. The console command
+/// `lamport:processors {processor?}` prints it.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if no processor is named `processor`, [`Error::Unsupported`]
+/// outside an application's context, and [`Error::Storage`] if the database fails.
+///
+/// # Examples
+///
+/// ```ignore
+/// for state in lamport::processors(None).await? {
+///     tracing::info!(processor = %state.processor, behind = state.status.behind());
+/// }
+/// ```
+pub async fn processors(processor: Option<&str>) -> Result<Vec<ProcessorState>, Error> {
+    let Running { context, store, .. } = running(None).await?;
+    lamport_processors::processors(&store, &*registry().await?, &context, processor).await
+}
+
 /// Makes every failed event the processor named `processor` parked due at once, by Laravel's
 /// clock, and returns how many there were.
 ///
@@ -109,15 +134,16 @@ pub async fn retry_parked(processor: &str) -> Result<usize, Error> {
     lamport_processors::retry_parked(&store, &*registry().await?, &context, processor).await
 }
 
-/// Counts the events every registered processor parked, which records the gauge of each.
+/// Measures every registered processor, which records how far behind each is and how many events
+/// it has parked as gauges.
 ///
 /// # Errors
 ///
 /// Returns an error outside an application's context, and the first processor's error, after
-/// counting the others.
-pub(crate) async fn count_parked() -> Result<(), Error> {
+/// measuring the others.
+pub(crate) async fn measure() -> Result<(), Error> {
     let Running { context, store, .. } = running(None).await?;
-    lamport_processors::count_parked(&store, &*registry().await?, &context).await
+    lamport_processors::measure(&store, &*registry().await?, &context).await
 }
 
 /// Returns the registered processors.

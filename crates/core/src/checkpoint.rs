@@ -50,3 +50,28 @@ pub enum Batch<E> {
     /// back, and the checkpoint stayed.
     Failed(E),
 }
+
+/// Where an event processor is in its context, and how many events it has parked.
+///
+/// A processor that has never run is at the first event. The counts stay zero for a processor
+/// that names no tag to park by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessorStatus {
+    /// The processor's checkpoint: the first event it has not gone past yet.
+    pub position: Position,
+    /// The context's head: the position the next event appended takes.
+    pub head: Position,
+    /// How many events it parked because applying them failed.
+    pub failed: u64,
+    /// How many events it parked because they wait behind one that failed.
+    pub waiting: u64,
+}
+
+impl ProcessorStatus {
+    /// Returns how many events come after the checkpoint, whether the processor's criteria
+    /// select them or not.
+    #[must_use]
+    pub const fn behind(&self) -> u64 {
+        self.head.value().saturating_sub(self.position.value())
+    }
+}

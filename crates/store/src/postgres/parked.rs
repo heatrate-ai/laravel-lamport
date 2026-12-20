@@ -243,24 +243,6 @@ pub(crate) async fn retry(tables: &ContextTables, processor: &ProcessorName) -> 
     usize::try_from(due).map_err(|error| internal_err!("a count of parked events is negative: {error}"))
 }
 
-/// Counts the events `processor` parked, failed or waiting.
-///
-/// # Errors
-///
-/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
-pub(crate) async fn count(tables: &ContextTables, processor: &ProcessorName) -> Result<u64> {
-    let mut count = Statement::default();
-    let of = count.text(processor.as_str());
-    count.sql = format!(r#"SELECT count(*) FROM "{}" WHERE processor = {of}"#, tables.parked);
-    let counted = count
-        .on(&connection(tables)?)
-        .scalar::<i64>()
-        .await
-        .map_err(storage)?
-        .unwrap_or_default();
-    u64::try_from(counted).map_err(|error| internal_err!("a count of parked events is negative: {error}"))
-}
-
 /// Builds the delete of every event `processor` parked, for a replay.
 pub(super) fn forget(tables: &ContextTables, processor: &ProcessorName) -> Statement {
     let mut delete = Statement::default();

@@ -356,14 +356,14 @@ async fn retrying_makes_every_failed_event_due_at_once(app: &Application, store:
     let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
     roster.fail_at([2]);
 
-    let counted = store.count_parked(&context, &processor).await.unwrap();
+    let (_, _, failed, waiting) = status(store, "Roster").await;
     let made_due = store.retry_parked(&context, &processor).await.unwrap();
     let again = roster.batch(10).await;
 
-    assert_eq!((counted, made_due), (3, 2));
+    assert_eq!((failed, waiting, made_due), (2, 1, 2));
     assert_eq!(again, went(3, 3, 2, &[(2, 2)], 3), "0 and 1 heal, and 2 fails again");
     assert_eq!(roster.applied(), [0, 1]);
-    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 1);
+    assert_eq!(status(store, "Roster").await, (3, 3, 1, 0));
     assert_eq!(
         store.parked(&context, &processor).await.unwrap()[0].retry_at,
         clock() + std::time::Duration::from_secs(20),
@@ -394,8 +394,72 @@ async fn the_events_freed_by_a_heal_go_on_over_as_many_batches_as_they_take(app:
         "the rest, with nothing due any more"
     );
     assert_eq!(roster.order(), [0, 1, 2, 3, 4]);
+    assert_eq!(status(store, "Roster").await, (5, 5, 0, 0));
+}
+
+/// Returns where the processor `name` is: its position, the head, and its failed and waiting events.
+async fn status(store: &Store, name: &str) -> (u64, u64, u64, u64) {
+    let status = store
+        .status(&ContextName::default(), &ProcessorName::new(name).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.behind(), status.head.value() - status.position.value());
+    (
+        status.position.value(),
+        status.head.value(),
+        status.failed,
+        status.waiting,
+    )
+}
+
+async fn a_processor_that_has_never_run_is_at_the_first_event(_: &Application, store: &Store) {
+    append(store, &[&["rust"], &["go"], &["rust"]]).await;
+    let roster = Roster::new(store, []);
+    roster.by(None, 2).await.unwrap();
+
+    assert_eq!(status(store, "Unrun").await, (0, 3, 0, 0));
+    assert_eq!(
+        status(store, "Roster").await,
+        (2, 3, 0, 0),
+        "past the two events it applied"
+    );
+}
+
+async fn the_status_counts_the_failed_events_and_those_waiting_behind_them(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"], &["rust"], &["go"], &["rust"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+    let parked = status(store, "Roster").await;
+
+    travel(app, 10);
+    roster.fail_at([]);
+    roster.batch(10).await;
+
+    assert_eq!(parked, (4, 4, 1, 2));
+    assert_eq!(status(store, "Roster").await, (4, 4, 0, 0), "healed");
+}
+
+async fn the_status_does_not_wait_for_a_running_batch(_: &Application, store: &Store) {
+    append(store, &[&["rust"], &["go"]]).await;
     let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
-    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 0);
+    let seen = Mutex::new(None);
+
+    store
+        .process(&context, &processor, &[], 10, None, async |_| {
+            *seen.lock().unwrap() = Some(store.status(&context, &processor).await.unwrap());
+            Ok::<(), String>(())
+        })
+        .await
+        .unwrap();
+
+    let seen = seen.into_inner().unwrap().unwrap();
+    assert_eq!(
+        (seen.position.value(), seen.head.value()),
+        (0, 2),
+        "what was committed before it"
+    );
+    assert_eq!(status(store, "Roster").await, (2, 2, 0, 0));
 }
 
 /// Returns the time by Laravel's clock, which tests travel with, as the provider gives the memory
@@ -517,6 +581,9 @@ on_both_stores![
     the_failed_events_are_listed_with_how_many_wait_for_them,
     retrying_makes_every_failed_event_due_at_once,
     the_events_freed_by_a_heal_go_on_over_as_many_batches_as_they_take,
+    a_processor_that_has_never_run_is_at_the_first_event,
+    the_status_counts_the_failed_events_and_those_waiting_behind_them,
+    the_status_does_not_wait_for_a_running_batch,
 ];
 
 mod postgres {

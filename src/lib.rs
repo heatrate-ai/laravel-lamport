@@ -38,8 +38,10 @@ pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
-pub use lamport_processors::{Processed, Processor, Processors, Progress, RegistersProcessors, Replayed};
-pub use process::{parked, process, replay, retry_parked};
+pub use lamport_processors::{
+    Processed, Processor, ProcessorState, Processors, Progress, RegistersProcessors, Replayed,
+};
+pub use process::{parked, process, processors, replay, retry_parked};
 pub use submit::{Submission, submit};
 pub use work::{Work, work};
 
@@ -53,7 +55,7 @@ pub use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
     CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
     Events, Failure, Limits, Metadata, NewCommand, NewEvent, Parked, ParkedFailure, Payload, Position, ProcessorName,
-    Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
+    ProcessorStatus, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};
