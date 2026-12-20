@@ -13,8 +13,9 @@ use laravel::http::StatusCode;
 /// it is, a `500` unless the application maps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitError {
-    /// The idempotency key broke the rule for names, or was submitted before for another
-    /// command, as input from a client may.
+    /// The idempotency key broke the rule for names or was submitted before for another command,
+    /// or the command's payload is over the store's [limit](lamport_core::Limits), as input from a
+    /// client may.
     Invalid(Error),
     /// The store failed, the command did not serialize or is not registered, or the submission
     /// was set up wrongly: an undeclared context, or no application context.
