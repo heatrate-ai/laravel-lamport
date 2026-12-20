@@ -1,6 +1,7 @@
 //! The memory engine: contexts kept in this process, for tests and development.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +13,8 @@ use crate::event::{Appended, NewEvent, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
-use crate::names::{Actor, AppendId, ContextName, Position, ProcessorName};
+use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
+use crate::park::{Parked, Parking, Walked, check_tag};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +53,19 @@ impl Context {
     }
 }
 
-/// A processor's checkpoint, held while a batch or a rewind runs.
-type Checkpoint = Arc<tokio::sync::Mutex<Position>>;
+/// What a processor has done in a context.
+#[derive(Debug, Default)]
+struct Processing {
+    /// The processor's checkpoint: the first event it has not gone past yet.
+    position: Position,
+    /// The events it has set aside, in position order.
+    parked: Vec<Parked>,
+    /// The tag it parked them by.
+    parked_by: Option<TagKey>,
+}
+
+/// What a processor has done, held while a batch or a rewind runs.
+type Held = Arc<tokio::sync::Mutex<Processing>>;
 
 /// Contexts kept in memory, each with its events and the receipts of its identified appends.
 #[derive(Debug, Default)]
@@ -60,48 +73,130 @@ pub struct MemoryEngine {
     // ponytail: one lock for every context; a lock per context if tests ever contend on it.
     contexts: Mutex<HashMap<ContextName, Context>>,
     inboxes: Mutex<HashMap<ContextName, Inbox>>,
-    /// Each processor's checkpoint, by context, held while a batch or a rewind runs.
-    checkpoints: Mutex<HashMap<(ContextName, ProcessorName), Checkpoint>>,
+    /// What each processor has done, by context, held while a batch or a rewind runs.
+    processing: Mutex<HashMap<(ContextName, ProcessorName), Held>>,
 }
 
 impl MemoryEngine {
     /// Applies one batch of the events `criteria` select after `processor`'s checkpoint in
     /// `context`, and advances the checkpoint unless `apply` fails.
     ///
-    /// A batch another task is applying holds the checkpoint, and this one is [`Batch::Busy`].
-    /// Nothing is rolled back: what a failed `apply` wrote stays, and only the checkpoint is kept.
-    pub async fn process<E>(
+    /// With the tag `park_by`, an event whose `apply` fails is parked instead, with the later ones
+    /// that share a value of the tag, and parked events are tried again from `now` on, first, as a
+    /// [`Walk`](crate::park::Walk) decides; `apply` then gets one event at a time. A batch another
+    /// task is applying holds the checkpoint, and this one is [`Batch::Busy`]. Nothing is rolled
+    /// back: what a failed `apply` wrote stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the processor parked events by another
+    /// tag than `park_by`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the store's own arguments, and the time from the store's clock"
+    )]
+    pub async fn process<E: fmt::Display>(
         &self,
         context: &ContextName,
         processor: &ProcessorName,
         criteria: &[Criterion],
         limit: usize,
-        apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
-    ) -> Batch<E> {
-        let checkpoint = self.checkpoint(context, processor);
-        let Ok(mut position) = checkpoint.try_lock() else {
-            return Batch::Busy;
+        park_by: Option<&TagKey>,
+        now: SystemTime,
+        apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
+    ) -> Result<Batch<E>> {
+        let processing = self.processing(context, processor);
+        let Ok(mut processing) = processing.try_lock() else {
+            return Ok(Batch::Busy);
         };
-        let from = *position;
-        // ponytail: no transactions, so a failed batch keeps what `apply` wrote and only the
-        // checkpoint stays; a test that needs the rollback runs on PostgreSQL.
-        let selection = self.read(context, criteria, from, Some(limit));
-        let applied = selection.events.len();
-        // As on PostgreSQL: past the last event of a full batch, else to the head read.
-        let to = match selection.events.last() {
-            Some(last) if applied == limit => Position::new(last.position.value().saturating_add(1)),
-            _ => selection.head,
+        let parked_by = processing.parked_by.as_ref().filter(|_| !processing.parked.is_empty());
+        check_tag(processor, parked_by.map(TagKey::as_str), park_by)?;
+        let from = processing.position;
+        let Some(key) = park_by else {
+            let selection = self.read(context, criteria, from, Some(limit));
+            let events: Vec<&StoredEvent> = selection.events.iter().collect();
+            if let Err(error) = apply(&events).await {
+                return Ok(Batch::Failed(error));
+            }
+            let walked = Walked::all(events.len());
+            let to = walked.checkpoint(from, &selection, limit);
+            processing.position = to;
+            return Ok(walked.batch(from, to, selection.head));
         };
-        if let Err(error) = apply(&selection.events).await {
-            return Batch::Failed(error);
+        // ponytail: no transactions, so what a failed `apply` wrote stays, and parking takes one
+        // event at a time, to know which one failed; a test that needs the rollback runs on
+        // PostgreSQL.
+        let parking = Parking::with_rows(key, processing.parked.clone(), now);
+        let due = parking.due(limit);
+        let retried = self.events_at(context, &due);
+        let room = limit.saturating_sub(due.len());
+        let selection = self.read(context, criteria, from, Some(room));
+        let mut walk = parking.walk(&retried, &selection.events);
+        while let Some(event) = walk.next_event() {
+            walk.settle(event, apply.clone()(&[event]).await);
         }
-        *position = to;
-        Batch::Applied {
-            from,
-            to,
-            applied,
-            head: selection.head,
+        let walked = walk.end();
+        let to = walked.checkpoint(from, &selection, room);
+        processing.position = to;
+        processing.parked.retain(|row| !walked.healed.contains(&row.position));
+        for row in &walked.retried {
+            if let Some(kept) = processing.parked.iter_mut().find(|kept| kept.position == row.position) {
+                kept.clone_from(row);
+            }
         }
+        processing.parked.extend(walked.parked.iter().cloned());
+        processing.parked_by = Some(key.clone());
+        Ok(walked.batch(from, to, selection.head))
+    }
+
+    /// Returns every event `processor` parked in `context`, in position order, with its event's
+    /// name, once any batch it is applying has ended.
+    pub async fn parked(&self, context: &ContextName, processor: &ProcessorName) -> Vec<(Parked, EventName)> {
+        let processing = self.processing(context, processor);
+        let processing = processing.lock().await;
+        let positions: Vec<Position> = processing.parked.iter().map(|row| row.position).collect();
+        let events = self.events_at(context, &positions);
+        processing
+            .parked
+            .iter()
+            .cloned()
+            .zip(events.into_iter().map(|event| event.name))
+            .collect()
+    }
+
+    /// Makes every event `processor` parked in `context` because applying it failed due at `now`,
+    /// and returns how many there were.
+    pub async fn retry_parked(&self, context: &ContextName, processor: &ProcessorName, now: SystemTime) -> usize {
+        let processing = self.processing(context, processor);
+        let mut processing = processing.lock().await;
+        let mut due = 0_usize;
+        for row in processing.parked.iter_mut().filter(|row| row.retry_at.is_some()) {
+            row.retry_at = Some(now);
+            due = due.saturating_add(1);
+        }
+        due
+    }
+
+    /// Counts the events `processor` parked in `context`, failed or waiting.
+    pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> u64 {
+        let processing = self.processing(context, processor);
+        let count = processing.lock().await.parked.len();
+        u64::try_from(count).unwrap_or(u64::MAX)
+    }
+
+    /// Returns the events of `context` at `positions`, in position order.
+    fn events_at(&self, context: &ContextName, positions: &[Position]) -> Vec<StoredEvent> {
+        let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(stored) = contexts.get(context) else {
+            return Vec::new();
+        };
+        positions
+            .iter()
+            .filter_map(|position| {
+                let index = usize::try_from(position.value()).ok()?;
+                stored.events.get(index).cloned()
+            })
+            .collect()
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back to
@@ -118,18 +213,19 @@ impl MemoryEngine {
         processor: &ProcessorName,
         reset: impl AsyncFnOnce() -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let checkpoint = self.checkpoint(context, processor);
-        let mut position = checkpoint.lock().await;
+        let processing = self.processing(context, processor);
+        let mut processing = processing.lock().await;
         // ponytail: no transactions, so what a failed `reset` removed stays removed.
         reset().await?;
-        *position = Position::ZERO;
+        processing.position = Position::ZERO;
+        processing.parked.clear();
         Ok(())
     }
 
-    /// Returns `processor`'s checkpoint in `context`, starting at the first event.
-    fn checkpoint(&self, context: &ContextName, processor: &ProcessorName) -> Checkpoint {
-        let mut checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(checkpoints.entry((context.clone(), processor.clone())).or_default())
+    /// Returns what `processor` has done in `context`, starting at the first event.
+    fn processing(&self, context: &ContextName, processor: &ProcessorName) -> Held {
+        let mut processing = self.processing.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(processing.entry((context.clone(), processor.clone())).or_default())
     }
 
     /// Returns the events of `context` that `criteria` select, from position `from` on, at most

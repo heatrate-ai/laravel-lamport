@@ -27,6 +27,18 @@ pub const APPEND_DURATION_SECONDS: &str = "lamport_append_duration_seconds";
 /// | `processor` | The processor's name. |
 pub const PROCESSOR_LAG_EVENTS: &str = "lamport_processor_lag_events";
 
+/// Gauge: how many events a processor has parked, failed or waiting, counted every 15 seconds.
+///
+/// Queue workers count it in a tick on `PostgreSQL`, for every registered processor; 0 once
+/// nothing is parked. With parking, a failing event no longer holds a processor's checkpoint, so
+/// this gauge, not the lag, shows it.
+///
+/// | Label | Description |
+/// | --- | --- |
+/// | `context` | The context the processor reads. |
+/// | `processor` | The processor's name. |
+pub const PROCESSOR_PARKED_EVENTS: &str = "lamport_processor_parked_events";
+
 /// Gauge: how many durable commands wait in a context's inbox, counted every 15 seconds.
 ///
 /// Pending commands, whether they can run now or wait out a failed attempt's backoff. Queue

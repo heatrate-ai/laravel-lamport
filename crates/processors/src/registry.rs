@@ -5,7 +5,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use lamport_core::{Criterion, Error, ProcessorName, Result, StoredEvent};
+use lamport_core::{Criterion, Error, ProcessorName, Result, StoredEvent, TagKey};
 use laravel::container::Registrar;
 
 use crate::Processor;
@@ -21,6 +21,8 @@ pub(crate) trait Erased: Send + Sync {
     ///
     /// Returns the error of [`Processor::criteria`].
     fn criteria(&self) -> Result<Vec<Criterion>>;
+    /// Returns the key of the tag the processor parks by, unchecked.
+    fn park_by(&self) -> Option<&'static str>;
     /// Applies `event` to the read model.
     fn apply<'a>(&'a self, event: &'a StoredEvent) -> Run<'a>;
     /// Empties the read model.
@@ -30,6 +32,10 @@ pub(crate) trait Erased: Send + Sync {
 impl<P: Processor> Erased for P {
     fn criteria(&self) -> Result<Vec<Criterion>> {
         Processor::criteria(self)
+    }
+
+    fn park_by(&self) -> Option<&'static str> {
+        P::PARK_BY
     }
 
     fn apply<'a>(&'a self, event: &'a StoredEvent) -> Run<'a> {
@@ -56,8 +62,8 @@ struct Registered {
 /// Service providers and the application add to it while they register, through
 /// [`RegistersProcessors`]; afterwards it is a service of the application. Each processor is
 /// known by its [`Processor::NAME`], which must be its own across every context: boot fails if
-/// two processors share one, if a name breaks the rule for names, or if a processor reads a
-/// context that is not declared.
+/// two processors share one, if a name breaks the rule for names, if a processor reads a context
+/// that is not declared, or if it parks by a tag whose key breaks the rule for names.
 ///
 /// # Examples
 ///
@@ -109,7 +115,7 @@ impl Processors {
         self.registered.iter().map(|registered| registered.name)
     }
 
-    /// Checks every processor's name and context; the service provider calls it at boot.
+    /// Checks every processor's name, context, and tag to park by; the service provider calls it at boot.
     ///
     /// `declared` answers whether a context is declared; a processor without a context reads
     /// the default one, which always is.
@@ -117,7 +123,8 @@ impl Processors {
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a name used twice, naming the
-    /// two processors, a name that breaks the rule for names, or an undeclared context.
+    /// two processors, a name or a tag to park by that breaks the rule for names, or an undeclared
+    /// context.
     #[doc(hidden)]
     pub fn __check(&self, declared: impl Fn(&str) -> bool) -> Result<()> {
         for (index, first) in self.registered.iter().enumerate() {
@@ -138,6 +145,14 @@ impl Processors {
             {
                 return Err(Error::Invalid(format!(
                     "the processor `{}` reads the context `{context}`, which is not declared",
+                    first.name
+                )));
+            }
+            if let Some(key) = first.processor.park_by()
+                && let Err(Error::Invalid(why)) = TagKey::new(key)
+            {
+                return Err(Error::Invalid(format!(
+                    "the processor `{}` cannot park by the tag `{key}`: {why}",
                     first.name
                 )));
             }

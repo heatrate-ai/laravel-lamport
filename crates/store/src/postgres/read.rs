@@ -57,7 +57,7 @@ pub(crate) async fn read(
 /// (`MATERIALIZED`), so that the events are looked up by the few positions found and never
 /// walked in search of them.
 fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, limit: Option<usize>) -> Statement {
-    let (head, events) = (&tables.head, &tables.events);
+    let events = &tables.events;
     let mut read = Statement::default();
     let from = read.integer(bigint(from.value()));
     let limit = limit.map(|limit| read.integer(bigint(u64::try_from(limit).unwrap_or(u64::MAX))));
@@ -82,10 +82,45 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             matches.join(" UNION ")
         )
     };
-    read.sql = format!(
-        r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
-    );
+    read.sql = select(tables, &inner);
     read
+}
+
+/// Returns the read of the events `inner` selects, joined to the head row, so both come from one
+/// snapshot.
+fn select(tables: &ContextTables, inner: &str) -> String {
+    format!(
+        r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        tables.head
+    )
+}
+
+/// Reads the events of a context at `positions`, in position order.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored row
+/// does not decode.
+pub(crate) async fn at(tables: &ContextTables, positions: &[Position]) -> Result<Vec<StoredEvent>> {
+    if positions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut read = Statement::default();
+    let list: Vec<String> = positions.iter().map(ToString::to_string).collect();
+    let list = read.text(list.join(","));
+    read.sql = select(
+        tables,
+        &format!(
+            r#"SELECT * FROM "{}" WHERE position = ANY(string_to_array({list}, ',')::bigint[])"#,
+            tables.events
+        ),
+    );
+    let rows = read
+        .on(&connection(tables)?)
+        .select_as::<Row>()
+        .await
+        .map_err(storage)?;
+    Ok(selection(rows)?.events)
 }
 
 /// Returns a parenthesized subquery of the positions from `from` on that `criterion` selects,

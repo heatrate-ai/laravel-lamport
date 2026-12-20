@@ -9,10 +9,12 @@
     clippy::indexing_slicing
 )]
 
-use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent};
+use std::fmt;
 
-use super::ContextTables;
+use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent, TagKey, Walked, check_tag};
+
 use super::statement::{Statement, bigint, connection, storage};
+use super::{ContextTables, parked};
 
 /// Applies one batch of the events `criteria` select after `processor`'s checkpoint in
 /// `tables`, and advances the checkpoint, in one transaction on the tables' connection.
@@ -24,16 +26,20 @@ use super::statement::{Statement, bigint, connection, storage};
 /// and moves the checkpoint past the last one if the batch is full, and otherwise to the head:
 /// positions become visible in commit order, so no event before the head is still to come.
 ///
+/// With the tag `park_by`, the events that fail are parked in the same transaction, as
+/// [`parked::apply`] says.
+///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored
-/// checkpoint is negative.
-pub(crate) async fn process<E>(
+/// checkpoint is negative or a parked row does not decode.
+pub(crate) async fn process<E: fmt::Display>(
     tables: &ContextTables,
     processor: &ProcessorName,
     criteria: &[Criterion],
     limit: usize,
-    apply: impl AsyncFnOnce(&[StoredEvent]) -> std::result::Result<(), E>,
+    park_by: Option<&TagKey>,
+    apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
 ) -> Result<Batch<E>> {
     let connection = connection(tables)?;
     start(tables, processor)
@@ -46,31 +52,33 @@ pub(crate) async fn process<E>(
     let slot = &mut failed;
     let committed = connection
         .transaction(async move |tx| {
-            let Some(from) = lock(tables, processor).within(tx).scalar::<i64>().await? else {
+            let locked = lock(tables, processor)
+                .within(tx)
+                .select_as::<(i64, Option<String>)>()
+                .await?;
+            let Some((from, parked_by)) = locked.into_iter().next() else {
                 return Ok(None);
             };
+            check_tag(processor, parked_by.as_deref(), park_by)?;
             let from = position(from)?;
-            let selection = super::read::read(tables, criteria, from, Some(limit)).await?;
-            let applied = selection.events.len();
-            let to = match selection.events.last() {
-                Some(last) if applied == limit => Position::new(last.position.value().saturating_add(1)),
-                _ => selection.head,
+            let (walked, selection, room) = if let Some(key) = park_by {
+                parked::apply(tables, processor, key, criteria, from, limit, apply).await?
+            } else {
+                let selection = super::read::read(tables, criteria, from, Some(limit)).await?;
+                let events: Vec<&StoredEvent> = selection.events.iter().collect();
+                if let Err(error) = apply(&events).await {
+                    *slot = Some(error);
+                    return Err(laravel::Error::msg("the processor failed to apply its batch"));
+                }
+                (Walked::all(events.len()), selection, limit)
             };
-            if let Err(error) = apply(&selection.events).await {
-                *slot = Some(error);
-                return Err(laravel::Error::msg("the processor failed to apply its batch"));
-            }
+            let to = walked.checkpoint(from, &selection, room);
             #[cfg(feature = "failure_injection")]
             fail::fail_point!(lamport_core::failpoints::BEFORE_CHECKPOINT);
             if to != from {
                 advance(tables, processor, to).within(tx).statement().await?;
             }
-            Ok(Some(Batch::Applied {
-                from,
-                to,
-                applied,
-                head: selection.head,
-            }))
+            Ok(Some(walked.batch(from, to, selection.head)))
         })
         .await;
     match (committed, failed) {
@@ -116,6 +124,7 @@ pub(crate) async fn rewind<E>(
                 .within(tx)
                 .statement()
                 .await?;
+            parked::forget(tables, processor).within(tx).statement().await?;
             Ok(())
         })
         .await;
@@ -124,6 +133,19 @@ pub(crate) async fn rewind<E>(
         (Err(_), Some(error)) => Ok(Err(error)),
         (Err(error), None) => Err(error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error))),
     }
+}
+
+/// Builds the read of `processor`'s checkpoint that locks it, skipping it if another worker's batch
+/// holds it, with the tag of the events it parked, if any.
+fn lock(tables: &ContextTables, processor: &ProcessorName) -> Statement {
+    let mut lock = Statement::default();
+    let processor = lock.text(processor.as_str());
+    lock.sql = format!(
+        r#"SELECT c.position, (SELECT p.tag_key FROM "{}" p WHERE p.processor = c.processor LIMIT 1)
+           FROM "{}" c WHERE c.processor = {processor} FOR UPDATE OF c SKIP LOCKED"#,
+        tables.parked, tables.checkpoints
+    );
+    lock
 }
 
 /// Builds the read of `processor`'s checkpoint that locks it, waiting for another worker's
@@ -147,17 +169,6 @@ fn start(tables: &ContextTables, processor: &ProcessorName) -> Statement {
         tables.checkpoints
     );
     start
-}
-
-/// Builds the read of `processor`'s checkpoint that locks it, skipping it if another holds it.
-fn lock(tables: &ContextTables, processor: &ProcessorName) -> Statement {
-    let mut lock = Statement::default();
-    let processor = lock.text(processor.as_str());
-    lock.sql = format!(
-        r#"SELECT position FROM "{}" WHERE processor = {processor} FOR UPDATE SKIP LOCKED"#,
-        tables.checkpoints
-    );
-    lock
 }
 
 /// Builds the update that moves `processor`'s checkpoint to `to`.

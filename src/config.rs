@@ -117,6 +117,8 @@ pub struct ContextConfig {
     pub dead_letters_table: String,
     /// The table of event processors' positions.
     pub checkpoints_table: String,
+    /// The table of events that event processors could not apply yet.
+    pub parked_table: String,
 }
 
 impl ContextConfig {
@@ -136,6 +138,7 @@ impl ContextConfig {
             commands_table: table("COMMANDS_TABLE", "commands"),
             dead_letters_table: table("DEAD_LETTERS_TABLE", "dead_letters"),
             checkpoints_table: table("CHECKPOINTS_TABLE", "checkpoints"),
+            parked_table: table("PARKED_TABLE", "parked"),
         }
     }
 }

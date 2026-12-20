@@ -32,6 +32,7 @@
 | `LAMPORT_COMMANDS_TABLE` | `<context>_commands` | Its inbox of durable commands |
 | `LAMPORT_DEAD_LETTERS_TABLE` | `<context>_dead_letters` | Its table of durable commands that kept failing |
 | `LAMPORT_CHECKPOINTS_TABLE` | `<context>_checkpoints` | Its event processors' positions |
+| `LAMPORT_PARKED_TABLE` | `<context>_parked` | Its events that event processors have [parked](processors.md#parked-events) |
 | `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
 | `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
@@ -80,7 +81,7 @@ config.section_mut::<Lamport>().add_context(env, "billing").events_table = "ledg
 <a name="tables-and-connections"></a>
 ### Tables and connections
 
-A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, `<context>_dead_letters`, and `<context>_checkpoints`, on the default connection. Durable commands live on the same connection as the events, so a command's events and its inbox update commit together. So do [event processors'](processors.md) checkpoints: a processor reads one context, and a read model on that context's connection commits with its checkpoint, so it updates exactly once. A read model on another connection updates at least once, so applying an event to it twice must change nothing. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
+A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, `<context>_dead_letters`, `<context>_checkpoints`, and `<context>_parked`, on the default connection. Durable commands live on the same connection as the events, so a command's events and its inbox update commit together. So do [event processors'](processors.md) checkpoints: a processor reads one context, and a read model on that context's connection commits with its checkpoint, so it updates exactly once. A read model on another connection updates at least once, so applying an event to it twice must change nothing. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
 
 A table name starts with a lowercase letter or an underscore, holds only lowercase letters, digits, and underscores, and has at most 63 bytes. A context whose name breaks that rule, such as `eu-shop`, needs its tables named.
 

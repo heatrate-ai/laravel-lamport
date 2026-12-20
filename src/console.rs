@@ -1,15 +1,17 @@
-//! Running durable commands: `lamport:work`, the tick in queue workers, and the dead letters'
-//! commands `lamport:dead-letters` and `lamport:retry`; and event processors: their tick and
-//! `lamport:replay`.
+//! Lamport's console commands and the ticks in queue workers.
+//!
+//! For durable commands: `lamport:work`, its tick, and the dead letters' commands
+//! `lamport:dead-letters` and `lamport:retry`. For event processors: their tick, `lamport:replay`,
+//! and the parked events' commands `lamport:parked` and `lamport:retry-parked`.
 #![expect(
     clippy::missing_errors_doc,
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
 )]
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lamport_commands::Worked;
-use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error};
+use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error, ParkedFailure};
 use lamport_processors::{Progress, Replayed};
 use laravel::console::{Console, command};
 use laravel::task;
@@ -179,10 +181,17 @@ async fn replay(
         Replayed::Rewound(processed) => processed.progress,
     };
     match progress {
-        Progress::Advanced { to, applied, .. } => {
+        Progress::Advanced {
+            to, applied, parked, ..
+        } => {
+            let events = if applied == 1 { "event" } else { "events" };
+            let parked = if parked == 0 {
+                String::new()
+            } else {
+                format!(" and {parked} parked")
+            };
             console.success(format!(
-                "Replayed `{processor}`: {applied} events applied, up to position {}.",
-                to.value()
+                "Replayed `{processor}`: {applied} {events} applied{parked}, up to position {to}."
             ));
             Ok(0)
         }
@@ -200,6 +209,70 @@ async fn replay(
             Ok(1)
         }
     }
+}
+
+/// List the events that event processors parked because applying them failed.
+///
+/// Each comes with its position, name, attempts, next try, how many events wait for it, and its
+/// last error; never its payload.
+#[command("lamport:parked")]
+async fn parked(
+    /// The processor's name; every registered processor if not given.
+    processor: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let parked = crate::parked(processor.as_deref()).await?;
+    let rows: Vec<[String; 7]> = parked
+        .iter()
+        .flat_map(|parked| {
+            parked
+                .failures
+                .iter()
+                .map(|failure| parked_row(&parked.processor, failure))
+        })
+        .collect();
+    if rows.is_empty() {
+        console.info(processor.map_or_else(
+            || "No event processor has parked events.".to_owned(),
+            |processor| format!("The processor `{processor}` has no parked events."),
+        ));
+        return Ok(());
+    }
+    console.table(
+        [
+            "Processor",
+            "Position",
+            "Event",
+            "Attempts",
+            "Next try",
+            "Waiting",
+            "Error",
+        ],
+        rows,
+    );
+    Ok(())
+}
+
+/// Try again at once every event an event processor parked because applying it failed.
+///
+/// The processor's next run tries them first; one that fails again waits as long as its attempts
+/// say.
+#[command("lamport:retry-parked")]
+async fn retry_parked(
+    /// The processor's name.
+    processor: String,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let due = crate::retry_parked(&processor).await?;
+    if due == 0 {
+        console.info(format!("The processor `{processor}` has no failed events."));
+    } else {
+        let events = if due == 1 { "event" } else { "events" };
+        console.success(format!(
+            "{due} failed {events} of `{processor}` will be tried again at its next run."
+        ));
+    }
+    Ok(())
 }
 
 /// Works the inbox of every declared context, in a queue worker's tick.
@@ -228,9 +301,10 @@ pub(crate) async fn tick() -> laravel::Result<()> {
     failed.map_or(Ok(()), |error| Err(error.into()))
 }
 
-/// Records the inbox depth of every declared context, in a queue worker's tick.
+/// Records the inbox depth of every declared context, and how many events each registered
+/// processor parked, in a queue worker's tick.
 ///
-/// A context whose count fails is logged, and the others are counted.
+/// A context or processor whose count fails is logged, and the others are counted.
 ///
 /// # Errors
 ///
@@ -243,6 +317,12 @@ pub(crate) async fn measure_tick() -> laravel::Result<()> {
             tracing::error!(context = %context, error = %error, "counting a context's inbox failed");
             failed.get_or_insert(error);
         }
+    }
+    if let Err(error) = crate::process::count_parked()
+        .instrument(lamport_store::trace::untraced())
+        .await
+    {
+        failed.get_or_insert(error.into());
     }
     failed.map_or(Ok(()), Err)
 }
@@ -310,12 +390,30 @@ fn describe(worked: &Worked) -> String {
     format!("#{} {}, attempt {}: {ended}", worked.id, worked.name, worked.attempts)
 }
 
-/// Returns a dead letter's cells, its failure time in UTC to the second.
-fn row(letter: &DeadLetter) -> [String; 5] {
-    let failed_at = Timestamp::try_from(letter.failed_at).map_or_else(
+/// Returns a parked event's cells, its next try in UTC to the second.
+fn parked_row(processor: &lamport_core::ProcessorName, failure: &ParkedFailure) -> [String; 7] {
+    [
+        processor.to_string(),
+        failure.position.to_string(),
+        failure.name.to_string(),
+        failure.attempts.to_string(),
+        utc(failure.retry_at),
+        failure.waiting.to_string(),
+        failure.error.clone(),
+    ]
+}
+
+/// Returns `time` in UTC to the second, or `?` if it is out of range.
+fn utc(time: SystemTime) -> String {
+    Timestamp::try_from(time).map_or_else(
         |_| "?".to_owned(),
         |time| time.strftime("%Y-%m-%d %H:%M:%S").to_string(),
-    );
+    )
+}
+
+/// Returns a dead letter's cells, its failure time in UTC to the second.
+fn row(letter: &DeadLetter) -> [String; 5] {
+    let failed_at = utc(letter.failed_at);
     [
         letter.command.to_string(),
         letter.name.to_string(),

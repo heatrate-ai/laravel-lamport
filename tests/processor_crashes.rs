@@ -12,8 +12,8 @@ mod slow {
     mod serial {
         use fail::FailScenario;
         use lamport::{
-            Append, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Position, Processed,
-            ProcessorName, Progress, RegistersProcessors, Store, StoredEvent,
+            Append, Batch, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Position,
+            Processed, Processor, ProcessorName, Progress, RegistersProcessors, Store, StoredEvent, TagKey,
         };
         use laravel::db::{self, AssertSqlSafe};
         use laravel::testing::prelude::*;
@@ -167,6 +167,7 @@ mod slow {
                     from: Position::new(from),
                     to: Position::new(to),
                     applied,
+                    parked: 0,
                 },
             }]
         }
@@ -224,6 +225,70 @@ mod slow {
 
             assert_eq!(next, advanced(100, 150, 50));
             assert_eq!(students().await, named(150), "each event applied once");
+            clean_up(&tables).await;
+            scenario.teardown();
+        }
+
+        /// Applies one batch that parks by `student` and fails at `s0`.
+        async fn parking_batch(store: Store) -> Batch<String> {
+            store
+                .process(
+                    &ContextName::new(context()).unwrap(),
+                    &ProcessorName::new("Roster").unwrap(),
+                    &[],
+                    10,
+                    Some(&TagKey::new("student").unwrap()),
+                    async |events| {
+                        for event in events {
+                            Roster.apply(event).await.map_err(|error| error.to_string())?;
+                            if event.tags[0].value.as_str() == "s0" {
+                                return Err("s0 does not fit".to_owned());
+                            }
+                        }
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap()
+        }
+
+        #[laravel::test(app = crashing)]
+        async fn a_worker_stopped_after_parking_an_event_leaves_nothing_parked(app: Application) {
+            let scenario = FailScenario::setup();
+            let tables = tables(&app).await;
+            enroll(&app, &named(2)).await;
+            let store = app.resolve::<Store>().await;
+            let parked = async || {
+                db::connection(COMMITTED)
+                    .unwrap()
+                    .query(AssertSqlSafe(format!(r#"SELECT position FROM "{}""#, tables.parked)))
+                    .select_as::<i64>()
+                    .await
+                    .unwrap()
+            };
+            fail::cfg(lamport::failpoints::BEFORE_CHECKPOINT, "1*panic").unwrap();
+
+            let stopped = laravel::task::spawn(parking_batch(Store::clone(&store))).await;
+
+            assert!(stopped.is_err(), "the worker stopped before the checkpoint moved");
+            assert_eq!(parked().await, [] as [i64; 0]);
+            assert_eq!(students().await, Vec::<String>::new());
+            assert_eq!(checkpoint(&tables).await, Some(0));
+
+            let next = parking_batch(Store::clone(&store)).await;
+
+            assert!(
+                matches!(
+                    &next,
+                    Batch::Applied { from, to, applied: 1, parked, .. }
+                        if (from.value(), to.value()) == (0, 2)
+                            && parked.iter().map(|parked| parked.position.value()).eq([0])
+                ),
+                "{next:?}"
+            );
+            assert_eq!(parked().await, [0]);
+            assert_eq!(students().await, ["s1"], "the failed event's row is undone");
+            assert_eq!(checkpoint(&tables).await, Some(2));
             clean_up(&tables).await;
             scenario.teardown();
         }

@@ -8,7 +8,12 @@
     clippy::indexing_slicing
 )]
 
-use lamport_core::{Batch, ContextName, Position, ProcessorName, Result, StoredEvent};
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::task::Poll;
+
+use lamport_core::{Batch, ContextName, Error, Parked, Position, ProcessorName, Result, StoredEvent, TagKey};
 use lamport_store::{Store, trace};
 use tracing::{Instrument as _, Span};
 
@@ -35,7 +40,8 @@ pub struct Processed {
 /// What a run of an event processor did: applied events, found it busy, or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
-    /// The processor applied `applied` events, and its checkpoint moved from `from` to `to`.
+    /// The processor applied `applied` events and parked `parked`, and its checkpoint moved from
+    /// `from` to `to`.
     Advanced {
         /// The checkpoint before the run: the first event not yet applied.
         from: Position,
@@ -43,11 +49,15 @@ pub enum Progress {
         to: Position,
         /// How many selected events were applied.
         applied: usize,
+        /// How many selected events were parked: those that failed, and those waiting behind a
+        /// parked one. Always zero without [`PARK_BY`](crate::Processor::PARK_BY).
+        parked: usize,
     },
     /// Another worker holds the processor's checkpoint, so this run applied nothing.
     Busy,
     /// The run failed with `error`: the failing batch rolled back, and the checkpoint stayed
-    /// where the batches before it left it.
+    /// where the batches before it left it. A panic in the processor is such a failure. A processor
+    /// that parks fails only at an event it can't park, and keeps what it applied before it.
     Failed {
         /// What failed, as text.
         error: String,
@@ -75,8 +85,11 @@ pub enum Replayed {
 ///
 /// A processor without a context reads `default`. Each applies the events its criteria select
 /// after its checkpoint, in batches of 100, each batch in one transaction with its checkpoint,
-/// at most 100 batches a run. A processor that fails, or whose checkpoint another worker holds,
-/// does not stop the others; its [`Processed`] says so.
+/// at most 100 batches a run. A processor that fails or panics, or whose checkpoint another
+/// worker holds, does not stop the others; its [`Processed`] says so.
+///
+/// A processor that names a tag to [`PARK_BY`](crate::Processor::PARK_BY) parks an event it fails to
+/// apply and goes on. Each such failure is logged.
 pub async fn process(store: &Store, processors: &Processors, default: &ContextName) -> Vec<Processed> {
     let mut processed = Vec::new();
     for (name, context, processor) in processors.entries() {
@@ -111,17 +124,19 @@ pub async fn process(store: &Store, processors: &Processors, default: &ContextNa
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
-/// and an error if the store fails to rewind.
+/// Returns [`Error::Invalid`] if no processor is named `name`, and an error if the store fails
+/// to rewind.
 pub async fn replay(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Replayed> {
     let Some((context, processor)) = processors.find(name) else {
-        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+        return Err(Error::Invalid(format!("no processor is named `{name}`")));
     };
     let name = ProcessorName::new(name)?;
     let context_name = context.map(ContextName::new).transpose()?;
     let context_name = context_name.as_ref().unwrap_or(default);
     if let Err(error) = store
-        .rewind(context_name, &name, async || processor.reset().await)
+        .rewind(context_name, &name, async || {
+            caught(async { processor.reset().await }, laravel::Error::msg).await
+        })
         .await?
     {
         return Ok(Replayed::NotRewound {
@@ -142,27 +157,22 @@ pub async fn replay(store: &Store, processors: &Processors, default: &ContextNam
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if no processor is named `name`,
-/// and an error if the processor's criteria break a rule or the store fails.
+/// Returns [`Error::Invalid`] if no processor is named `name`, and an error if the processor's
+/// criteria break a rule or the store fails.
 pub async fn catch_up(store: &Store, processors: &Processors, default: &ContextName, name: &str) -> Result<Processed> {
     let Some((context, processor)) = processors.find(name) else {
-        return Err(lamport_core::Error::Invalid(format!("no processor is named `{name}`")));
+        return Err(Error::Invalid(format!("no processor is named `{name}`")));
     };
-    let mut total: Option<(Position, Position, usize)> = None;
+    let mut total: Option<Advanced> = None;
     let progress = loop {
         let ran = run(store, name, context, default, processor).await?;
-        if let Some((from, to, applied)) = ran.advanced {
-            let (first, _, sum) = total.unwrap_or((from, from, 0));
-            total = Some((first, to, sum.saturating_add(applied)));
+        if let Some(advanced) = ran.advanced {
+            total = Some(advanced.after(total));
         }
         match ran.stopped {
             Stopped::AtCap => {}
             Stopped::CaughtUp => {
-                break total.map_or(Progress::Busy, |(from, to, applied)| Progress::Advanced {
-                    from,
-                    to,
-                    applied,
-                });
+                break total.map_or(Progress::Busy, Advanced::progress);
             }
             // Another worker goes on from where this one stopped, so this one did not catch up.
             Stopped::Busy => break Progress::Busy,
@@ -187,10 +197,40 @@ enum Stopped {
     Failed(String),
 }
 
-/// What a run of one processor did: the checkpoint it moved from and to, with how many events
-/// it applied, if any batch committed, and why it stopped.
+/// What the batches of a run did: the checkpoint they moved from and to, with how many events they
+/// applied and parked.
+#[derive(Clone, Copy)]
+struct Advanced {
+    from: Position,
+    to: Position,
+    applied: usize,
+    parked: usize,
+}
+
+impl Advanced {
+    /// Returns these batches together with those `before` them.
+    fn after(self, before: Option<Self>) -> Self {
+        before.map_or(self, |before| Self {
+            from: before.from,
+            to: self.to,
+            applied: before.applied.saturating_add(self.applied),
+            parked: before.parked.saturating_add(self.parked),
+        })
+    }
+
+    const fn progress(self) -> Progress {
+        Progress::Advanced {
+            from: self.from,
+            to: self.to,
+            applied: self.applied,
+            parked: self.parked,
+        }
+    }
+}
+
+/// What a run of one processor did: what its batches did, if any committed, and why it stopped.
 struct Ran {
-    advanced: Option<(Position, Position, usize)>,
+    advanced: Option<Advanced>,
     stopped: Stopped,
 }
 
@@ -199,20 +239,50 @@ impl Ran {
     fn progress(self) -> Progress {
         match (self.stopped, self.advanced) {
             (Stopped::Failed(error), _) => Progress::Failed { error },
-            (_, Some((from, to, applied))) => Progress::Advanced { from, to, applied },
+            (_, Some(advanced)) => advanced.progress(),
             (_, None) => Progress::Busy,
         }
     }
+}
+
+/// Runs `call`, one of a processor's own methods, and returns a panic in it as an `error`.
+///
+/// A worker catches a panic too, but only around the whole tick, where it would stop every
+/// processor after this one, each time. Caught here, the store treats the call as one that
+/// failed, and on `PostgreSQL` rolls back what it wrote.
+///
+/// # Errors
+///
+/// Returns the error of `call`, or `error` with the panic's message.
+async fn caught<T, E>(call: impl Future<Output = Result<T, E>>, error: impl FnOnce(String) -> E) -> Result<T, E> {
+    let mut call = pin!(call);
+    let ended = std::future::poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(cx))).map_or_else(
+            |panic| Poll::Ready(Err(panicked(panic.as_ref()))),
+            |polled| polled.map(Ok),
+        )
+    })
+    .await;
+    ended.unwrap_or_else(|panicked| Err(error(panicked)))
+}
+
+/// Says that the processor panicked, with the panic's message if it is text.
+fn panicked(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .map_or_else(|| "it panicked".to_owned(), |message| format!("it panicked: {message}"))
 }
 
 /// Applies `events` to the read model of `processor`, in the current span, which fails with them.
 ///
 /// # Errors
 ///
-/// Returns the first error of the processor.
-async fn apply(processor: &dyn Erased, events: &[StoredEvent]) -> laravel::Result<()> {
+/// Returns the first error of the processor, or its panic as one.
+async fn apply(processor: &dyn Erased, events: &[&StoredEvent]) -> laravel::Result<()> {
     for event in events {
-        if let Err(error) = processor.apply(event).await {
+        if let Err(error) = caught(async { processor.apply(event).await }, laravel::Error::msg).await {
             // The error is the application's, and its message can quote the event.
             Span::current()
                 .record("otel.status_code", "error")
@@ -237,6 +307,35 @@ fn span(parent: &Span, context: &ContextName, processor: &ProcessorName, events:
     )
 }
 
+/// Logs each of the events `processor` `parked` because applying it failed, and each parked one it
+/// `retried` that failed again; those waiting behind them only follow from it.
+///
+/// In no span, since Laravel can export a log line with the span it is in, and the error can quote
+/// the event.
+fn log(processor: &ProcessorName, parked: &[Parked], retried: &[Parked]) {
+    for event in parked {
+        if let Some(error) = &event.error {
+            tracing::error!(
+                parent: None,
+                processor = %processor,
+                position = %event.position,
+                error = %error,
+                "an event processor failed to apply an event and parked it"
+            );
+        }
+    }
+    for event in retried {
+        tracing::error!(
+            parent: None,
+            processor = %processor,
+            position = %event.position,
+            attempts = event.attempts,
+            error = %event.error.as_deref().unwrap_or_default(),
+            "an event processor failed again to apply a parked event"
+        );
+    }
+}
+
 /// Runs one processor until it is caught up, or for at most [`MAX_BATCHES`] batches.
 ///
 /// A batch's events are applied in a span of their own. How the runner looks for them, and how it
@@ -256,13 +355,14 @@ async fn run(
     let name = ProcessorName::new(name)?;
     let context = context.map(ContextName::new).transpose()?;
     let context = context.as_ref().unwrap_or(default);
-    let criteria = processor.criteria()?;
+    let criteria = caught(async { processor.criteria() }, Error::Internal).await?;
+    let park_by = processor.park_by().map(TagKey::new).transpose()?;
     let caller = Span::current();
-    let mut advanced: Option<(Position, Position, usize)> = None;
+    let mut advanced: Option<Advanced> = None;
     let mut stopped = Stopped::AtCap;
     for _ in 0..MAX_BATCHES {
         let batch = store
-            .process(context, &name, &criteria, BATCH, async |events| {
+            .process(context, &name, &criteria, BATCH, park_by.as_ref(), async |events| {
                 if events.is_empty() {
                     return Ok(());
                 }
@@ -281,10 +381,43 @@ async fn run(
                 stopped = Stopped::Failed(error.to_string());
                 break;
             }
-            Batch::Applied { from, to, applied, .. } => {
-                let (first, _, total) = advanced.unwrap_or((from, from, 0));
-                advanced = Some((first, to, total.saturating_add(applied)));
-                if applied < BATCH {
+            Batch::Stopped {
+                to,
+                parked,
+                retried,
+                error,
+                ..
+            } => {
+                log(&name, &parked, &retried);
+                stopped = Stopped::Failed(error.map_or_else(
+                    || {
+                        let key = park_by.as_ref().map_or("", TagKey::as_str);
+                        format!("the event at position {to} has no `{key}` tag, so it waits until nothing is parked")
+                    },
+                    |error| error.to_string(),
+                ));
+                break;
+            }
+            Batch::Applied {
+                from,
+                to,
+                applied,
+                parked,
+                retried,
+                head,
+            } => {
+                log(&name, &parked, &retried);
+                let batch = Advanced {
+                    from,
+                    to,
+                    applied,
+                    parked: parked.len(),
+                };
+                advanced = Some(batch.after(advanced));
+                // A batch whose retries took its room reads no new events, so it reaches the head
+                // only if there are none.
+                let settled = batch.applied.saturating_add(batch.parked).saturating_add(retried.len());
+                if settled < BATCH && to == head {
                     stopped = Stopped::CaughtUp;
                     break;
                 }

@@ -24,7 +24,8 @@ use crate::execute::{Running, running};
 /// # Panics
 ///
 /// Panics outside an application's context, if `P` is not registered, if the store fails, if a
-/// batch fails, or if another worker holds the processor's checkpoint.
+/// batch fails, if another worker holds the processor's checkpoint, or if the processor has
+/// parked an event it failed to apply, naming each such event's position and error.
 pub async fn project<P: Processor>() -> Processed {
     let Running { context, store, .. } = running(None)
         .await
@@ -33,7 +34,9 @@ pub async fn project<P: Processor>() -> Processed {
     let processed = lamport_processors::catch_up(&store, &processors, &context, P::NAME)
         .await
         .unwrap_or_else(|error| panic!("the processor `{}` failed: {error}", P::NAME));
-    caught_up::<P>(processed)
+    let processed = caught_up::<P>(processed);
+    nothing_parked::<P>().await;
+    processed
 }
 
 /// Empties the read model of the registered processor `P`, and builds it again from the first
@@ -53,7 +56,8 @@ pub async fn project<P: Processor>() -> Processed {
 /// # Panics
 ///
 /// Panics outside an application's context, if `P` is not registered, if the store fails, if
-/// the reset or a batch fails, or if another worker holds the processor's checkpoint.
+/// the reset or a batch fails, if another worker holds the processor's checkpoint, or if the
+/// processor has parked an event it failed to apply, naming each such event's position and error.
 pub async fn replay<P: Processor>() -> Processed {
     registry::<P>().await;
     match crate::replay(P::NAME)
@@ -61,8 +65,40 @@ pub async fn replay<P: Processor>() -> Processed {
         .unwrap_or_else(|error| panic!("the processor `{}` failed: {error}", P::NAME))
     {
         Replayed::NotRewound { error, .. } => panic!("the processor `{}` failed to reset: {error}", P::NAME),
-        Replayed::Rewound(processed) => caught_up::<P>(processed),
+        Replayed::Rewound(processed) => {
+            let processed = caught_up::<P>(processed);
+            nothing_parked::<P>().await;
+            processed
+        }
     }
+}
+
+/// Checks that the processor `P` has parked nothing.
+///
+/// # Panics
+///
+/// Panics if the store fails, or if `P` has parked an event it failed to apply, naming each one's
+/// position, name, how many events wait for it, and error.
+async fn nothing_parked<P: Processor>() {
+    let parked = crate::parked(Some(P::NAME))
+        .await
+        .unwrap_or_else(|error| panic!("cannot read what the processor `{}` parked: {error}", P::NAME));
+    let failures: Vec<String> = parked
+        .iter()
+        .flat_map(|parked| &parked.failures)
+        .map(|failure| {
+            format!(
+                "the event at position {} (`{}`, {} waiting for it): {}",
+                failure.position, failure.name, failure.waiting, failure.error
+            )
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "the processor `{}` parked events it failed to apply: {}",
+        P::NAME,
+        failures.join("; ")
+    );
 }
 
 /// Returns the application's processors, after checking `P` is among them.

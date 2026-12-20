@@ -27,6 +27,7 @@ mod memory_inbox;
 mod metadata;
 pub mod metrics;
 mod names;
+mod park;
 
 pub use checkpoint::Batch;
 pub use command::{Decider, Events};
@@ -51,3 +52,4 @@ pub use metadata::{Causation, Metadata, TraceContext, TraceParent};
 pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };
+pub use park::{Parked, ParkedFailure, Parking, Walk, Walked, check_tag, failures};

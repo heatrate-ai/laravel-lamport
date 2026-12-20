@@ -1,8 +1,8 @@
-//! The metrics the store records: each append's time by outcome, and how far each processor
-//! is behind the head.
+//! The metrics the store records: each append's time by outcome, how far each processor is
+//! behind the head, and how many events it parked.
 
-use lamport::metrics::{APPEND_DURATION_SECONDS, PROCESSOR_LAG_EVENTS};
-use lamport::{Append, Condition, ContextName, Error, Position, ProcessorName, Store};
+use lamport::metrics::{APPEND_DURATION_SECONDS, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
+use lamport::{Append, Condition, ContextName, Error, Position, ProcessorName, Store, TagKey};
 
 use crate::support::{event, recording, tagged};
 
@@ -62,12 +62,12 @@ async fn each_batch_records_how_many_events_its_processor_is_behind_the_head() {
     let labels = [("context", "lamport"), ("processor", "Roster")];
 
     store
-        .process(&context, &processor, &[], 2, async |_| Ok::<_, String>(()))
+        .process(&context, &processor, &[], 2, None, async |_| Ok::<_, String>(()))
         .await
         .unwrap();
     let behind = metrics.snapshot().get(PROCESSOR_LAG_EVENTS, &labels);
     store
-        .process(&context, &processor, &[], 2, async |_| Ok::<_, String>(()))
+        .process(&context, &processor, &[], 2, None, async |_| Ok::<_, String>(()))
         .await
         .unwrap();
     let caught_up = metrics.snapshot().get(PROCESSOR_LAG_EVENTS, &labels);
@@ -84,7 +84,7 @@ async fn a_failed_batch_leaves_its_processors_lag_as_it_was() {
     store.append(&context, &append(1)).await.unwrap();
 
     store
-        .process(&context, &processor, &[], 2, async |_| Err("refused"))
+        .process(&context, &processor, &[], 2, None, async |_| Err("refused"))
         .await
         .unwrap();
 
@@ -92,6 +92,72 @@ async fn a_failed_batch_leaves_its_processors_lag_as_it_was() {
     assert_eq!(
         recorded.get(PROCESSOR_LAG_EVENTS, &[("context", "lamport"), ("processor", "Roster")]),
         None
+    );
+}
+
+#[tokio::test]
+async fn a_batch_that_stops_partway_records_how_far_its_processor_is_behind() {
+    let metrics = recording();
+    let store = Store::memory();
+    let context = ContextName::default();
+    let processor = ProcessorName::new("Roster").unwrap();
+    store.append(&context, &append(3)).await.unwrap();
+    let no_event_has_it = TagKey::new("seat").unwrap();
+
+    store
+        .process(
+            &context,
+            &processor,
+            &[],
+            3,
+            Some(&no_event_has_it),
+            async |events| match events[0].position.value() {
+                1 => Err("refused"),
+                _ => Ok(()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let recorded = metrics.snapshot();
+    assert_eq!(
+        recorded.get(PROCESSOR_LAG_EVENTS, &[("context", "lamport"), ("processor", "Roster")]),
+        Some(2.0)
+    );
+}
+
+#[tokio::test]
+async fn counting_a_processors_parked_events_records_them() {
+    let metrics = recording();
+    let store = Store::memory();
+    let context = ContextName::default();
+    let processor = ProcessorName::new("Roster").unwrap();
+    store.append(&context, &append(2)).await.unwrap();
+    let labels = [("context", "lamport"), ("processor", "Roster")];
+
+    let nothing = store.count_parked(&context, &processor).await.unwrap();
+    let before = metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels);
+    store
+        .process(
+            &context,
+            &processor,
+            &[],
+            2,
+            Some(&TagKey::new("course").unwrap()),
+            async |events| match events[0].position.value() {
+                0 => Err("refused"),
+                _ => Ok(()),
+            },
+        )
+        .await
+        .unwrap();
+    let counted = store.count_parked(&context, &processor).await.unwrap();
+
+    assert_eq!((nothing, before), (0, Some(0.0)));
+    assert_eq!(
+        (counted, metrics.snapshot().get(PROCESSOR_PARKED_EVENTS, &labels)),
+        (2, Some(2.0)),
+        "the failed event and the one waiting for it"
     );
 }
 
@@ -113,7 +179,7 @@ pub mod slow {
         store.append(&context, &first_course()).await.unwrap_err();
         store.append(&context, &append(2)).await.unwrap();
         store
-            .process(&context, &processor, &[], 2, async |_| Ok::<_, String>(()))
+            .process(&context, &processor, &[], 2, None, async |_| Ok::<_, String>(()))
             .await
             .unwrap();
 

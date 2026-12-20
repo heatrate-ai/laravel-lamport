@@ -86,6 +86,26 @@ impl Processor for Unnamed {
     }
 }
 
+/// A processor that parks by a tag whose key breaks the rule for names.
+struct Parking;
+
+impl Processor for Parking {
+    const NAME: &'static str = "Parking";
+    const PARK_BY: Option<&'static str> = Some("");
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(vec![])
+    }
+
+    async fn apply(&self, _: &StoredEvent) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn reset(&self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
 /// Returns a memory-store application with the provider, the `billing` context, and the
 /// processors `register` adds.
 fn with_processors(register: fn(&mut Processors)) -> ApplicationBuilder {
@@ -154,6 +174,21 @@ async fn boot_refuses_a_processor_name_that_breaks_the_rule() {
     let message = boot_error(app).await;
 
     assert!(message.contains("a processor name must not be empty"), "{message}");
+}
+
+#[tokio::test]
+async fn boot_refuses_a_processor_that_parks_by_a_tag_that_breaks_the_rule() {
+    let app = with_processors(|processors| {
+        processors.add(Parking);
+    })
+    .create();
+
+    let message = boot_error(app).await;
+
+    assert!(
+        message.contains("the processor `Parking` cannot park by the tag ``: a tag key must not be empty"),
+        "{message}"
+    );
 }
 
 #[tokio::test]

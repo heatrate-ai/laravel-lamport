@@ -10,8 +10,9 @@ pub mod slow {
     use laravel::db::{self, AssertSqlSafe};
     use laravel::foundation::ApplicationBuilder;
     use laravel::testing::prelude::*;
+    use laravel::time::Timestamp;
 
-    use crate::support::{configure, event};
+    use crate::support::{configure, event, logging};
 
     /// The student an event is tagged with.
     pub fn student(event: &StoredEvent) -> String {
@@ -84,6 +85,55 @@ pub mod slow {
         }
     }
 
+    /// Keeps a roster in `broken`, but panics on `bob`, and when it resets, after writing.
+    pub struct Panicking;
+
+    impl Processor for Panicking {
+        const NAME: &'static str = "Panicking";
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            let student = student(event);
+            insert("broken", student.clone()).await?;
+            assert!(student != "bob", "bob does not fit");
+            Ok(())
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            db::query!("DELETE FROM broken").statement().await?;
+            panic!("the roster is in use")
+        }
+    }
+
+    /// Keeps a roster in `broken`, parking by student, but fails on `bob` after writing.
+    pub struct Seats;
+
+    impl Processor for Seats {
+        const NAME: &'static str = "Seats";
+        const PARK_BY: Option<&'static str> = Some("student");
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            named("Enrolled")
+        }
+
+        async fn apply(&self, event: &StoredEvent) -> laravel::Result<()> {
+            let student = student(event);
+            insert("broken", student.clone()).await?;
+            if student == "bob" {
+                return Err(laravel::Error::msg("bob does not fit"));
+            }
+            Ok(())
+        }
+
+        async fn reset(&self) -> laravel::Result<()> {
+            db::query!("DELETE FROM broken").statement().await?;
+            Ok(())
+        }
+    }
+
     /// Keeps the students charged in the `billing` context, in `ledger`.
     struct Ledger;
 
@@ -127,6 +177,20 @@ pub mod slow {
     fn roster_and_broken() -> Application {
         with(|processors| {
             processors.add(Broken).add(Roster);
+        })
+        .create()
+    }
+
+    pub fn panicking_and_roster() -> Application {
+        with(|processors| {
+            processors.add(Panicking).add(Roster);
+        })
+        .create()
+    }
+
+    pub fn seats() -> Application {
+        with(|processors| {
+            processors.add(Seats);
         })
         .create()
     }
@@ -199,6 +263,7 @@ pub mod slow {
                 from: Position::new(from),
                 to: Position::new(to),
                 applied,
+                parked: 0,
             },
         }
     }
@@ -273,6 +338,151 @@ pub mod slow {
         );
     }
 
+    #[laravel::test(app = panicking_and_roster)]
+    async fn a_processor_that_panics_fails_like_any_other_and_the_others_go_on(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+
+        let ticked = app.tick("lamport:process").await;
+
+        assert_eq!(students("roster").await, ["ada", "bob"], "registered after it");
+        assert_eq!(
+            students("broken").await,
+            Vec::<String>::new(),
+            "what it wrote rolled back"
+        );
+        assert_eq!(
+            checkpoints("lamport_checkpoints").await,
+            [("Panicking".to_owned(), 0), ("Roster".to_owned(), 2)]
+        );
+        assert_eq!(ticked.unwrap_err().to_string(), "the processor `Panicking` failed");
+        assert_eq!(
+            lamport::process().await.unwrap()[0].progress,
+            Progress::Failed {
+                error: "it panicked: bob does not fit".to_owned()
+            }
+        );
+    }
+
+    /// `Seats`'s run from `from` to `to`.
+    pub fn parked(from: u64, to: u64, applied: usize, parked: usize) -> Processed {
+        Processed {
+            processor: ProcessorName::new("Seats").unwrap(),
+            progress: Progress::Advanced {
+                from: Position::new(from),
+                to: Position::new(to),
+                applied,
+                parked,
+            },
+        }
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_processor_that_parks_goes_on_past_a_failing_event_and_logs_it_once(app: Application) {
+        read_models().await;
+        let logged = logging();
+        append(
+            &app,
+            "lamport",
+            &[
+                ("Enrolled", "ada"),
+                ("Enrolled", "bob"),
+                ("Enrolled", "bob"),
+                ("Enrolled", "cy"),
+            ],
+        )
+        .await;
+
+        let processed = lamport::process().await.unwrap();
+        let again = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(0, 4, 2, 2)]);
+        assert_eq!(again, [parked(4, 4, 0, 0)]);
+        assert_eq!(students("broken").await, ["ada", "cy"], "bob's row is undone");
+        assert_eq!(
+            logged.lines(),
+            [
+                r"an event processor failed to apply an event and parked it processor=Seats position=1 error=bob does not fit"
+            ],
+            "once, though the batch was applied twice, and in no span"
+        );
+    }
+
+    #[laravel::test(app = seats)]
+    async fn an_event_that_fails_again_is_logged_each_time_with_its_attempts(app: Application) {
+        read_models().await;
+        let logged = logging();
+        let start: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        app.travel_to(start);
+        append(&app, "lamport", &[("Enrolled", "bob")]).await;
+        lamport::process().await.unwrap();
+
+        app.travel_to(start + std::time::Duration::from_secs(10));
+        let again = lamport::process().await.unwrap();
+
+        assert_eq!(again, [parked(1, 1, 0, 0)]);
+        assert_eq!(
+            logged.lines().last().unwrap(),
+            "an event processor failed again to apply a parked event processor=Seats position=0 attempts=2 \
+             error=bob does not fit"
+        );
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_run_goes_on_after_a_full_batch_of_parked_events(app: Application) {
+        read_models().await;
+        let mut events = vec![("Enrolled", "bob"); 100];
+        events.push(("Enrolled", "cy"));
+        append(&app, "lamport", &events).await;
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(0, 101, 1, 100)]);
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_run_goes_on_to_new_events_after_a_batch_of_retries_that_fail_again(app: Application) {
+        read_models().await;
+        let start: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        app.travel_to(start);
+        append(&app, "lamport", &[("Enrolled", "bob"); 101]).await;
+        lamport::process().await.unwrap();
+
+        app.travel_to(start + std::time::Duration::from_secs(10));
+        append(&app, "lamport", &[("Enrolled", "cy")]).await;
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(101, 102, 1, 0)]);
+    }
+
+    #[laravel::test(app = seats)]
+    async fn an_event_without_the_tag_fails_the_processor_while_anything_is_parked(app: Application) {
+        read_models().await;
+        append(&app, "lamport", &[("Enrolled", "ada"), ("Enrolled", "bob")]).await;
+        app.resolve::<Store>()
+            .await
+            .append(
+                &ContextName::default(),
+                &Append {
+                    events: vec![event("Enrolled", &[])],
+                    ..Append::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(
+            processed[0].progress,
+            Progress::Failed {
+                error: "the event at position 2 has no `student` tag, so it waits until nothing is parked".to_owned()
+            }
+        );
+        assert_eq!(students("broken").await, ["ada"], "what came before it is kept");
+        assert_eq!(checkpoints("lamport_checkpoints").await, [("Seats".to_owned(), 2)]);
+    }
+
     #[laravel::test(app = ledger)]
     async fn a_processor_reads_its_own_context(app: Application) {
         read_models().await;
@@ -338,20 +548,19 @@ pub mod slow {
                 ContextName::new(context()).unwrap(),
                 ProcessorName::new("Roster").unwrap(),
             );
-            let (locked, holding) = tokio::sync::oneshot::channel::<()>();
-            let (release, released) = tokio::sync::oneshot::channel::<()>();
+            let (locked, released) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
 
-            let first = store.process(&context, &processor, &[], 10, async move |_| {
-                locked.send(()).unwrap();
-                released.await.unwrap();
+            let first = store.process(&context, &processor, &[], 10, None, async |_| {
+                locked.notify_one();
+                released.notified().await;
                 Ok::<_, String>(())
             });
             let second = async {
-                holding.await.unwrap();
+                locked.notified().await;
                 let second = store
-                    .process(&context, &processor, &[], 10, async |_| Ok::<_, String>(()))
+                    .process(&context, &processor, &[], 10, None, async |_| Ok::<_, String>(()))
                     .await;
-                release.send(()).unwrap();
+                released.notify_one();
                 second
             };
             let (first, second) = tokio::join!(first, second);
@@ -363,6 +572,8 @@ pub mod slow {
                     from: Position::ZERO,
                     to: Position::ZERO,
                     applied: 0,
+                    parked: Vec::new(),
+                    retried: Vec::new(),
                     head: Position::ZERO
                 })
             );
