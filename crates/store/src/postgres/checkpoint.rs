@@ -56,18 +56,18 @@ pub(crate) async fn process<E: fmt::Display>(
                 return Ok(None);
             };
             let from = position(from)?;
-            let selection = super::read::read(tables, criteria, from, Some(limit)).await?;
-            let walked = if let Some(key) = park_by {
-                parked::apply(tables, processor, key, &selection.events, apply).await?
+            let (walked, selection, room) = if let Some(key) = park_by {
+                parked::apply(tables, processor, key, criteria, from, limit, apply).await?
             } else {
+                let selection = super::read::read(tables, criteria, from, Some(limit)).await?;
                 let events: Vec<&StoredEvent> = selection.events.iter().collect();
                 if let Err(error) = apply(&events).await {
                     *slot = Some(error);
                     return Err(laravel::Error::msg("the processor failed to apply its batch"));
                 }
-                Walked::all(events.len())
+                (Walked::all(events.len()), selection, limit)
             };
-            let to = walked.checkpoint(&selection, limit);
+            let to = walked.checkpoint(from, &selection, room);
             #[cfg(feature = "failure_injection")]
             fail::fail_point!(lamport_core::failpoints::BEFORE_CHECKPOINT);
             if to != from {

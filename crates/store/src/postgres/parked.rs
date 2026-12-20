@@ -9,24 +9,27 @@
 )]
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use lamport_core::{Parked, Parking, ProcessorName, Result, StoredEvent, TagKey, TagValue, Walked, internal_err};
+use lamport_core::{
+    Criterion, Parked, Parking, Position, ProcessorName, Result, Selection, StoredEvent, TagKey, TagValue, Walked,
+    internal_err,
+};
 use laravel::db::Connection;
 
 use super::ContextTables;
 use super::statement::{Statement, connection, storage};
 
-/// How long a failed event waits before it is tried again.
-const RETRY_DELAY: Duration = Duration::from_secs(10);
-
-/// Applies `events` to the read model of a processor that parks by `key`, inside the batch's
-/// transaction, and stores what it parks.
+/// Applies a batch of a processor that parks by `key`, inside the batch's transaction.
 ///
-/// The events that wait for nothing are first given to `apply` together, in one savepoint. If that
-/// fails, the savepoint undoes what they wrote, without giving up the checkpoint's lock, and
-/// each is applied again in a savepoint of its own: a failed event's writes are undone, and those
-/// of the others stay.
+/// The batch goes first through the parked events due to be tried again, and those waiting behind
+/// them, then through the events `criteria` select from `from` on, at most `limit` in all. It
+/// stores what it parks, and returns the outcome, with the new events read and how many there was
+/// room for.
+///
+/// The events are first given to `apply` together, in one savepoint. If that fails, the savepoint
+/// undoes what they wrote, without giving up the checkpoint's lock, and each is applied again in a
+/// savepoint of its own: a failed event's writes are undone, and those of the others stay.
 ///
 /// # Errors
 ///
@@ -35,17 +38,20 @@ pub(super) async fn apply<E: fmt::Display>(
     tables: &ContextTables,
     processor: &ProcessorName,
     key: &TagKey,
-    events: &[StoredEvent],
+    criteria: &[Criterion],
+    from: Position,
+    limit: usize,
     apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
-) -> Result<Walked<E>> {
-    if events.is_empty() {
-        return Ok(Walked::all(0));
-    }
+) -> Result<(Walked<E>, Selection, usize)> {
     let connection = connection(tables)?;
     let parking = parking(tables, processor, key, &connection).await?;
+    let due = parking.due(limit);
+    let retried = super::read::at(tables, &due).await?;
+    let room = limit.saturating_sub(due.len());
+    let selection = super::read::read(tables, criteria, from, Some(room)).await?;
 
     let mut ready = Vec::new();
-    let mut walk = parking.clone().walk(events);
+    let mut walk = parking.clone().walk(&retried, &selection.events);
     while let Some(event) = walk.next_event() {
         ready.push(event);
         walk.settle(event, Ok(()));
@@ -58,7 +64,7 @@ pub(super) async fn apply<E: fmt::Display>(
     let walked = if together.is_ok() {
         walk.end()
     } else {
-        let mut walk = parking.walk(events);
+        let mut walk = parking.walk(&retried, &selection.events);
         while let Some(event) = walk.next_event() {
             let applied = attempt(&connection, &[event], apply.clone()).await?;
             walk.settle(event, applied);
@@ -66,14 +72,21 @@ pub(super) async fn apply<E: fmt::Display>(
         walk.end()
     };
 
-    if !walked.parked.is_empty() {
-        insert(tables, processor, key, &walked.parked)?
+    if !walked.healed.is_empty() {
+        unpark(tables, processor, &walked.healed)
             .on(&connection)
             .statement()
             .await
             .map_err(storage)?;
     }
-    Ok(walked)
+    if !walked.parked.is_empty() || !walked.retried.is_empty() {
+        park(tables, processor, key, walked.retried.iter().chain(&walked.parked))?
+            .on(&connection)
+            .statement()
+            .await
+            .map_err(storage)?;
+    }
+    Ok((walked, selection, room))
 }
 
 /// Gives `events` to `apply` in a savepoint of the open transaction, which undoes what it wrote if
@@ -106,16 +119,79 @@ async fn attempt<E>(
     }
 }
 
-/// Reads what `processor` has parked: how many events failed, and every value that others wait for.
+/// A parked row as read: position, the values as JSON, attempts, error, and next try in
+/// microseconds since the epoch.
+type Row = (i64, String, i32, Option<String>, Option<i64>);
+
+/// Reads what `processor` has parked: every row, if one is due to be tried again by Laravel's
+/// clock, and otherwise how many events failed and every value that others wait for.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails, and
+/// [`Error::Internal`](lamport_core::Error::Internal) if a stored row does not decode.
+async fn parking<'k>(
+    tables: &ContextTables,
+    processor: &ProcessorName,
+    key: &'k TagKey,
+    connection: &Connection,
+) -> Result<Parking<'k>> {
+    let now = laravel::now();
+    let at = SystemTime::try_from(now.timestamp())
+        .map_err(|error| internal_err!("Laravel's clock is outside the system's: {error}"))?;
+    let mut read = Statement::default();
+    let of = read.text(processor.as_str());
+    let due = read.timestamp(now);
+    let parked = &tables.parked;
+    read.sql = format!(
+        r#"SELECT p.position, array_to_json(p.tag_values)::text, p.attempts, p.error,
+                  (extract(epoch FROM p.retry_at) * 1000000)::bigint
+           FROM "{parked}" p
+           WHERE p.processor = {of}
+             AND EXISTS (SELECT 1 FROM "{parked}" d WHERE d.processor = {of} AND d.retry_at <= {due})
+           ORDER BY p.position"#
+    );
+    let rows = read.on(connection).select_as::<Row>().await.map_err(storage)?;
+    if rows.is_empty() {
+        return summary(tables, processor, key, at, connection).await;
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(position, values, attempts, error, retry_at)| {
+            let undecoded = |what: &str, error: &dyn fmt::Display| {
+                internal_err!("the {what} of the event `{processor}` parked at {position} do not decode: {error}")
+            };
+            let values: Vec<String> = serde_json::from_str(&values).map_err(|error| undecoded("values", &error))?;
+            Ok(Parked {
+                position: Position::new(u64::try_from(position).map_err(|error| undecoded("position", &error))?),
+                values: values.into_iter().map(TagValue::new).collect::<Result<_>>()?,
+                attempts: u32::try_from(attempts).map_err(|error| undecoded("attempts", &error))?,
+                error,
+                retry_at: retry_at
+                    .map(|micros| {
+                        u64::try_from(micros)
+                            .map(|micros| SystemTime::UNIX_EPOCH + Duration::from_micros(micros))
+                            .map_err(|error| undecoded("next try", &error))
+                    })
+                    .transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Parking::with_rows(key, rows, at))
+}
+
+/// Reads how many events `processor` has parked because they failed, and every value that others
+/// wait for, at `now`, when none is due.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails, and
 /// [`Error::Internal`](lamport_core::Error::Internal) if a stored value does not decode.
-async fn parking<'k>(
+async fn summary<'k>(
     tables: &ContextTables,
     processor: &ProcessorName,
     key: &'k TagKey,
+    now: SystemTime,
     connection: &Connection,
 ) -> Result<Parking<'k>> {
     let mut read = Statement::default();
@@ -141,45 +217,73 @@ async fn parking<'k>(
     let held: Vec<String> = serde_json::from_str(&held)
         .map_err(|error| internal_err!("the values `{processor}` parked by do not decode: {error}"))?;
     let held: Vec<TagValue> = held.into_iter().map(TagValue::new).collect::<Result<_>>()?;
-    Ok(Parking::new(key, held, failed))
+    Ok(Parking::new(key, held, failed, now))
 }
 
-/// Builds the insert of `events`, which `processor` parked by `key`: a failed one after its first
-/// attempt, due again after [`RETRY_DELAY`].
+/// Builds the delete of the rows of the events `processor` applied after all.
+fn unpark(tables: &ContextTables, processor: &ProcessorName, healed: &[Position]) -> Statement {
+    let mut delete = Statement::default();
+    let of = delete.text(processor.as_str());
+    let list: Vec<String> = healed.iter().map(ToString::to_string).collect();
+    let list = delete.text(list.join(","));
+    delete.sql = format!(
+        r#"DELETE FROM "{}" WHERE processor = {of} AND position = ANY(string_to_array({list}, ',')::bigint[])"#,
+        tables.parked
+    );
+    delete
+}
+
+/// Builds the upsert of `events`, which `processor` parked by `key`: the new ones, and those it
+/// tried again, with their attempts, error, and next try.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Internal`](lamport_core::Error::Internal) if the rows do not encode, or Laravel's
-/// clock ends before the next attempt.
-fn insert(tables: &ContextTables, processor: &ProcessorName, key: &TagKey, events: &[Parked]) -> Result<Statement> {
-    let rows: Vec<serde_json::Value> = events
-        .iter()
+/// Returns [`Error::Internal`](lamport_core::Error::Internal) if the rows do not encode.
+fn park<'p>(
+    tables: &ContextTables,
+    processor: &ProcessorName,
+    key: &TagKey,
+    events: impl Iterator<Item = &'p Parked>,
+) -> Result<Statement> {
+    let rows = events
         .map(|event| {
-            serde_json::json!({
+            let retry_at = event
+                .retry_at
+                .map(|at| {
+                    at.duration_since(SystemTime::UNIX_EPOCH)
+                        .map_err(|error| internal_err!("a parked event's next try is before 1970: {error}"))
+                        .and_then(|since| {
+                            i64::try_from(since.as_micros())
+                                .map_err(|error| internal_err!("a parked event's next try is too late: {error}"))
+                        })
+                })
+                .transpose()?;
+            Ok(serde_json::json!({
                 "position": event.position.value(),
                 "tag_values": event.values.iter().map(TagValue::as_str).collect::<Vec<_>>(),
+                "attempts": event.attempts,
                 // PostgreSQL's text holds no NUL, and an error's message may have one.
                 "error": event.error.as_ref().map(|error| error.replace('\0', "\u{fffd}")),
-            })
+                "retry_at": retry_at,
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let rows =
         serde_json::to_string(&rows).map_err(|error| internal_err!("the parked events do not encode: {error}"))?;
-    let retry_at = laravel::now()
-        .checked_add(RETRY_DELAY)
-        .map_err(|error| internal_err!("a parked event's next attempt is past the clock's end: {error}"))?;
 
-    let mut insert = Statement::default();
-    let processor = insert.text(processor.as_str());
-    let key = insert.text(key.as_str());
-    let retry_at = insert.timestamp(retry_at);
-    let rows = insert.text(rows);
-    insert.sql = format!(
+    let mut upsert = Statement::default();
+    let processor = upsert.text(processor.as_str());
+    let key = upsert.text(key.as_str());
+    let rows = upsert.text(rows);
+    upsert.sql = format!(
         r#"INSERT INTO "{}" (processor, position, tag_key, tag_values, attempts, error, retry_at)
-           SELECT {processor}, position, {key}, tag_values, CASE WHEN error IS NULL THEN 0 ELSE 1 END, error,
-                  CASE WHEN error IS NULL THEN NULL ELSE {retry_at} END
-           FROM jsonb_to_recordset({rows}::jsonb) AS r (position bigint, tag_values text[], error text)"#,
+           SELECT {processor}, position, {key}, tag_values, attempts, error,
+                  TIMESTAMPTZ 'epoch' + retry_at * INTERVAL '1 microsecond'
+           FROM jsonb_to_recordset({rows}::jsonb)
+               AS r (position bigint, tag_values text[], attempts integer, error text, retry_at bigint)
+           ON CONFLICT (processor, position) DO UPDATE
+               SET attempts = EXCLUDED.attempts, error = EXCLUDED.error, retry_at = EXCLUDED.retry_at"#,
         tables.parked
     );
-    Ok(insert)
+    Ok(upsert)
 }

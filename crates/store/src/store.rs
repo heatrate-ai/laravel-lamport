@@ -466,6 +466,10 @@ impl Store {
     /// fails or that comes while anything is parked, and at a failure once 100 failed events are
     /// parked.
     ///
+    /// A batch first tries again the parked events due by the store's clock, with those waiting
+    /// behind them, and fills what room is left with new events. One that fails again waits twice
+    /// as long, up to an hour.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a `limit` of zero, and
@@ -493,7 +497,7 @@ impl Store {
         let batch = match &self.engine {
             Engine::Memory(engine) => {
                 engine
-                    .process(context, processor, criteria, limit, park_by, apply)
+                    .process(context, processor, criteria, limit, park_by, (self.clock)(), apply)
                     .await
             }
             #[cfg(feature = "database-postgres")]

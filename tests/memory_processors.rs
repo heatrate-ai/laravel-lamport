@@ -352,6 +352,7 @@ async fn on_the_memory_store_one_task_at_a_time_applies_a_processors_events() {
             to: Position::new(1),
             applied: 1,
             parked: Vec::new(),
+            retried: Vec::new(),
             head: Position::new(1)
         })
     );
@@ -401,6 +402,7 @@ async fn on_the_memory_store_a_rewind_waits_for_the_batch_applying_and_starts_th
             to: Position::new(1),
             applied: 1,
             parked: Vec::new(),
+            retried: Vec::new(),
             head: Position::new(1)
         }),
         "the processor starts over"
@@ -431,6 +433,7 @@ async fn on_the_memory_store_a_failed_reset_keeps_the_checkpoint() {
             to: Position::new(1),
             applied: 0,
             parked: Vec::new(),
+            retried: Vec::new(),
             head: Position::new(1)
         })
     );

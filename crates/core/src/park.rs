@@ -16,6 +16,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::time::{Duration, SystemTime};
 
 use crate::checkpoint::Batch;
 use crate::event::StoredEvent;
@@ -26,6 +27,20 @@ use crate::names::{Position, TagKey, TagValue};
 /// or a broken deployment than the events, so the processor stops at the next failure.
 const MAX_FAILED: usize = 100;
 
+/// How long a failed event waits before it is tried again the first time.
+const FIRST_RETRY: Duration = Duration::from_secs(10);
+
+/// The longest a failed event waits between two attempts.
+const LAST_RETRY: Duration = Duration::from_hours(1);
+
+/// Returns how long an event that has failed `attempts` times waits before its next attempt: 10
+/// seconds after the first, doubling each time, up to an hour.
+#[must_use]
+pub fn retry_delay(attempts: u32) -> Duration {
+    let doublings = attempts.saturating_sub(1).min(16);
+    FIRST_RETRY.saturating_mul(1 << doublings).min(LAST_RETRY)
+}
+
 /// An event a processor has set aside: one it failed to apply, or one waiting behind such an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parked {
@@ -33,19 +48,28 @@ pub struct Parked {
     pub position: Position,
     /// The event's values of the tag the processor parks by. Later events with one of them wait.
     pub values: Vec<TagValue>,
-    /// Why applying the event failed, or `None` for one that waits behind another.
+    /// How many times applying the event failed; zero for one that waits behind another.
+    pub attempts: u32,
+    /// Why applying the event failed the last time, or `None` for one that waits.
     pub error: Option<String>,
+    /// When the event is tried again, or `None` for one that waits: it is tried once nothing
+    /// parked before it shares one of its values.
+    pub retry_at: Option<SystemTime>,
 }
 
-/// What a processor has parked, as far as it decides about the next event.
+/// What a processor has parked, as far as it decides about its next events.
 #[derive(Debug, Clone)]
 pub struct Parking<'k> {
     /// The tag the processor parks by.
     key: &'k TagKey,
-    /// Every value of the tag that a parked event has.
+    /// The parked events to go through before the new ones, in position order.
+    rows: Vec<Parked>,
+    /// Every value of the tag that a parked event has, other than those in `rows`.
     held: HashSet<TagValue>,
-    /// How many of the parked events failed, rather than wait.
+    /// How many of the parked events failed, rather than wait, other than those in `rows`.
     failed: usize,
+    /// The time now, by the application's clock.
+    now: SystemTime,
 }
 
 /// What a processor does with its next event.
@@ -61,44 +85,101 @@ enum Next {
 pub struct Walk<'k, 'e, E> {
     /// What is parked, with what this batch has parked so far.
     parking: Parking<'k>,
-    /// The events still to come.
+    /// The parked events still to go through.
+    rows: std::vec::IntoIter<Parked>,
+    /// The events of the parked ones that may be tried again, in position order.
+    retried: &'e [StoredEvent],
+    /// The parked event being tried again.
+    trying: Option<Parked>,
+    /// The new events still to come.
     events: std::slice::Iter<'e, StoredEvent>,
     walked: Walked<E>,
 }
 
-/// What became of a batch: how many events were applied, which were parked, and where the
-/// processor stopped, if it did.
+/// What became of a batch: how many events were applied, which were parked, which parked ones
+/// healed or failed again, and where the processor stopped, if it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Walked<E> {
-    /// How many events were applied.
+    /// How many events were applied, parked ones that healed included.
     pub applied: usize,
-    /// The events set aside, in position order.
+    /// The new events set aside, in position order.
     pub parked: Vec<Parked>,
+    /// The parked events that were applied this time, in position order.
+    pub healed: Vec<Position>,
+    /// The parked events that failed again, with their attempts, error, and next try.
+    pub retried: Vec<Parked>,
     /// The event the processor stopped at, with the error if applying it failed. Without one, the
     /// event lacks the tag, and something is parked that it may depend on.
     pub stopped: Option<(Position, Option<E>)>,
 }
 
 impl<'k> Parking<'k> {
-    /// Returns what a processor that parks by `key` has parked: the values `held` by its parked
-    /// events, and how many of those events `failed`.
+    /// Returns what a processor that parks by `key` has parked, when none of it is to be tried
+    /// again: the values `held` by its parked events, and how many of those events `failed`.
     #[must_use]
-    pub fn new(key: &'k TagKey, held: impl IntoIterator<Item = TagValue>, failed: usize) -> Self {
+    pub fn new(key: &'k TagKey, held: impl IntoIterator<Item = TagValue>, failed: usize, now: SystemTime) -> Self {
         Self {
             key,
+            rows: Vec::new(),
             held: held.into_iter().collect(),
             failed,
+            now,
         }
     }
 
-    /// Starts a walk through `events`, in position order, which come after everything parked.
+    /// Returns what a processor that parks by `key` has parked: every one of its parked events,
+    /// `rows`, some of which may be tried again at `now`.
     #[must_use]
-    pub fn walk<'e, E>(self, events: &'e [StoredEvent]) -> Walk<'k, 'e, E> {
+    pub fn with_rows(key: &'k TagKey, mut rows: Vec<Parked>, now: SystemTime) -> Self {
+        rows.sort_by_key(|row| row.position);
+        Self {
+            key,
+            rows,
+            held: HashSet::new(),
+            failed: 0,
+            now,
+        }
+    }
+
+    /// Returns the positions of the parked events a batch of at most `limit` may try again, as if
+    /// each that is tried heals: those due, and those waiting behind them. Read their events and
+    /// give them to [`walk`](Self::walk).
+    #[must_use]
+    pub fn due(&self, limit: usize) -> Vec<Position> {
+        let mut ahead = self.clone();
+        let mut due = Vec::new();
+        for row in &self.rows {
+            if due.len() < limit && ahead.ready(row) {
+                due.push(row.position);
+            } else {
+                ahead.keep(row);
+            }
+        }
+        due
+    }
+
+    /// Starts a walk through the parked events, trying again those whose events are `retried`,
+    /// and then through the new `events`, which come after everything parked; both in position
+    /// order.
+    #[must_use]
+    pub fn walk<'e, E>(self, retried: &'e [StoredEvent], events: &'e [StoredEvent]) -> Walk<'k, 'e, E> {
+        let mut parking = self;
+        let rows = std::mem::take(&mut parking.rows).into_iter();
         Walk {
-            parking: self,
+            parking,
+            rows,
+            retried,
+            trying: None,
             events: events.iter(),
             walked: Walked::all(0),
         }
+    }
+
+    /// Returns whether the parked event `row` may be tried again: nothing parked before it shares
+    /// one of its values, and it waits for nothing else or its next try is due.
+    fn ready(&self, row: &Parked) -> bool {
+        row.values.iter().all(|value| !self.held.contains(value))
+            && row.retry_at.is_none_or(|retry_at| retry_at <= self.now)
     }
 
     /// Returns what the processor does with `event`, given what is parked before it.
@@ -122,16 +203,40 @@ impl<'k> Parking<'k> {
             .map(|tag| tag.value.clone())
             .collect()
     }
+
+    /// Keeps `row` parked, so that later events with one of its values wait.
+    fn keep(&mut self, row: &Parked) {
+        self.held.extend(row.values.iter().cloned());
+        if row.error.is_some() {
+            self.failed = self.failed.saturating_add(1);
+        }
+    }
+
+    /// Returns when an event that has failed `attempts` times is tried again.
+    fn retry_at(&self, attempts: u32) -> SystemTime {
+        self.now.checked_add(retry_delay(attempts)).unwrap_or(self.now)
+    }
 }
 
 impl<'e, E: fmt::Display> Walk<'_, 'e, E> {
     /// Returns the next event to apply, or `None` once the batch has ended or the processor has
-    /// stopped. The events it goes past are parked: each waits behind one that is.
+    /// stopped: first the parked events that may be tried again, then the new ones. The new events
+    /// it goes past are parked: each waits behind one that is.
     ///
     /// Give how applying the event went to [`settle`](Self::settle) before asking for another.
     pub fn next_event(&mut self) -> Option<&'e StoredEvent> {
         if self.walked.stopped.is_some() {
             return None;
+        }
+        for row in self.rows.by_ref() {
+            if self.parking.ready(&row)
+                && let Ok(found) = self.retried.binary_search_by_key(&row.position, |event| event.position)
+                && let Some(event) = self.retried.get(found)
+            {
+                self.trying = Some(row);
+                return Some(event);
+            }
+            self.parking.keep(&row);
         }
         loop {
             let event = self.events.next()?;
@@ -146,9 +251,26 @@ impl<'e, E: fmt::Display> Walk<'_, 'e, E> {
         }
     }
 
-    /// Takes in how applying `event` went: one that failed is parked, unless it lacks the tag or
+    /// Takes in how applying `event` went. A parked event that heals is no longer parked, and one
+    /// that fails again waits longer. A new event that fails is parked, unless it lacks the tag or
     /// too many failed before it, which stops the processor.
     pub fn settle(&mut self, event: &StoredEvent, applied: Result<(), E>) {
+        if let Some(mut row) = self.trying.take() {
+            match applied {
+                Ok(()) => {
+                    self.walked.applied = self.walked.applied.saturating_add(1);
+                    self.walked.healed.push(row.position);
+                }
+                Err(error) => {
+                    row.attempts = row.attempts.saturating_add(1);
+                    row.error = Some(error.to_string());
+                    row.retry_at = Some(self.parking.retry_at(row.attempts));
+                    self.parking.keep(&row);
+                    self.walked.retried.push(row);
+                }
+            }
+            return;
+        }
         let Err(error) = applied else {
             self.walked.applied = self.walked.applied.saturating_add(1);
             return;
@@ -168,13 +290,18 @@ impl<'e, E: fmt::Display> Walk<'_, 'e, E> {
         self.walked
     }
 
-    /// Sets `event` aside, so that later events with one of its `values` wait.
+    /// Sets the new `event` aside, so that later events with one of its `values` wait. One that
+    /// failed, with its `error`, is tried again later.
     fn park(&mut self, event: &StoredEvent, values: Vec<TagValue>, error: Option<String>) {
         self.parking.held.extend(values.iter().cloned());
+        let attempts = u32::from(error.is_some());
+        let retry_at = error.is_some().then(|| self.parking.retry_at(attempts));
         self.walked.parked.push(Parked {
             position: event.position,
             values,
+            attempts,
             error,
+            retry_at,
         });
     }
 }
@@ -186,17 +313,27 @@ impl<E> Walked<E> {
         Self {
             applied,
             parked: Vec::new(),
+            healed: Vec::new(),
+            retried: Vec::new(),
             stopped: None,
         }
     }
 
-    /// Returns the checkpoint after a batch that read `selection`, at most `limit` events: the
-    /// event it stopped at, else past the last one if the batch is full, else the head read.
+    /// Returns how many parked events the batch tried again.
     #[must_use]
-    pub fn checkpoint(&self, selection: &Selection, limit: usize) -> Position {
+    pub const fn tried(&self) -> usize {
+        self.healed.len().saturating_add(self.retried.len())
+    }
+
+    /// Returns the checkpoint after a batch that started at `from` and read `selection`, at most
+    /// `room` new events: the event it stopped at, else past the last one if the batch is full,
+    /// else the head read. A batch with no room for new events leaves the checkpoint.
+    #[must_use]
+    pub fn checkpoint(&self, from: Position, selection: &Selection, room: usize) -> Position {
         match (&self.stopped, selection.events.last()) {
             (Some((at, _)), _) => *at,
-            (None, Some(last)) if selection.events.len() == limit => {
+            _ if room == 0 => from,
+            (None, Some(last)) if selection.events.len() == room => {
                 Position::new(last.position.value().saturating_add(1))
             }
             _ => selection.head,
@@ -207,13 +344,20 @@ impl<E> Walked<E> {
     /// read `head`.
     #[must_use]
     pub fn batch(self, from: Position, to: Position, head: Position) -> Batch<E> {
-        let (applied, parked) = (self.applied, self.parked);
-        match self.stopped {
+        let Self {
+            applied,
+            parked,
+            retried,
+            stopped,
+            ..
+        } = self;
+        match stopped {
             None => Batch::Applied {
                 from,
                 to,
                 applied,
                 parked,
+                retried,
                 head,
             },
             Some((_, error)) => Batch::Stopped {
@@ -221,6 +365,7 @@ impl<E> Walked<E> {
                 to,
                 applied,
                 parked,
+                retried,
                 head,
                 error,
             },
@@ -231,9 +376,9 @@ impl<E> Walked<E> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
-    use super::{MAX_FAILED, Parked, Parking, Walked};
+    use super::{MAX_FAILED, Parked, Parking, Walked, retry_delay};
     use crate::event::{Payload, StoredEvent};
     use crate::metadata::Metadata;
     use crate::names::{EventName, Position, Tag, TagKey, TagValue};
@@ -275,7 +420,29 @@ mod tests {
     ) -> (Vec<u64>, Walked<String>) {
         let key = TagKey::new("course").unwrap();
         let mut applied = Vec::new();
-        let mut walk = Parking::new(&key, values(held), failed).walk(events);
+        let walk = Parking::new(&key, values(held), failed, at(0)).walk(&[], events);
+        let walked = go(walk, failing, &mut applied);
+        (applied, walked)
+    }
+
+    /// The time the tests run at.
+    const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+
+    /// How far past [`NOW`] the tests run, so that a time before it fits.
+    const SINCE: Duration = Duration::from_secs(1_000_000);
+
+    fn at(seconds: i64) -> SystemTime {
+        let offset = Duration::from_secs(seconds.unsigned_abs());
+        if seconds < 0 {
+            NOW + SINCE - offset
+        } else {
+            NOW + SINCE + offset
+        }
+    }
+
+    /// Applies each event `walk` gives, failing those at `failing`, and notes the others in
+    /// `applied`.
+    fn go(mut walk: super::Walk<'_, '_, String>, failing: &HashSet<u64>, applied: &mut Vec<u64>) -> Walked<String> {
         while let Some(event) = walk.next_event() {
             let position = event.position.value();
             if failing.contains(&position) {
@@ -285,13 +452,47 @@ mod tests {
                 walk.settle(event, Ok(()));
             }
         }
-        let walked = walk.end();
-        (applied, walked)
+        walk.end()
+    }
+
+    /// Goes through the parked `rows`, then the events from `new` on, in a batch of at most
+    /// `limit`, failing those at `failing`. Returns the positions due, those applied, and the
+    /// outcome.
+    fn retry(
+        rows: Vec<Parked>,
+        events: &[StoredEvent],
+        new: usize,
+        limit: usize,
+        failing: &[u64],
+    ) -> (Vec<u64>, Vec<u64>, Walked<String>) {
+        let key = TagKey::new("course").unwrap();
+        let parking = Parking::with_rows(&key, rows, at(0));
+        let due: Vec<u64> = parking.due(limit).iter().map(|position| position.value()).collect();
+        let retried: Vec<StoredEvent> = events
+            .iter()
+            .filter(|event| due.contains(&event.position.value()))
+            .cloned()
+            .collect();
+        let mut applied = Vec::new();
+        let walk = parking.walk(&retried, events.get(new..).unwrap());
+        let walked = go(walk, &failing.iter().copied().collect(), &mut applied);
+        (due, applied, walked)
+    }
+
+    /// A failed event that has had `attempts` and is tried again at `seconds` from now.
+    fn tried(position: u64, courses: &[&str], attempts: u32, seconds: i64) -> Parked {
+        Parked {
+            attempts,
+            retry_at: Some(at(seconds)),
+            ..failed(position, courses)
+        }
     }
 
     fn failed(position: u64, courses: &[&str]) -> Parked {
         Parked {
+            attempts: 1,
             error: Some(format!("{position} does not fit")),
+            retry_at: Some(at(10)),
             ..waiting(position, courses)
         }
     }
@@ -300,7 +501,9 @@ mod tests {
         Parked {
             position: Position::new(position),
             values: values(courses),
+            attempts: 0,
             error: None,
+            retry_at: None,
         }
     }
 
@@ -316,6 +519,8 @@ mod tests {
             Walked {
                 applied: 2,
                 parked: vec![failed(0, &["rust"]), waiting(2, &["rust"])],
+                healed: vec![],
+                retried: vec![],
                 stopped: None
             }
         );
@@ -373,14 +578,101 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_event_waits_ten_seconds_then_twice_as_long_each_time_up_to_an_hour() {
+        let waits: Vec<u64> = [0, 1, 2, 3, 9, 10, 11, u32::MAX]
+            .into_iter()
+            .map(|attempts| retry_delay(attempts).as_secs())
+            .collect();
+
+        assert_eq!(waits, [10, 10, 20, 40, 2560, 3600, 3600, 3600]);
+    }
+
+    #[test]
+    fn a_due_event_that_heals_lets_those_waiting_behind_it_go_first_in_order() {
+        let events = events(&[&["rust"], &["rust"], &["go"], &["go", "rust"], &["rust"], &["java"]]);
+        let rows = vec![
+            tried(0, &["rust"], 1, -1),
+            waiting(1, &["rust"]),
+            tried(2, &["go"], 1, 5),
+            waiting(3, &["go", "rust"]),
+        ];
+
+        let (due, applied, walked) = retry(rows, &events, 4, 10, &[]);
+
+        assert_eq!(due, [0, 1], "the event not yet due holds up the one behind it");
+        assert_eq!(applied, [0, 1, 5]);
+        assert_eq!(
+            walked,
+            Walked {
+                applied: 3,
+                parked: vec![waiting(4, &["rust"])],
+                healed: vec![Position::new(0), Position::new(1)],
+                retried: vec![],
+                stopped: None
+            },
+            "the new event waits behind the one still parked"
+        );
+    }
+
+    #[test]
+    fn an_event_that_fails_again_waits_twice_as_long_and_holds_up_those_behind_it() {
+        let events = events(&[&["rust"], &["rust"], &["rust"]]);
+        let rows = vec![tried(0, &["rust"], 2, 0), waiting(1, &["rust"])];
+
+        let (due, applied, walked) = retry(rows, &events, 2, 10, &[0]);
+
+        assert_eq!(due, [0, 1], "as if the event heals");
+        assert_eq!(applied, [] as [u64; 0]);
+        assert_eq!(walked.retried, [tried(0, &["rust"], 3, 40)]);
+        assert_eq!(walked.parked, [waiting(2, &["rust"])]);
+        assert_eq!(walked.healed, []);
+    }
+
+    #[test]
+    fn a_waiting_event_that_fails_once_it_is_free_is_parked_as_failed() {
+        let events = events(&[&["rust"], &["rust", "go"], &["go"]]);
+        let rows = vec![tried(0, &["rust"], 4, 0), waiting(1, &["rust", "go"])];
+
+        let (_, applied, walked) = retry(rows, &events, 2, 10, &[1]);
+
+        assert_eq!(applied, [0]);
+        assert_eq!(walked.retried, [tried(1, &["rust", "go"], 1, 10)]);
+        assert_eq!(walked.parked, [waiting(2, &["go"])]);
+    }
+
+    #[test]
+    fn a_batch_tries_again_at_most_as_many_events_as_it_holds() {
+        let events = events(&[&["a"], &["b"], &["c"]]);
+        let rows = vec![tried(0, &["a"], 1, 0), tried(1, &["b"], 1, 0), tried(2, &["c"], 1, 0)];
+
+        let (due, applied, walked) = retry(rows, &events, 3, 2, &[]);
+
+        assert_eq!(due, [0, 1]);
+        assert_eq!(applied, [0, 1]);
+        assert_eq!(walked.tried(), 2);
+    }
+
+    #[test]
+    fn an_event_without_the_tag_goes_on_once_nothing_is_parked() {
+        let events = events(&[&["rust"], &[]]);
+
+        let (_, healed, _) = retry(vec![tried(0, &["rust"], 1, 0)], &events, 1, 10, &[]);
+        let (_, failed, stopped) = retry(vec![tried(0, &["rust"], 1, 0)], &events, 1, 10, &[0]);
+
+        assert_eq!(healed, [0, 1]);
+        assert_eq!(failed, [] as [u64; 0]);
+        assert_eq!(stopped.stopped, Some((Position::new(1), None)));
+    }
+
     mod proptest {
         use std::collections::HashSet;
 
         use proptest::prelude::*;
 
-        use super::super::MAX_FAILED;
-        use super::{event, walk};
-        use crate::names::TagValue;
+        use super::super::{MAX_FAILED, Parking};
+        use super::{at, event, go, walk};
+        use crate::names::{TagKey, TagValue};
 
         // Few courses, so events often share one.
         const COURSES: [&str; 4] = ["go", "java", "rust", "zig"];
@@ -390,6 +682,47 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn retrying_never_applies_an_event_before_an_earlier_one_it_shares_a_value_with(
+                courses in prop::collection::vec(courses(1..=2), 1..16),
+                split in any::<prop::sample::Index>(),
+                first in prop::collection::hash_set(0_u64..16, 0..8),
+                second in prop::collection::hash_set(0_u64..16, 0..8),
+                limit in 1_usize..20,
+            ) {
+                let events: Vec<_> = courses.iter().enumerate().map(|(at, courses)| event(at, courses)).collect();
+                let split = split.index(events.len());
+                let first: Vec<u64> = first.into_iter().collect();
+                let second: Vec<u64> = second.into_iter().collect();
+
+                // The first batch parks; the second, an hour later, tries again what is due.
+                let key = TagKey::new("course").unwrap();
+                let mut applied = Vec::new();
+                let walked = go(
+                    Parking::new(&key, Vec::new(), 0, at(0)).walk(&[], events.get(..split).unwrap()),
+                    &first.iter().copied().collect(),
+                    &mut applied,
+                );
+                let parking = Parking::with_rows(&key, walked.parked.clone(), at(3600));
+                let due = parking.due(limit);
+                let retried: Vec<_> = events.iter().filter(|event| due.contains(&event.position)).cloned().collect();
+                let again = go(parking.walk(&retried, events.get(split..).unwrap()), &second.iter().copied().collect(), &mut applied);
+
+                prop_assert!(again.tried() <= limit);
+                for (index, position) in applied.iter().enumerate() {
+                    let shares = |earlier: &u64| {
+                        let of = |at: u64| courses.get(usize::try_from(at).unwrap()).unwrap();
+                        of(*earlier).iter().any(|course| of(*position).contains(course))
+                    };
+                    for earlier in (0..*position).filter(shares) {
+                        prop_assert!(
+                            applied.get(..index).unwrap().contains(&earlier),
+                            "{position} was applied before {earlier}, in {applied:?}"
+                        );
+                    }
+                }
+            }
+
             #[test]
             fn no_event_is_applied_before_an_earlier_one_it_shares_a_value_with(
                 batch in prop::collection::vec((prop_oneof![9 => courses(1..=3), 1 => courses(0..=0)], any::<bool>()), 0..20),

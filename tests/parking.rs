@@ -3,8 +3,11 @@
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use lamport::{Append, Batch, ContextName, ProcessorName, Store, TagKey};
+use laravel::Application;
+use laravel::time::Timestamp;
 
 use crate::support::event;
 
@@ -15,6 +18,8 @@ struct Went {
     to: u64,
     applied: usize,
     parked: usize,
+    /// The parked events tried again that failed again, each with its attempts.
+    retried: Vec<(u64, u32)>,
     head: u64,
     /// Why the processor stopped partway, if it did.
     stopped: Option<String>,
@@ -25,9 +30,10 @@ struct Roster<'s> {
     store: &'s Store,
     name: &'static str,
     /// The positions it fails at.
-    failing: BTreeSet<u64>,
-    /// The positions it applied.
-    applied: Mutex<BTreeSet<u64>>,
+    failing: Mutex<BTreeSet<u64>>,
+    /// The positions it applied, in the order it applied them; on PostgreSQL, a batch that fails
+    /// applies some twice.
+    applied: Mutex<Vec<u64>>,
 }
 
 impl<'s> Roster<'s> {
@@ -35,7 +41,7 @@ impl<'s> Roster<'s> {
         Self {
             store,
             name: "Roster",
-            failing: failing.into_iter().collect(),
+            failing: Mutex::new(failing.into_iter().collect()),
             applied: Mutex::default(),
         }
     }
@@ -52,10 +58,10 @@ impl<'s> Roster<'s> {
                 async |events| {
                     for event in events {
                         let position = event.position.value();
-                        if self.failing.contains(&position) {
+                        if self.failing.lock().unwrap().contains(&position) {
                             return Err(format!("{position} does not fit"));
                         }
-                        self.applied.lock().unwrap().insert(position);
+                        self.applied.lock().unwrap().push(position);
                     }
                     Ok(())
                 },
@@ -68,12 +74,14 @@ impl<'s> Roster<'s> {
                 to,
                 applied,
                 parked,
+                retried,
                 head,
             } => Went {
                 from: from.value(),
                 to: to.value(),
                 applied,
                 parked: parked.len(),
+                retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
                 head: head.value(),
                 stopped: None,
             },
@@ -82,6 +90,7 @@ impl<'s> Roster<'s> {
                 to,
                 applied,
                 parked,
+                retried,
                 head,
                 error,
             } => Went {
@@ -89,6 +98,7 @@ impl<'s> Roster<'s> {
                 to: to.value(),
                 applied,
                 parked: parked.len(),
+                retried: retried.iter().map(|row| (row.position.value(), row.attempts)).collect(),
                 head: head.value(),
                 stopped: Some(error.unwrap_or_else(|| "no tag".to_owned())),
             },
@@ -96,8 +106,20 @@ impl<'s> Roster<'s> {
         }
     }
 
+    /// The positions it applied, each once, in position order.
     fn applied(&self) -> Vec<u64> {
-        self.applied.lock().unwrap().iter().copied().collect()
+        let applied: BTreeSet<u64> = self.applied.lock().unwrap().iter().copied().collect();
+        applied.into_iter().collect()
+    }
+
+    /// The positions it applied since the last call, in the order it applied them.
+    fn order(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.applied.lock().unwrap())
+    }
+
+    /// Fails at `positions` from now on, and nowhere else.
+    fn fail_at(&self, positions: impl IntoIterator<Item = u64>) {
+        *self.failing.lock().unwrap() = positions.into_iter().collect();
     }
 }
 
@@ -128,12 +150,13 @@ fn advanced(from: u64, to: u64, applied: usize, parked: usize, head: u64) -> Wen
         to,
         applied,
         parked,
+        retried: Vec::new(),
         head,
         stopped: None,
     }
 }
 
-async fn the_events_behind_a_failed_one_wait_batch_after_batch(store: &Store) {
+async fn the_events_behind_a_failed_one_wait_batch_after_batch(_app: &Application, store: &Store) {
     append(store, &[&["rust"], &["go"], &["rust", "zig"], &["zig"], &["go"]]).await;
     let roster = Roster::new(store, [0]);
 
@@ -150,7 +173,7 @@ async fn the_events_behind_a_failed_one_wait_batch_after_batch(store: &Store) {
     assert_eq!(roster.applied(), [1, 4, 6]);
 }
 
-async fn a_full_batch_moves_past_the_events_it_parked(store: &Store) {
+async fn a_full_batch_moves_past_the_events_it_parked(_app: &Application, store: &Store) {
     append(store, &[&["rust"], &["rust"], &["go"]]).await;
     let roster = Roster::new(store, [0]);
 
@@ -161,7 +184,7 @@ async fn a_full_batch_moves_past_the_events_it_parked(store: &Store) {
     assert_eq!(second, advanced(2, 3, 1, 0, 3));
 }
 
-async fn an_event_without_the_tag_stops_the_processor_while_anything_is_parked(store: &Store) {
+async fn an_event_without_the_tag_stops_the_processor_while_anything_is_parked(_app: &Application, store: &Store) {
     append(store, &[&[], &["rust"], &["go"], &[], &["go"]]).await;
     let roster = Roster::new(store, [1]);
     let stopped = |from, applied, parked| Went {
@@ -177,12 +200,12 @@ async fn an_event_without_the_tag_stops_the_processor_while_anything_is_parked(s
     assert_eq!(roster.applied(), [0, 2]);
 }
 
-async fn an_event_without_the_tag_that_fails_stops_the_processor_there(store: &Store) {
+async fn an_event_without_the_tag_that_fails_stops_the_processor_there(_app: &Application, store: &Store) {
     append(store, &[&["rust"], &[], &["go"]]).await;
-    let mut roster = Roster::new(store, [1]);
+    let roster = Roster::new(store, [1]);
 
     let stopped = roster.batch(10).await;
-    roster.failing.clear();
+    roster.fail_at([]);
     let healed = roster.batch(10).await;
 
     assert_eq!(
@@ -195,7 +218,10 @@ async fn an_event_without_the_tag_that_fails_stops_the_processor_there(store: &S
     assert_eq!(healed, advanced(1, 3, 2, 0, 3));
 }
 
-async fn the_hundred_and_first_failure_stops_the_processor_and_a_waiting_event_does_not_count(store: &Store) {
+async fn the_hundred_and_first_failure_stops_the_processor_and_a_waiting_event_does_not_count(
+    _app: &Application,
+    store: &Store,
+) {
     let courses: Vec<String> = (0..101).map(|index| format!("c{index}")).collect();
     let mut events: Vec<Vec<&str>> = courses.iter().map(|course| vec![course.as_str()]).collect();
     events.insert(1, vec!["c0"]);
@@ -215,7 +241,7 @@ async fn the_hundred_and_first_failure_stops_the_processor_and_a_waiting_event_d
     assert_eq!(third, stopped(101, 0));
 }
 
-async fn what_one_processor_parked_holds_up_no_other(store: &Store) {
+async fn what_one_processor_parked_holds_up_no_other(_app: &Application, store: &Store) {
     append(store, &[&["rust"], &["rust"]]).await;
     let roster = Roster::new(store, [0]);
     let waitlist = Roster {
@@ -230,20 +256,105 @@ async fn what_one_processor_parked_holds_up_no_other(store: &Store) {
     assert_eq!(other, advanced(0, 2, 2, 0, 2));
 }
 
+/// Returns the time by Laravel's clock, which tests travel with, as the provider gives the memory
+/// store.
+fn clock() -> SystemTime {
+    SystemTime::try_from(laravel::now().timestamp()).unwrap()
+}
+
+/// Travels to `seconds` after the start of the test.
+fn travel(app: &Application, seconds: u64) {
+    let start: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+    app.travel_to(start + std::time::Duration::from_secs(seconds));
+}
+
+fn went(from: u64, to: u64, applied: usize, retried: &[(u64, u32)], head: u64) -> Went {
+    Went {
+        retried: retried.to_vec(),
+        ..advanced(from, to, applied, 0, head)
+    }
+}
+
+async fn a_failed_event_is_tried_again_once_due_and_those_behind_it_follow_in_order(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"], &["rust"], &["go"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+    roster.order();
+
+    travel(app, 9);
+    append(store, &[&["rust"]]).await;
+    let early = roster.batch(10).await;
+    travel(app, 10);
+    roster.fail_at([]);
+    let due = roster.batch(10).await;
+
+    assert_eq!(early, advanced(3, 4, 0, 1, 4), "not yet due, and the new event waits");
+    assert_eq!(due, advanced(4, 4, 3, 0, 4));
+    assert_eq!(roster.order(), [0, 1, 3], "healed, then those behind it, in order");
+    assert_eq!(
+        roster.batch(10).await,
+        advanced(4, 4, 0, 0, 4),
+        "nothing is left parked"
+    );
+}
+
+async fn an_event_that_keeps_failing_waits_twice_as_long_each_time(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+
+    let mut went_at = Vec::new();
+    for seconds in [10, 29, 30, 69, 70] {
+        travel(app, seconds);
+        went_at.push(roster.batch(10).await);
+    }
+
+    assert_eq!(
+        went_at,
+        [
+            went(1, 1, 0, &[(0, 2)], 1),
+            went(1, 1, 0, &[], 1),
+            went(1, 1, 0, &[(0, 3)], 1),
+            went(1, 1, 0, &[], 1),
+            went(1, 1, 0, &[(0, 4)], 1),
+        ]
+    );
+}
+
+async fn a_batch_tries_again_no_more_events_than_it_holds(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["a"], &["b"], &["c"]]).await;
+    let roster = Roster::new(store, [0, 1, 2]);
+    roster.batch(10).await;
+    roster.order();
+
+    travel(app, 10);
+    roster.fail_at([]);
+    append(store, &[&["d"]]).await;
+    let full = roster.batch(2).await;
+    let rest = roster.batch(2).await;
+
+    assert_eq!(full, advanced(3, 3, 2, 0, 4), "no room for the new event");
+    assert_eq!(rest, advanced(3, 4, 2, 0, 4));
+    assert_eq!(roster.order(), [0, 1, 2, 3]);
+}
+
 /// Runs each test on both stores.
 macro_rules! on_both_stores {
     ($($test:ident),* $(,)?) => {
         mod memory {
-            $(#[tokio::test]
-            async fn $test() {
-                super::$test(&lamport::Store::memory()).await;
+            $(#[laravel::test(app = crate::support::bare)]
+            async fn $test(app: laravel::Application) {
+                super::$test(&app, &lamport::Store::memory().__with_clock(super::clock)).await;
             })*
         }
 
         mod slow {
             $(#[laravel::test(app = crate::support::create)]
-            async fn $test() {
-                super::$test(&crate::support::postgres()).await;
+            async fn $test(app: laravel::Application) {
+                super::$test(&app, &crate::support::postgres()).await;
             })*
         }
     };
@@ -256,6 +367,9 @@ on_both_stores![
     an_event_without_the_tag_that_fails_stops_the_processor_there,
     the_hundred_and_first_failure_stops_the_processor_and_a_waiting_event_does_not_count,
     what_one_processor_parked_holds_up_no_other,
+    a_failed_event_is_tried_again_once_due_and_those_behind_it_follow_in_order,
+    an_event_that_keeps_failing_waits_twice_as_long_each_time,
+    a_batch_tries_again_no_more_events_than_it_holds,
 ];
 
 mod postgres {
@@ -277,6 +391,42 @@ mod postgres {
 
         /// A row of the parked table: position, the tag and its values, attempts, error, next try.
         type Row = (i64, String, String, i32, Option<String>, Option<Timestamp>);
+
+        #[laravel::test(app = crate::support::create)]
+        async fn a_row_keeps_its_attempts_and_next_try_and_goes_once_its_event_heals(app: Application) {
+            let store = crate::support::postgres();
+            super::super::travel(&app, 0);
+            append(&store, &[&["a"], &["b"]]).await;
+            let roster = super::super::Roster::new(&store, [0, 1]);
+            roster.batch(10).await;
+            let rows = async || {
+                db::query!(
+                    "SELECT position, tag_key, array_to_string(tag_values, ','), attempts, error, retry_at \
+                     FROM lamport_parked WHERE processor = 'Roster' ORDER BY position"
+                )
+                .select_as::<Row>()
+                .await
+                .unwrap()
+            };
+
+            super::super::travel(&app, 10);
+            roster.fail_at([1]);
+            roster.batch(10).await;
+
+            let next: Timestamp = "2026-12-20T09:00:30Z".parse().unwrap();
+            assert_eq!(
+                rows().await,
+                [(
+                    1,
+                    "course".to_owned(),
+                    "b".to_owned(),
+                    2,
+                    Some("1 does not fit".to_owned()),
+                    Some(next)
+                )],
+                "the healed row is gone, and the other waits 20 seconds more"
+            );
+        }
 
         #[laravel::test(app = crate::support::create)]
         async fn a_failed_event_leaves_nothing_but_its_row_and_the_rest_commits_with_it(app: Application) {

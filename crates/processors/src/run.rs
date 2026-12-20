@@ -307,12 +307,12 @@ fn span(parent: &Span, context: &ContextName, processor: &ProcessorName, events:
     )
 }
 
-/// Logs each of the events `processor` `parked` because applying it failed; those waiting behind
-/// them only follow from it.
+/// Logs each of the events `processor` `parked` because applying it failed, and each parked one it
+/// `retried` that failed again; those waiting behind them only follow from it.
 ///
 /// In no span, since Laravel can export a log line with the span it is in, and the error can quote
 /// the event.
-fn log(processor: &ProcessorName, parked: &[Parked]) {
+fn log(processor: &ProcessorName, parked: &[Parked], retried: &[Parked]) {
     for event in parked {
         if let Some(error) = &event.error {
             tracing::error!(
@@ -323,6 +323,16 @@ fn log(processor: &ProcessorName, parked: &[Parked]) {
                 "an event processor failed to apply an event and parked it"
             );
         }
+    }
+    for event in retried {
+        tracing::error!(
+            parent: None,
+            processor = %processor,
+            position = %event.position,
+            attempts = event.attempts,
+            error = %event.error.as_deref().unwrap_or_default(),
+            "an event processor failed again to apply a parked event"
+        );
     }
 }
 
@@ -371,8 +381,14 @@ async fn run(
                 stopped = Stopped::Failed(error.to_string());
                 break;
             }
-            Batch::Stopped { to, parked, error, .. } => {
-                log(&name, &parked);
+            Batch::Stopped {
+                to,
+                parked,
+                retried,
+                error,
+                ..
+            } => {
+                log(&name, &parked, &retried);
                 stopped = Stopped::Failed(error.map_or_else(
                     || {
                         let key = park_by.as_ref().map_or("", TagKey::as_str);
@@ -387,9 +403,10 @@ async fn run(
                 to,
                 applied,
                 parked,
-                ..
+                retried,
+                head,
             } => {
-                log(&name, &parked);
+                log(&name, &parked, &retried);
                 let batch = Advanced {
                     from,
                     to,
@@ -397,7 +414,10 @@ async fn run(
                     parked: parked.len(),
                 };
                 advanced = Some(batch.after(advanced));
-                if batch.applied.saturating_add(batch.parked) < BATCH {
+                // A batch whose retries took its room reads no new events, so it reaches the head
+                // only if there are none.
+                let settled = batch.applied.saturating_add(batch.parked).saturating_add(retried.len());
+                if settled < BATCH && to == head {
                     stopped = Stopped::CaughtUp;
                     break;
                 }

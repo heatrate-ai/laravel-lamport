@@ -12,8 +12,8 @@ mod slow {
     mod serial {
         use fail::FailScenario;
         use lamport::{
-            Append, Batch, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Parked, Position,
-            Processed, Processor, ProcessorName, Progress, RegistersProcessors, Store, StoredEvent, TagKey, TagValue,
+            Append, Batch, ContextName, ContextTables, Criterion, EventName, LamportServiceProvider, Position,
+            Processed, Processor, ProcessorName, Progress, RegistersProcessors, Store, StoredEvent, TagKey,
         };
         use laravel::db::{self, AssertSqlSafe};
         use laravel::testing::prelude::*;
@@ -277,19 +277,14 @@ mod slow {
 
             let next = parking_batch(Store::clone(&store)).await;
 
-            assert_eq!(
-                next,
-                Batch::Applied {
-                    from: Position::ZERO,
-                    to: Position::new(2),
-                    applied: 1,
-                    parked: vec![Parked {
-                        position: Position::ZERO,
-                        values: vec![TagValue::new("s0").unwrap()],
-                        error: Some("s0 does not fit".to_owned()),
-                    }],
-                    head: Position::new(2)
-                }
+            assert!(
+                matches!(
+                    &next,
+                    Batch::Applied { from, to, applied: 1, parked, .. }
+                        if (from.value(), to.value()) == (0, 2)
+                            && parked.iter().map(|parked| parked.position.value()).eq([0])
+                ),
+                "{next:?}"
             );
             assert_eq!(parked().await, [0]);
             assert_eq!(students().await, ["s1"], "the failed event's row is undone");

@@ -20,6 +20,9 @@ pub enum Batch<E> {
         /// The selected events that were parked, in position order: those that failed, and those
         /// waiting behind a parked one. Always empty for a processor that names no tag to park by.
         parked: Vec<Parked>,
+        /// The parked events the batch tried again that failed again, with their attempts, error,
+        /// and next try. Those that healed count as applied.
+        retried: Vec<Parked>,
         /// The context's head when the batch read its events: the position the next appended
         /// event gets.
         head: Position,
@@ -35,6 +38,8 @@ pub enum Batch<E> {
         applied: usize,
         /// The selected events that were parked, in position order.
         parked: Vec<Parked>,
+        /// The parked events the batch tried again that failed again.
+        retried: Vec<Parked>,
         /// The context's head when the batch read its events.
         head: Position,
         /// Why applying the event failed. `None` if the processor didn't try: the event lacks the

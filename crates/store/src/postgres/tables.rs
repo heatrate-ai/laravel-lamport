@@ -278,7 +278,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
 }
 
 /// Returns the statements that create the tables of a context's event processors.
-fn processor_tables(checkpoints: &TableName, parked: &TableName) -> [String; 2] {
+fn processor_tables(checkpoints: &TableName, parked: &TableName) -> [String; 3] {
     [
         // Each processor's position: the first event it has not applied yet.
         format!(
@@ -303,6 +303,9 @@ fn processor_tables(checkpoints: &TableName, parked: &TableName) -> [String; 2] 
                 CHECK ((attempts > 0) = (error IS NOT NULL) AND (error IS NULL) = (retry_at IS NULL))
             )"#
         ),
+        // What each batch asks first: whether one of the processor's failed events is due. Only
+        // failed events have a next try, so the waiting ones stay out of it.
+        format!(r#"CREATE INDEX ON "{parked}" (processor, retry_at) WHERE retry_at IS NOT NULL"#),
     ]
 }
 

@@ -55,6 +55,10 @@ pub trait Processor: Send + Sync + 'static {
     /// anything, so it is never parked: it stops the processor if it fails, or comes while anything
     /// is parked. So does a failure once 100 failed events are parked.
     ///
+    /// A parked event that failed is tried again 10 seconds later, then after twice as long each
+    /// time it fails, up to an hour, with no limit on attempts. Once it succeeds, the events waiting
+    /// behind it are applied in order, before any new ones.
+    ///
     /// Name a tag only if an event changes nothing but the rows of its own values: a read model
     /// with a total over all courses would be wrong while one of them is parked.
     const PARK_BY: Option<&'static str> = None;

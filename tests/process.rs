@@ -10,6 +10,7 @@ pub mod slow {
     use laravel::db::{self, AssertSqlSafe};
     use laravel::foundation::ApplicationBuilder;
     use laravel::testing::prelude::*;
+    use laravel::time::Timestamp;
 
     use crate::support::{configure, event, logging};
 
@@ -408,6 +409,26 @@ pub mod slow {
     }
 
     #[laravel::test(app = seats)]
+    async fn an_event_that_fails_again_is_logged_each_time_with_its_attempts(app: Application) {
+        read_models().await;
+        let logged = logging();
+        let start: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        app.travel_to(start);
+        append(&app, "lamport", &[("Enrolled", "bob")]).await;
+        lamport::process().await.unwrap();
+
+        app.travel_to(start + std::time::Duration::from_secs(10));
+        let again = lamport::process().await.unwrap();
+
+        assert_eq!(again, [parked(1, 1, 0, 0)]);
+        assert_eq!(
+            logged.lines().last().unwrap(),
+            "an event processor failed again to apply a parked event processor=Seats position=0 attempts=2 \
+             error=bob does not fit"
+        );
+    }
+
+    #[laravel::test(app = seats)]
     async fn a_run_goes_on_after_a_full_batch_of_parked_events(app: Application) {
         read_models().await;
         let mut events = vec![("Enrolled", "bob"); 100];
@@ -417,6 +438,21 @@ pub mod slow {
         let processed = lamport::process().await.unwrap();
 
         assert_eq!(processed, [parked(0, 101, 1, 100)]);
+    }
+
+    #[laravel::test(app = seats)]
+    async fn a_run_goes_on_to_new_events_after_a_batch_of_retries_that_fail_again(app: Application) {
+        read_models().await;
+        let start: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        app.travel_to(start);
+        append(&app, "lamport", &[("Enrolled", "bob"); 101]).await;
+        lamport::process().await.unwrap();
+
+        app.travel_to(start + std::time::Duration::from_secs(10));
+        append(&app, "lamport", &[("Enrolled", "cy")]).await;
+        let processed = lamport::process().await.unwrap();
+
+        assert_eq!(processed, [parked(101, 102, 1, 0)]);
     }
 
     #[laravel::test(app = seats)]
@@ -537,6 +573,7 @@ pub mod slow {
                     to: Position::ZERO,
                     applied: 0,
                     parked: Vec::new(),
+                    retried: Vec::new(),
                     head: Position::ZERO
                 })
             );

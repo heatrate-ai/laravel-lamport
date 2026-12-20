@@ -80,9 +80,14 @@ impl MemoryEngine {
     /// `context`, and advances the checkpoint unless `apply` fails.
     ///
     /// With the tag `park_by`, an event whose `apply` fails is parked instead, with the later ones
-    /// that share a value of the tag, as a [`Walk`](crate::park::Walk) decides; `apply` then gets one event at a
-    /// time. A batch another task is applying holds the checkpoint, and this one is [`Batch::Busy`].
-    /// Nothing is rolled back: what a failed `apply` wrote stays.
+    /// that share a value of the tag, and parked events are tried again from `now` on, first, as a
+    /// [`Walk`](crate::park::Walk) decides; `apply` then gets one event at a time. A batch another
+    /// task is applying holds the checkpoint, and this one is [`Batch::Busy`]. Nothing is rolled
+    /// back: what a failed `apply` wrote stays.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the store's own arguments, and the time from the store's clock"
+    )]
     pub async fn process<E: fmt::Display>(
         &self,
         context: &ContextName,
@@ -90,6 +95,7 @@ impl MemoryEngine {
         criteria: &[Criterion],
         limit: usize,
         park_by: Option<&TagKey>,
+        now: SystemTime,
         apply: impl AsyncFnOnce(&[&StoredEvent]) -> std::result::Result<(), E> + Clone,
     ) -> Batch<E> {
         let processing = self.processing(context, processor);
@@ -97,32 +103,55 @@ impl MemoryEngine {
             return Batch::Busy;
         };
         let from = processing.position;
-        let selection = self.read(context, criteria, from, Some(limit));
-        // ponytail: no transactions, so what a failed `apply` wrote stays, and parking takes one
-        // event at a time, to know which one failed; a test that needs the rollback runs on
-        // PostgreSQL.
-        let walked = if let Some(key) = park_by {
-            let held = processing
-                .parked
-                .iter()
-                .flat_map(|parked| parked.values.iter().cloned());
-            let failed = processing.parked.iter().filter(|parked| parked.error.is_some()).count();
-            let mut walk = Parking::new(key, held, failed).walk(&selection.events);
-            while let Some(event) = walk.next_event() {
-                walk.settle(event, apply.clone()(&[event]).await);
-            }
-            walk.end()
-        } else {
+        let Some(key) = park_by else {
+            let selection = self.read(context, criteria, from, Some(limit));
             let events: Vec<&StoredEvent> = selection.events.iter().collect();
             if let Err(error) = apply(&events).await {
                 return Batch::Failed(error);
             }
-            Walked::all(events.len())
+            let walked = Walked::all(events.len());
+            let to = walked.checkpoint(from, &selection, limit);
+            processing.position = to;
+            return walked.batch(from, to, selection.head);
         };
-        let to = walked.checkpoint(&selection, limit);
+        // ponytail: no transactions, so what a failed `apply` wrote stays, and parking takes one
+        // event at a time, to know which one failed; a test that needs the rollback runs on
+        // PostgreSQL.
+        let parking = Parking::with_rows(key, processing.parked.clone(), now);
+        let due = parking.due(limit);
+        let retried = self.events_at(context, &due);
+        let room = limit.saturating_sub(due.len());
+        let selection = self.read(context, criteria, from, Some(room));
+        let mut walk = parking.walk(&retried, &selection.events);
+        while let Some(event) = walk.next_event() {
+            walk.settle(event, apply.clone()(&[event]).await);
+        }
+        let walked = walk.end();
+        let to = walked.checkpoint(from, &selection, room);
         processing.position = to;
+        processing.parked.retain(|row| !walked.healed.contains(&row.position));
+        for row in &walked.retried {
+            if let Some(kept) = processing.parked.iter_mut().find(|kept| kept.position == row.position) {
+                kept.clone_from(row);
+            }
+        }
         processing.parked.extend(walked.parked.iter().cloned());
         walked.batch(from, to, selection.head)
+    }
+
+    /// Returns the events of `context` at `positions`, in position order.
+    fn events_at(&self, context: &ContextName, positions: &[Position]) -> Vec<StoredEvent> {
+        let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(stored) = contexts.get(context) else {
+            return Vec::new();
+        };
+        positions
+            .iter()
+            .filter_map(|position| {
+                let index = usize::try_from(position.value()).ok()?;
+                stored.events.get(index).cloned()
+            })
+            .collect()
     }
 
     /// Empties `processor`'s read model with `reset` and sets its checkpoint in `context` back to
