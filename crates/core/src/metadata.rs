@@ -96,5 +96,9 @@ pub struct TraceContext {
     /// The span the command was submitted in.
     pub parent: TraceParent,
     /// The W3C `tracestate`: what the tracing vendors add to the trace, if they do.
+    ///
+    /// [`submit`] leaves out one longer than 512 bytes, since a client can write it.
+    ///
+    /// [`submit`]: https://docs.rs/laravel-lamport/latest/lamport/fn.submit.html
     pub state: Option<String>,
 }

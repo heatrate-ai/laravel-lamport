@@ -226,9 +226,14 @@ fn attribute(span: &SpanData, key: &str) -> Option<Value> {
 
 /// Submits `Wait` with `note` in a request of the client's trace.
 async fn wait(app: &Application, note: &str) {
+    wait_with(app, "vendor=abc", note).await;
+}
+
+/// Submits `Wait` as [`wait`] does, with the client's `tracestate`.
+async fn wait_with(app: &Application, state: &str, note: &str) {
     app.post("/api/wait")
         .header("traceparent", format!("00-{TRACE}-{CALLER}-01"))
-        .header("tracestate", "vendor=abc")
+        .header("tracestate", state)
         .body(note.to_owned())
         .await
         .assert_status(202);
@@ -314,6 +319,38 @@ async fn an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_pa
     assert_eq!(done.status, Status::Unset);
     assert_eq!(attribute(done, "error.type"), None);
     assert!(!format!("{spans:?}").contains("secret"), "{spans:#?}");
+}
+
+/// Submits `Wait` with the client's `tracestate`, and returns the one its attempt carries on in the
+/// client's trace.
+async fn carried(app: &Application, state: &str) -> String {
+    wait_with(app, state, "a note").await;
+    attempt(app).await;
+
+    let spans = exported();
+    let [attempt] = named(&spans, "Wait")[..] else {
+        panic!("expected one span named after the command: {spans:#?}");
+    };
+    assert_eq!(attempt.span_context.trace_id().to_string(), TRACE);
+    attempt.span_context.trace_state().header()
+}
+
+#[laravel::test(app = in_memory)]
+async fn an_attempt_carries_a_trace_state_of_512_bytes(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    let longest = format!("a={},b={}", "x".repeat(253), "y".repeat(254));
+    assert_eq!(longest.len(), 512);
+
+    assert_eq!(carried(&app, &longest).await, longest);
+}
+
+/// The client writes it, and the inbox would keep it with the command, however long.
+#[laravel::test(app = in_memory)]
+async fn an_attempt_leaves_out_a_longer_trace_state_and_continues_the_trace(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    let too_long = format!("a={},b={}", "x".repeat(253), "y".repeat(255));
+
+    assert_eq!(carried(&app, &too_long).await, "");
 }
 
 /// The command ran and said no, as a request answered with a `422` does, which fails no span.

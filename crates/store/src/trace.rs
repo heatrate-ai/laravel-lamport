@@ -6,6 +6,8 @@ use lamport_core::TraceContext;
 use tracing::Span;
 
 /// Returns the current span and its trace, sampled or not, or `None` if no trace has it.
+///
+/// A client writes the trace's `tracestate`, so one longer than 512 bytes is left out.
 #[must_use]
 pub fn current() -> Option<TraceContext> {
     #[cfg(feature = "opentelemetry")]
@@ -51,13 +53,20 @@ mod propagation {
     const PARENT: &str = "traceparent";
     const STATE: &str = "tracestate";
 
+    /// The longest `tracestate` kept, in bytes: what W3C Trace Context asks every tool to pass on.
+    // ponytail: a longer one is left out whole; drop its last members instead, as the standard
+    // suggests, if a vendor's tool ever needs the first ones.
+    const MAX_STATE_BYTES: usize = 512;
+
     pub(super) fn of(span: &Span) -> Option<TraceContext> {
         let mut fields = HashMap::new();
         // Writes nothing for a span without a trace.
         TraceContextPropagator::new().inject_context(&span.context(), &mut fields);
         Some(TraceContext {
             parent: TraceParent::new(fields.remove(PARENT)?).ok()?,
-            state: fields.remove(STATE).filter(|state| !state.is_empty()),
+            state: fields
+                .remove(STATE)
+                .filter(|state| !state.is_empty() && state.len() <= MAX_STATE_BYTES),
         })
     }
 
