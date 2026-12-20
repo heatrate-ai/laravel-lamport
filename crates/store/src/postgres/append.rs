@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 
 use lamport_core::{
-    Actor, Append, AppendId, Appended, Condition, Criterion, Decision, Earlier, Error, NewEvent, Position, Result, Tag,
-    decide,
+    Actor, Append, AppendId, Appended, CommandId, Condition, CorrelationId, Criterion, Decision, Earlier, Error,
+    Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
 };
 use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
@@ -155,7 +155,7 @@ async fn earlier(
     append: &Append,
     id: &AppendId,
 ) -> Result<Option<Earlier>> {
-    let Some((first, next)) = receipt_statement(tables, append.actor.as_ref(), id)
+    let Some((first, next)) = receipt_statement(tables, append.metadata.actor.as_ref(), id)
         .within(tx)
         .select_one_as::<(i64, i64)>()
         .await
@@ -203,6 +203,7 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
     let next = statement.integer(bigint_of(appended.next)?);
     let mut sql = format!(r#"WITH h AS (UPDATE "{}" SET next_position = {next})"#, tables.head);
     let mut at: Option<String> = None;
+    let mut metadata: Option<String> = None;
 
     let mut events = Vec::with_capacity(append.events.len());
     let mut positions = Vec::with_capacity(append.events.len());
@@ -218,13 +219,16 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
         let payload = statement.text(event.payload.as_json());
         let tags = statement.text(tags_json(&event.tags)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
-        events.push(format!("({position}, {name}, {payload}::json, {tags}::jsonb, {at})"));
+        let metadata = metadata.get_or_insert_with(|| bind_metadata(&mut statement, &append.metadata));
+        events.push(format!(
+            "({position}, {name}, {payload}::json, {tags}::jsonb, {metadata}, {at})"
+        ));
         positions.push(position);
     }
     if !events.is_empty() {
         let _ = write!(
             sql,
-            r#", e AS (INSERT INTO "{}" (position, name, payload, tags, recorded_at) VALUES {})"#,
+            r#", e AS (INSERT INTO "{}" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES {})"#,
             tables.events,
             events.join(", ")
         );
@@ -248,7 +252,7 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
     }
 
     if let Some(id) = &append.id {
-        let actor = statement.optional_text(append.actor.as_ref().map(Actor::as_str));
+        let actor = statement.optional_text(append.metadata.actor.as_ref().map(Actor::as_str));
         let id = statement.text(id.as_str());
         let first = statement.integer(bigint_of(appended.first)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
@@ -261,6 +265,29 @@ fn write(tables: &ContextTables, append: &Append, appended: Appended, now: &Zone
     sql.push_str(" SELECT 1");
     statement.sql = sql;
     Ok(statement)
+}
+
+/// Binds `metadata` and returns its placeholders, in the order of the events table's columns.
+fn bind_metadata(statement: &mut Statement, metadata: &Metadata) -> String {
+    let Metadata {
+        actor,
+        correlation,
+        causation,
+        trace,
+    } = metadata;
+    [
+        statement.optional_text(actor.as_ref().map(Actor::as_str)),
+        statement.optional_text(correlation.as_ref().map(CorrelationId::as_str)),
+        statement.optional_text(causation.as_ref().map(|causation| causation.command.as_str())),
+        statement.optional_integer(
+            causation
+                .as_ref()
+                .and_then(|causation| causation.id)
+                .map(CommandId::value),
+        ),
+        statement.optional_text(trace.as_ref().map(TraceParent::as_str)),
+    ]
+    .join(", ")
 }
 
 /// Returns tags as they are stored: a JSON array of `[key, value]` pairs, in order.
@@ -313,7 +340,8 @@ fn bigint_of(position: Position) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use lamport_core::{
-        Actor, Append, AppendId, Appended, Condition, ContextName, Criterion, NewEvent, Payload, Position, Tag,
+        Actor, Append, AppendId, Appended, Causation, CommandId, CommandName, Condition, ContextName, CorrelationId,
+        Criterion, Metadata, NewEvent, Payload, Position, Tag, TraceParent,
     };
     use laravel::time::ZonedDateTime;
 
@@ -340,6 +368,8 @@ mod tests {
         Bind::Text(value.to_owned())
     }
 
+    const TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
     fn now() -> ZonedDateTime {
         "2026-12-12T10:00:00+00:00[UTC]".parse().unwrap()
     }
@@ -351,7 +381,15 @@ mod tests {
                 event("A", &[("course", "c1"), ("student", "s1")], r#"{"x":1}"#),
                 event("B", &[], "{}"),
             ],
-            actor: Some(Actor::new("7").unwrap()),
+            metadata: Metadata {
+                actor: Some(Actor::new("7").unwrap()),
+                correlation: Some(CorrelationId::new("req-1").unwrap()),
+                causation: Some(Causation {
+                    command: CommandName::new("Subscribe").unwrap(),
+                    id: Some(CommandId::new(3)),
+                }),
+                trace: Some(TraceParent::new(TRACE).unwrap()),
+            },
             id: Some(AppendId::new("cmd-1").unwrap()),
             ..Append::default()
         };
@@ -365,13 +403,13 @@ mod tests {
         assert_eq!(
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
-             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $6::timestamptz), \
-             ($7::bigint, $8::text, $9::text::json, $10::text::jsonb, $6::timestamptz)), \
+             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz), \
+             ($12::bigint, $13::text, $14::text::json, $15::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz)), \
              t AS (INSERT INTO \"billing_tags\" (key, value, position) VALUES \
-             ($11::text, $12::text, $2::bigint), ($13::text, $14::text, $2::bigint) ON CONFLICT DO NOTHING), \
+             ($16::text, $17::text, $2::bigint), ($18::text, $19::text, $2::bigint) ON CONFLICT DO NOTHING), \
              r AS (INSERT INTO \"billing_append_receipts\" (actor, append_id, first_position, next_position, written_at) VALUES \
-             ($15::text, $16::text, $17::bigint, $1::bigint, $6::timestamptz)) \
+             ($20::text, $21::text, $22::bigint, $1::bigint, $6::timestamptz)) \
              SELECT 1"
         );
         assert_eq!(
@@ -383,6 +421,11 @@ mod tests {
                 text(r#"{"x":1}"#),
                 text(r#"[["course","c1"],["student","s1"]]"#),
                 Bind::Timestamp(now()),
+                text("7"),
+                text("req-1"),
+                text("Subscribe"),
+                Bind::Integer(3),
+                text(TRACE),
                 Bind::Integer(5),
                 text("B"),
                 text("{}"),
@@ -414,8 +457,8 @@ mod tests {
         assert_eq!(
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
-             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $6::timestamptz)) \
+             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::text, $6::timestamptz)) \
              SELECT 1"
         );
     }

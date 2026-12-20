@@ -14,7 +14,8 @@
 
 use crate::criteria::{Condition, Criterion};
 use crate::event::{Appended, NewEvent};
-use crate::names::{Actor, AppendId, Position};
+use crate::metadata::Metadata;
+use crate::names::{AppendId, Position};
 use crate::{Error, Result};
 
 /// An append: events to add to a context, unless the condition fails.
@@ -24,11 +25,13 @@ pub struct Append {
     pub events: Vec<NewEvent>,
     /// What must hold for the events to be added. `None` adds them whatever was appended before.
     pub condition: Option<Condition>,
-    /// Who makes the append, or `None` if it is anonymous.
-    pub actor: Option<Actor>,
-    /// The identifier under which the actor makes the append at most once. An append they repeat
-    /// under the same identifier is answered with the positions the first one got. Anonymous
-    /// appends share their identifiers, as if one actor made them all.
+    /// What the events are stored with: who makes the append, and what led to it.
+    pub metadata: Metadata,
+    /// The identifier under which the metadata's actor makes the append at most once.
+    ///
+    /// An append they repeat under the same identifier is answered with the positions the first
+    /// one got, and the events keep the first one's metadata. Anonymous appends share their
+    /// identifiers, as if one actor made them all.
     pub id: Option<AppendId>,
 }
 

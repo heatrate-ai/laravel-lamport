@@ -153,6 +153,25 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn an_event_is_stored_with_its_metadata(_app: Application) {
+        assert_eq!(
+            columns("lamport_events").await,
+            [
+                "position",
+                "name",
+                "payload",
+                "tags",
+                "actor",
+                "correlation",
+                "causation",
+                "causation_id",
+                "trace",
+                "recorded_at"
+            ]
+        );
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn the_inbox_holds_each_command_by_its_key_with_its_status_and_lease(_app: Application) {
         assert_eq!(
             columns("lamport_commands").await,

@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use lamport::config::Lamport;
 use lamport::{
     Actor, Append, AppendId, Appended, CommandError, ContextName, Criterion, Decider, Error, Events, Executed,
-    LamportServiceProvider, Position, Store, StoredEvent,
+    LamportServiceProvider, Metadata, Position, Store, StoredEvent,
 };
 use laravel::testing::prelude::*;
 
@@ -318,7 +318,10 @@ impl Decider for Raced {
                 events: Events::one(&subscribed("s1-at-another-time"))
                     .into_new_events()
                     .unwrap(),
-                actor: self.by.clone(),
+                metadata: Metadata {
+                    actor: self.by.clone(),
+                    ..Metadata::default()
+                },
                 id: Some(AppendId::new("req-1").unwrap()),
                 ..Append::default()
             };

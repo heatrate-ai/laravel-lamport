@@ -3,8 +3,8 @@
 //! The cases follow the store contract of the Lamport server's persistence layer.
 
 use lamport::{
-    Actor, Append, AppendId, Appended, Condition, ContextName, Criterion, Error, EventName, NewEvent, Payload,
-    Position, Store, Tag,
+    Actor, Append, AppendId, Appended, Causation, CommandId, CommandName, Condition, ContextName, CorrelationId,
+    Criterion, Error, EventName, Metadata, NewEvent, Payload, Position, Store, Tag, TraceParent,
 };
 
 use crate::support::{event, tagged};
@@ -44,6 +44,8 @@ on_every_engine!(
     an_append_id_used_again_for_other_events_is_refused,
     the_receipt_of_an_append_gives_its_positions_in_its_context_only,
     an_append_id_belongs_to_the_actor_who_used_it,
+    events_are_read_with_the_metadata_of_their_append,
+    an_append_made_again_with_other_metadata_keeps_the_first,
     an_empty_append_under_an_id_keeps_its_receipt_at_the_head,
     events_are_found_by_name_and_tags_and_read_with_their_tags_and_payload,
     conditions_hold_on_what_was_appended_since_their_marker,
@@ -250,7 +252,10 @@ async fn an_append_id_belongs_to_the_actor_who_used_it(store: Store) {
     let id = AppendId::new("cmd-1").unwrap();
     let actors = [Some(Actor::new("7").unwrap()), Some(Actor::new("8").unwrap()), None];
     let by = |actor: &Option<Actor>, name: &str| Append {
-        actor: actor.clone(),
+        metadata: Metadata {
+            actor: actor.clone(),
+            ..Metadata::default()
+        },
         id: Some(id.clone()),
         ..plain(vec![event(name, &[])])
     };
@@ -282,6 +287,76 @@ async fn an_append_id_belongs_to_the_actor_who_used_it(store: Store) {
         );
     }
     assert_eq!(head(&store).await, 3);
+}
+
+/// Returns metadata with every field, from the request `request`.
+fn metadata(request: &str) -> Metadata {
+    Metadata {
+        actor: Some(Actor::new("7").unwrap()),
+        correlation: Some(CorrelationId::new(request).unwrap()),
+        causation: Some(Causation {
+            command: CommandName::new("Subscribe").unwrap(),
+            id: Some(CommandId::new(3)),
+        }),
+        trace: Some(TraceParent::new("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap()),
+    }
+}
+
+/// Returns the metadata of each event that `criteria` select, in order.
+async fn stored_metadata(store: &Store, criteria: &[Criterion]) -> Vec<Metadata> {
+    let read = store.read(&context(), criteria, Position::ZERO, None).await.unwrap();
+    read.events.into_iter().map(|event| event.metadata).collect()
+}
+
+async fn events_are_read_with_the_metadata_of_their_append(store: Store) {
+    let complete = metadata("req-1");
+    let without_inbox = Metadata {
+        causation: Some(Causation {
+            command: CommandName::new("DefineCourse").unwrap(),
+            id: None,
+        }),
+        ..Metadata::default()
+    };
+    for (metadata, events) in [
+        (&complete, vec![event("A", &[("k", "1")]), event("B", &[])]),
+        (&Metadata::default(), vec![event("C", &[("k", "1")])]),
+        (&without_inbox, vec![event("D", &[])]),
+    ] {
+        let append = Append {
+            metadata: metadata.clone(),
+            ..plain(events)
+        };
+        store.append(&context(), &append).await.unwrap();
+    }
+
+    assert_eq!(
+        stored_metadata(&store, &[]).await,
+        [complete.clone(), complete.clone(), Metadata::default(), without_inbox]
+    );
+    assert_eq!(
+        stored_metadata(&store, &[tagged(&[("k", "1")])]).await,
+        [complete, Metadata::default()]
+    );
+}
+
+/// A client's retry is a new request, with an id and a trace of its own.
+async fn an_append_made_again_with_other_metadata_keeps_the_first(store: Store) {
+    let once = |metadata: Metadata| Append {
+        metadata,
+        id: Some(AppendId::new("cmd-1").unwrap()),
+        ..plain(vec![event("A", &[])])
+    };
+    let retry = Metadata {
+        causation: None,
+        trace: None,
+        ..metadata("req-2")
+    };
+
+    let first = store.append(&context(), &once(metadata("req-1"))).await;
+    let again = store.append(&context(), &once(retry)).await;
+
+    assert_eq!(again, first);
+    assert_eq!(stored_metadata(&store, &[]).await, [metadata("req-1")]);
 }
 
 async fn an_empty_append_under_an_id_keeps_its_receipt_at_the_head(store: Store) {

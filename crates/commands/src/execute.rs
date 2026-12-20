@@ -12,7 +12,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use lamport_core::{
-    Actor, Append, AppendId, Appended, Condition, ContextName, Decider, Error, NewEvent, Position, Selection,
+    Actor, Append, AppendId, Appended, Condition, ContextName, Decider, Error, Metadata, NewEvent, Position, Selection,
 };
 use lamport_store::Store;
 use laravel::http::StatusCode;
@@ -158,7 +158,10 @@ where
         let append = Append {
             events: decided,
             condition: Some(Condition { marker: head, criteria }),
-            actor: actor.cloned(),
+            metadata: Metadata {
+                actor: actor.cloned(),
+                ..Metadata::default()
+            },
             id: key.cloned(),
         };
         // ponytail: a run racing another under the same key that decided the same events gets

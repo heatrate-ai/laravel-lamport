@@ -196,6 +196,11 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 name text NOT NULL,
                 payload json NOT NULL,
                 tags jsonb NOT NULL,
+                actor text,
+                correlation text,
+                causation text,
+                causation_id bigint,
+                trace text,
                 recorded_at timestamptz NOT NULL
             )"#
         ),

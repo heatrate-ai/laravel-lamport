@@ -3,8 +3,9 @@
 mod slow {
     mod proptest {
         use lamport::{
-            Actor, Append, AppendId, Appended, Condition, ContextName, ContextTables, Criterion, EventName, NewEvent,
-            Payload, Position, Selection, Store, Tag,
+            Actor, Append, AppendId, Appended, Causation, CommandId, CommandName, Condition, ContextName,
+            ContextTables, CorrelationId, Criterion, EventName, Metadata, NewEvent, Payload, Position, Selection,
+            Store, Tag, TraceParent,
         };
         use laravel::db;
         use laravel::testing::prelude::*;
@@ -29,6 +30,16 @@ mod slow {
         const IDS: [&str; 2] = ["i1", "i2"];
         const ACTORS: [&str; 2] = ["7", "8"];
 
+        /// The flags of a trace parent.
+        const TRACES: [&str; 2] = ["00", "01"];
+
+        /// Metadata as indexes into `ACTORS`, `IDS`, and `TRACES`, with a causation of a name and an inbox id.
+        type MetadataSpec = (
+            Option<usize>,
+            Option<usize>,
+            Option<(usize, Option<i64>)>,
+            Option<usize>,
+        );
         /// A tag as indexes into `KEYS` and `VALUES`.
         type TagSpec = (usize, usize);
         /// A criterion as indexes into the alphabets.
@@ -42,7 +53,7 @@ mod slow {
                 events: Vec<EventSpec>,
                 /// How far before the head the marker is (`4` is one past the head), and the criteria.
                 condition: Option<(u64, Vec<CriterionSpec>)>,
-                actor: Option<usize>,
+                metadata: MetadataSpec,
                 id: Option<usize>,
             },
             Read {
@@ -59,15 +70,24 @@ mod slow {
             )
         }
 
+        fn metadata() -> impl Strategy<Value = MetadataSpec> {
+            (
+                prop::option::of(0..2_usize),
+                prop::option::of(0..2_usize),
+                prop::option::of((0..3_usize, prop::option::of(1..3_i64))),
+                prop::option::of(0..2_usize),
+            )
+        }
+
         fn op() -> impl Strategy<Value = Op> {
             prop_oneof![
                 3 => (
                     prop::collection::vec((0..3_usize, prop::collection::vec((0..2_usize, 0..2_usize), 0..3), 0..7_usize), 0..4),
                     prop::option::of((0..5_u64, prop::collection::vec(criterion(), 0..3))),
-                    prop::option::of(0..2_usize),
+                    metadata(),
                     prop::option::of(0..2_usize),
                 )
-                    .prop_map(|(events, condition, actor, id)| Op::Append { events, condition, actor, id }),
+                    .prop_map(|(events, condition, metadata, id)| Op::Append { events, condition, metadata, id }),
                 2 => (prop::collection::vec(criterion(), 0..3), 0..8_u64, prop::option::of(0..4_usize))
                     .prop_map(|(criteria, from, limit)| Op::Read { criteria, from, limit }),
             ]
@@ -89,7 +109,7 @@ mod slow {
         fn append(
             op_events: &[EventSpec],
             condition: Option<Condition>,
-            actor: Option<usize>,
+            (actor, correlation, causation, trace): MetadataSpec,
             id: Option<usize>,
         ) -> Append {
             Append {
@@ -105,13 +125,25 @@ mod slow {
                     })
                     .collect(),
                 condition,
-                actor: actor.map(|actor| Actor::new(ACTORS[actor]).unwrap()),
+                metadata: Metadata {
+                    actor: actor.map(|actor| Actor::new(ACTORS[actor]).unwrap()),
+                    correlation: correlation.map(|id| CorrelationId::new(IDS[id]).unwrap()),
+                    causation: causation.map(|(name, id)| Causation {
+                        command: CommandName::new(NAMES[name]).unwrap(),
+                        id: id.map(CommandId::new),
+                    }),
+                    trace: trace.map(|flags| {
+                        let flags = TRACES[flags];
+                        TraceParent::new(format!("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-{flags}"))
+                            .unwrap()
+                    }),
+                },
                 id: id.map(|id| AppendId::new(IDS[id]).unwrap()),
             }
         }
 
-        /// A selection's head and events, with each payload's text.
-        type Comparable = (Position, Vec<(Position, String, Vec<Tag>, String)>);
+        /// A selection's head and events, with each payload's text, and without their times.
+        type Comparable = (Position, Vec<(Position, String, Vec<Tag>, String, Metadata)>);
 
         fn comparable(selection: lamport::Result<Selection>) -> lamport::Result<Comparable> {
             selection.map(|selection| {
@@ -120,7 +152,13 @@ mod slow {
                     .into_iter()
                     .map(|event| {
                         let payload = event.payload.as_json().to_owned();
-                        (event.position, event.name.as_str().to_owned(), event.tags, payload)
+                        (
+                            event.position,
+                            event.name.as_str().to_owned(),
+                            event.tags,
+                            payload,
+                            event.metadata,
+                        )
                     })
                     .collect();
                 (selection.head, events)
@@ -139,7 +177,7 @@ mod slow {
                     Op::Append {
                         events,
                         condition,
-                        actor,
+                        metadata,
                         id,
                     } => {
                         let head = memory
@@ -156,7 +194,7 @@ mod slow {
                             }),
                             criteria: criteria(specs),
                         });
-                        let append = append(events, condition, *actor, *id);
+                        let append = append(events, condition, *metadata, *id);
                         let (left, right): (lamport::Result<Appended>, _) = (
                             memory.append(context, &append).await,
                             postgres.append(context, &append).await,

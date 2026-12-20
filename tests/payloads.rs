@@ -4,7 +4,7 @@
 use std::marker::PhantomData;
 use std::time::SystemTime;
 
-use lamport::{Error, Event, EventName, NewEvent, Payload, Position, StoredEvent, Tag};
+use lamport::{Error, Event, EventName, Metadata, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -64,6 +64,7 @@ fn stored_as<E: Event>(json: &str) -> StoredEvent {
         name: EventName::new(E::NAME).unwrap(),
         tags: Vec::new(),
         payload: Payload::from_json(json).unwrap(),
+        metadata: Metadata::default(),
         recorded_at: SystemTime::UNIX_EPOCH,
     }
 }

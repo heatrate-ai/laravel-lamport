@@ -192,7 +192,7 @@ impl MemoryEngine {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let stored = contexts.entry(context.clone()).or_default();
         let head = stored.head();
-        let key = append.id.clone().map(|id| (append.actor.clone(), id));
+        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
         let earlier = key
             .as_ref()
             .and_then(|key| stored.receipts.get(key))
@@ -220,6 +220,7 @@ impl MemoryEngine {
                     name: event.name.clone(),
                     tags: event.tags.clone(),
                     payload: event.payload.clone(),
+                    metadata: append.metadata.clone(),
                     recorded_at: now,
                 });
             }
