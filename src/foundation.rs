@@ -28,10 +28,10 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
 /// as often. Boot fails if the config is not usable: a context or table name
 /// that breaks its rule, a table claimed twice on one connection, a default context that is not
-/// declared, a durable command lease or maximum of attempts of zero, or the `postgres` store
-/// without the `database-postgres` feature. It also fails if two registered commands share a
-/// name, or if a registered processor's name is used twice, breaks the rule for names, or names
-/// a context that is not declared.
+/// declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
+/// the `postgres` store without the `database-postgres` feature. It also fails if two registered
+/// commands share a name, or if a registered processor's name is used twice, breaks the rule for
+/// names, or names a context that is not declared.
 ///
 /// # Examples
 ///
@@ -122,7 +122,7 @@ pub(crate) fn laravel_clock() -> SystemTime {
     SystemTime::try_from(laravel::now().timestamp()).unwrap_or_else(|_| SystemTime::now())
 }
 
-/// Returns the store `config` chooses, after checking every declared context.
+/// Returns the store `config` chooses, with its limits, after checking the config.
 ///
 /// # Errors
 ///
@@ -140,12 +140,31 @@ fn build_store(config: &Lamport) -> Result<Store> {
             "LAMPORT_COMMAND_MAX_ATTEMPTS must be at least 1".to_owned(),
         ));
     }
+    // A zero limit refuses every event, or every tagged one.
+    if config.limits.max_payload_bytes == 0 {
+        return Err(Error::Invalid(
+            "LAMPORT_MAX_PAYLOAD_BYTES must be at least 1".to_owned(),
+        ));
+    }
+    if config.limits.max_tags == 0 {
+        return Err(Error::Invalid("LAMPORT_MAX_TAGS must be at least 1".to_owned()));
+    }
     if !config.contexts.contains_key(&config.default_context) {
         return Err(Error::Invalid(format!(
             "the default context `{}` is not declared",
             config.default_context
         )));
     }
+    Ok(engine(config)?.with_limits(config.limits))
+}
+
+/// Returns a store on the engine `config` chooses, after checking every declared context.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] for a context or table name that breaks its rule, a table claimed
+/// twice, or the `postgres` store without the `database-postgres` feature.
+fn engine(config: &Lamport) -> Result<Store> {
     #[cfg(feature = "database-postgres")]
     {
         // The PostgreSQL store is built whatever the engine, so a config it refuses is caught

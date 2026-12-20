@@ -10,7 +10,7 @@ use lamport_core::Error;
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter,
-    Failure, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
+    Failure, Limits, MemoryEngine, NewCommand, Position, ProcessorName, Result, Selection, StoredEvent, Submitted,
     SubmittedCommand,
 };
 
@@ -34,6 +34,7 @@ pub struct Store {
     engine: Engine,
     /// The clock the memory engine's times come from; the PostgreSQL engine reads Laravel's.
     clock: fn() -> SystemTime,
+    limits: Limits,
 }
 
 impl Store {
@@ -43,6 +44,7 @@ impl Store {
         Self {
             engine: Engine::Memory(Arc::default()),
             clock: SystemTime::now,
+            limits: Limits::default(),
         }
     }
 
@@ -56,6 +58,22 @@ impl Store {
     pub fn __with_clock(mut self, clock: fn() -> SystemTime) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Returns the store with `limits` on what it keeps in one event or durable command.
+    ///
+    /// Without this call, a store has the [default limits](Limits::default). Lamport's provider
+    /// gives the application's store the configured ones.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Returns the limits on what the store keeps in one event or durable command.
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// Returns the commands submitted to `context` of a memory store, for the test helpers;
@@ -122,6 +140,7 @@ impl Store {
         Ok(Self {
             engine: Engine::Postgres(Arc::new(configured)),
             clock: SystemTime::now,
+            limits: Limits::default(),
         })
     }
 

@@ -1,7 +1,7 @@
 //! `LamportServiceProvider`: the store it registers, what it refuses at boot, and what it schedules.
 
 use lamport::config::Lamport;
-use lamport::{Append, ContextName, LamportServiceProvider, Position, Store};
+use lamport::{Append, ContextName, LamportServiceProvider, Limits, Position, Store};
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 
@@ -101,6 +101,42 @@ async fn boot_refuses_a_zero_command_lease_or_max_attempts() {
         attempts.contains("LAMPORT_COMMAND_MAX_ATTEMPTS must be at least 1"),
         "{attempts}"
     );
+}
+
+#[tokio::test]
+async fn boot_refuses_a_zero_payload_or_tag_limit() {
+    for variable in ["LAMPORT_MAX_PAYLOAD_BYTES", "LAMPORT_MAX_TAGS"] {
+        let app = configure(&[("LAMPORT_STORE", "memory"), (variable, "0")]).create();
+
+        let message = boot_error(app).await;
+
+        assert!(message.contains(&format!("{variable} must be at least 1")), "{message}");
+    }
+}
+
+/// On both engines, and on the fake, so a test refuses what the application would.
+#[tokio::test]
+async fn the_applications_store_has_the_configured_limits() {
+    let limits = Limits {
+        max_payload_bytes: 1024,
+        max_tags: 4,
+    };
+    let limited = |store| {
+        configure(&[
+            ("LAMPORT_STORE", store),
+            ("LAMPORT_MAX_PAYLOAD_BYTES", "1024"),
+            ("LAMPORT_MAX_TAGS", "4"),
+        ])
+        .create()
+    };
+
+    for store in ["memory", "postgres"] {
+        assert_eq!(limited(store).resolve::<Store>().await.limits(), limits, "{store}");
+    }
+
+    let app = limited("memory");
+    let _lamport = lamport::testing::fake(&app);
+    assert_eq!(app.resolve::<Store>().await.limits(), limits, "the fake");
 }
 
 #[tokio::test]
