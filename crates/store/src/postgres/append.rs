@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use lamport_core::{
     Actor, Append, AppendId, Appended, CommandId, Condition, CorrelationId, Criterion, Decision, Earlier, Error,
-    Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
+    Limits, Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
 };
 use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
@@ -34,9 +34,9 @@ type StoredRow = (String, String, String);
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
-pub(crate) async fn append(tables: &ContextTables, append: &Append) -> Result<Appended> {
+pub(crate) async fn append(tables: &ContextTables, append: &Append, limits: Limits) -> Result<Appended> {
     connection(tables)?
-        .transaction(async |tx| Ok(decided(tx, tables, append).await?))
+        .transaction(async |tx| Ok(decided(tx, tables, append, limits).await?))
         .await
         .map_err(|error| error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error)))
 }
@@ -46,7 +46,12 @@ pub(crate) async fn append(tables: &ContextTables, append: &Append) -> Result<Ap
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
-async fn decided(tx: &mut Transaction<'_>, tables: &ContextTables, append: &Append) -> Result<Appended> {
+async fn decided(
+    tx: &mut Transaction<'_>,
+    tables: &ContextTables,
+    append: &Append,
+    limits: Limits,
+) -> Result<Appended> {
     let head = lock_head(tx, tables).await?;
     let earlier = match &append.id {
         Some(id) => earlier(tx, tables, append, id).await?,
@@ -67,7 +72,7 @@ async fn decided(tx: &mut Transaction<'_>, tables: &ContextTables, append: &Appe
         }
         _ => false,
     };
-    match decide(head, earlier, violated, append)? {
+    match decide(head, earlier, violated, append, limits)? {
         Decision::Repeat(appended) => Ok(appended),
         Decision::Accept(appended) => {
             write(tables, append, appended, &laravel::now())?

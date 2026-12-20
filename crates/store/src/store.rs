@@ -184,7 +184,9 @@ impl Store {
     ///
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
-    /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head.
+    /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head, an event is
+    /// over the store's [limits](Store::limits), or the actor used the identifier before for other
+    /// events.
     ///
     /// # Panics
     ///
@@ -194,9 +196,9 @@ impl Store {
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         let started = Instant::now();
         let appended = match &self.engine {
-            Engine::Memory(engine) => engine.append(context, append, (self.clock)()),
+            Engine::Memory(engine) => engine.append(context, append, self.limits, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append).await,
+            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append, self.limits).await,
         };
         let outcome = match &appended {
             Ok(_) => "appended",

@@ -8,7 +8,7 @@ use lamport::config::Lamport;
 use lamport::http::Record;
 use lamport::{
     Actor, Append, AppendId, Appended, Causation, CommandError, CommandName, ContextName, CorrelationId, Criterion,
-    Decider, Error, Events, Executed, LamportServiceProvider, Metadata, Position, Store, StoredEvent,
+    Decider, Error, Events, Executed, LamportServiceProvider, Limits, Metadata, Position, Store, StoredEvent,
 };
 use laravel::auth::Authenticatable;
 use laravel::hash::PasswordHash;
@@ -503,6 +503,26 @@ async fn a_tag_value_or_key_breaking_the_rule_for_names_is_invalid(app: Applicat
         )))
     );
     assert!(matches!(empty_key, Err(CommandError::Invalid(_))), "{empty_key:?}");
+    assert_eq!(head(&app, "lamport").await, 1);
+}
+
+/// The client sent what made the event too large, so it is told, as of any other invalid input.
+#[laravel::test(app = in_memory)]
+async fn an_event_over_the_stores_limits_is_invalid(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 3))).await;
+    let store = (*app.resolve::<Store>().await).clone();
+    app.swap(store.with_limits(Limits {
+        max_tags: 1,
+        ..Limits::default()
+    }));
+
+    let refused = lamport::execute(subscribe("s1")).await;
+    let refused_under_a_key = lamport::execute(subscribe("s1")).idempotency_key("req-1").await;
+
+    let invalid = Err(CommandError::Invalid(Error::Invalid(
+        "the event `StudentSubscribed` has 2 tags, over the limit of 1".to_owned(),
+    )));
+    assert_eq!((&refused, &refused_under_a_key), (&invalid, &invalid));
     assert_eq!(head(&app, "lamport").await, 1);
 }
 

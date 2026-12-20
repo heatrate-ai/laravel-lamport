@@ -4,7 +4,7 @@
 
 use lamport::{
     Actor, Append, AppendId, Appended, Causation, CommandId, CommandName, Condition, ContextName, CorrelationId,
-    Criterion, Error, EventName, Metadata, NewEvent, Payload, Position, Store, Tag, TraceParent,
+    Criterion, Error, EventName, Limits, Metadata, NewEvent, Payload, Position, Store, Tag, TraceParent,
 };
 
 use crate::support::{event, tagged};
@@ -53,6 +53,8 @@ on_every_engine!(
     contexts_are_apart_and_a_new_one_is_empty,
     payloads_are_read_back_as_written,
     a_repeat_is_the_same_only_if_its_payloads_are_written_the_same,
+    an_event_at_the_limits_is_appended_and_one_over_them_refused,
+    an_append_made_again_is_answered_whatever_the_limits_are_by_then,
 );
 
 fn context() -> ContextName {
@@ -633,4 +635,51 @@ async fn a_repeat_is_the_same_only_if_its_payloads_are_written_the_same(store: S
             "{other}"
         );
     }
+}
+
+/// A payload counts in bytes of its JSON, and `é` is two. One event over a limit refuses the whole
+/// append, before its condition is looked at: running the command again would not help.
+async fn an_event_at_the_limits_is_appended_and_one_over_them_refused(store: Store) {
+    let store = store.with_limits(Limits {
+        max_payload_bytes: 10,
+        max_tags: 2,
+    });
+    let fitting = NewEvent {
+        payload: Payload::from_json(r#"{"s":"é"}"#).unwrap(),
+        ..event("A", &[("k", "1"), ("k", "2")])
+    };
+    assert_eq!(fitting.payload.as_json().len(), 10);
+    store.append(&context(), &plain(vec![fitting.clone()])).await.unwrap();
+
+    let long = with_payload(r#"{"s":"éa"}"#);
+    let tagged = event("B", &[("k", "1"), ("k", "2"), ("k", "3")]);
+    for (over, message) in [
+        (long, "the event `A` has a payload of 11 bytes, over the limit of 10"),
+        (tagged, "the event `B` has 3 tags, over the limit of 2"),
+    ] {
+        let refused = Err(Error::Invalid(message.to_owned()));
+        let append = vec![fitting.clone(), over];
+        assert_eq!(store.append(&context(), &plain(append.clone())).await, refused);
+        assert_eq!(
+            store.append(&context(), &guarded(0, Vec::new(), append)).await,
+            refused,
+            "under a condition that fails"
+        );
+    }
+    assert_eq!(head(&store).await, 1);
+}
+
+async fn an_append_made_again_is_answered_whatever_the_limits_are_by_then(store: Store) {
+    let once = Append {
+        id: Some(AppendId::new("cmd-1").unwrap()),
+        ..plain(vec![event("A", &[("k", "1"), ("k", "2")])])
+    };
+    let first = store.append(&context(), &once).await.unwrap();
+
+    let lowered = store.with_limits(Limits {
+        max_payload_bytes: 1,
+        max_tags: 1,
+    });
+
+    assert_eq!(lowered.append(&context(), &once).await, Ok(first));
 }

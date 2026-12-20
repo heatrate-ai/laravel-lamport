@@ -47,8 +47,9 @@ pub enum CommandError<R> {
         /// How many times the command ran.
         attempts: u32,
     },
-    /// The command's criteria, its events, or its idempotency key broke a rule for names, as
-    /// input from a client may: a tag value with a control character, or an empty key.
+    /// The command's criteria, its events, or its idempotency key broke a rule, as input from a
+    /// client may: a tag value with a control character, an empty key, or an event over the
+    /// store's [limits](lamport_core::Limits).
     Invalid(Error),
     /// The store failed, a stored event did not decode, or the run was set up wrongly: an
     /// undeclared context, or no application context.
@@ -120,8 +121,8 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 ///
 /// Returns [`CommandError::Rejected`] if the command refuses, [`CommandError::Conflict`] if its
 /// condition fails on every run, [`CommandError::Invalid`] if the command's criteria or events
-/// break a rule for names, and [`CommandError::Failed`] if the store fails or a stored event
-/// does not decode.
+/// break a rule for names, or an event is over the store's limits, and
+/// [`CommandError::Failed`] if the store fails or a stored event does not decode.
 #[tracing::instrument(name = "lamport.execute", skip_all, fields(command = C::NAME, context = %context))]
 pub async fn execute<C>(
     store: &Store,
@@ -184,18 +185,21 @@ where
             Err(Error::ConditionFailed) => {
                 tracing::debug!(attempt, "the condition failed; running the command again");
             }
-            // A run of the same request appended other events under the key since the check
-            // above: the key names one request, so its run answers this one.
+            // With a receipt by now, a run of the same request appended other events under the
+            // key since the check above: the key names one request, so its run answers this one.
+            // Without one, an event is over the store's limits: the read above found the context,
+            // and its head is the marker.
             Err(error @ Error::Invalid(_)) => {
-                return match key {
-                    Some(key) => match store.receipt(context, actor, key).await? {
-                        Some(appended) => Ok(Executed {
-                            appended,
-                            deduplicated: true,
-                        }),
-                        None => Err(CommandError::Failed(error)),
-                    },
-                    None => Err(CommandError::Failed(error)),
+                let earlier = match key {
+                    Some(key) => store.receipt(context, actor, key).await?,
+                    None => None,
+                };
+                return match earlier {
+                    Some(appended) => Ok(Executed {
+                        appended,
+                        deduplicated: true,
+                    }),
+                    None => Err(CommandError::Invalid(error)),
                 };
             }
             Err(error) => return Err(CommandError::Failed(error)),

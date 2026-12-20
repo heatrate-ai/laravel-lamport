@@ -1,5 +1,8 @@
 //! How large an event, or a durable command, may be.
 
+use crate::event::NewEvent;
+use crate::{Error, Result};
+
 /// The most a store keeps in one event or one durable command.
 ///
 /// A command's fields come from a client's request, so without these limits a client would decide
@@ -31,5 +34,33 @@ impl Default for Limits {
             max_payload_bytes: 64 * 1024,
             max_tags: 32,
         }
+    }
+}
+
+impl Limits {
+    /// Checks that each of `events` is within the limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for the first event over one. The message gives the event's name
+    /// and size, never its content.
+    pub(crate) fn check(self, events: &[NewEvent]) -> Result<()> {
+        for NewEvent { name, tags, payload } in events {
+            let bytes = payload.as_json().len();
+            if bytes > self.max_payload_bytes {
+                return Err(Error::Invalid(format!(
+                    "the event `{name}` has a payload of {bytes} bytes, over the limit of {}",
+                    self.max_payload_bytes
+                )));
+            }
+            if tags.len() > self.max_tags {
+                return Err(Error::Invalid(format!(
+                    "the event `{name}` has {} tags, over the limit of {}",
+                    tags.len(),
+                    self.max_tags
+                )));
+            }
+        }
+        Ok(())
     }
 }

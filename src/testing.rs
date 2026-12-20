@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
-use lamport_core::{ContextName, Criterion, Decider, Events, MemoryEngine, NewEvent, Position, StoredEvent};
+use lamport_core::{ContextName, Criterion, Decider, Events, Limits, MemoryEngine, NewEvent, Position, StoredEvent};
 
 mod fake;
 mod project;
@@ -130,7 +130,12 @@ impl Scenario {
             events: self.given,
             ..lamport_core::Append::default()
         };
-        if let Err(error) = engine.append(&context, &given, SystemTime::now()) {
+        // No limits: the store may hold events from when its limits were higher.
+        let limits = Limits {
+            max_payload_bytes: usize::MAX,
+            max_tags: usize::MAX,
+        };
+        if let Err(error) = engine.append(&context, &given, limits, SystemTime::now()) {
             panic!("the given events cannot be appended: {error}");
         }
         let criteria = command
