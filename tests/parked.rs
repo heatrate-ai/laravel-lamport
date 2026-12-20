@@ -2,7 +2,7 @@
 //! failed, listed without their payloads, and tried again at once; and the queue workers' count of
 //! them.
 
-mod slow {
+pub(crate) mod slow {
     use lamport::{Append, ContextName, Payload, Store};
     use laravel::db;
     use laravel::testing::prelude::*;
@@ -18,7 +18,7 @@ mod slow {
     }
 
     /// Parks bob's two enrollments, the first with a payload that must never be printed.
-    async fn park_bob(app: &Application) {
+    pub(crate) async fn park_bob(app: &Application) {
         read_models().await;
         app.travel_to(start());
         append(app, "lamport", &[("Enrolled", "ada")]).await;

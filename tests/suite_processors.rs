@@ -16,5 +16,6 @@ mod process;
 mod processor_crashes;
 mod processor_registry;
 mod replay;
+mod status;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;

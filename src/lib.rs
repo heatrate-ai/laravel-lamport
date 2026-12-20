@@ -38,8 +38,10 @@ pub use foundation::{LamportServiceProvider, prune_receipts};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
-pub use lamport_processors::{Processed, Processor, Processors, Progress, RegistersProcessors, Replayed};
-pub use process::{parked, process, replay, retry_parked};
+pub use lamport_processors::{
+    Processed, Processor, ProcessorState, Processors, Progress, RegistersProcessors, Replayed,
+};
+pub use process::{parked, process, processors, replay, retry_parked};
 pub use submit::{Submission, submit};
 pub use work::{Work, work};
 

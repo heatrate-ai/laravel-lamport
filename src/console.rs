@@ -161,10 +161,7 @@ async fn replay(
     processor: String,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    if laravel::config()
-        .get::<Lamport>()
-        .is_some_and(|config| config.store == StoreKind::Memory)
-    {
+    if on_memory() {
         return Err(laravel::Error::msg(
             "`lamport:replay` needs the PostgreSQL store: the memory store keeps its events in the \
              process that appended them, so call `lamport::replay` there",
@@ -251,6 +248,70 @@ async fn parked(
         rows,
     );
     Ok(())
+}
+
+/// Show where each event processor is: its checkpoint, how far behind, and what it parked.
+///
+/// It refuses the memory store: this process's memory store holds none of what the processors in
+/// another process did.
+#[command("lamport:processors")]
+async fn processors(
+    /// The processor's name; every registered processor if not given.
+    processor: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if on_memory() {
+        return Err(laravel::Error::msg(
+            "`lamport:processors` needs the PostgreSQL store: the memory store keeps what processors \
+             did in the process that runs them, so call `lamport::processors` there",
+        ));
+    }
+    let found = crate::processors(processor.as_deref()).await?;
+    if found.is_empty() {
+        console.info("No event processor is registered.");
+        return Ok(());
+    }
+    let rows: Vec<[String; 8]> = found
+        .iter()
+        .map(|state| {
+            let status = &state.status;
+            [
+                state.processor.to_string(),
+                state.context.to_string(),
+                status.position.to_string(),
+                status.head.to_string(),
+                status.behind().to_string(),
+                state
+                    .park_by
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), ToString::to_string),
+                status.failed.to_string(),
+                status.waiting.to_string(),
+            ]
+        })
+        .collect();
+    console.table(
+        [
+            "Processor",
+            "Context",
+            "Position",
+            "Head",
+            "Behind",
+            "Parks by",
+            "Failed",
+            "Waiting",
+        ],
+        rows,
+    );
+    Ok(())
+}
+
+/// Returns whether the application runs on the memory store, which keeps everything in the
+/// process that wrote it, so a console command's own process sees none of it.
+fn on_memory() -> bool {
+    laravel::config()
+        .get::<Lamport>()
+        .is_some_and(|config| config.store == StoreKind::Memory)
 }
 
 /// Try again at once every event an event processor parked because applying it failed.
