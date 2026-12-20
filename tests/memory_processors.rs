@@ -507,6 +507,28 @@ async fn project_panics_when_the_processor_fails(app: Application) {
     lamport::testing::project::<Broken>().await;
 }
 
+#[laravel::test(app = parking)]
+#[should_panic(
+    expected = "the processor `Seats` parked events it failed to apply: the event at position 1 (`Enrolled`, 1 \
+                waiting for it): it panicked: bob does not fit"
+)]
+async fn project_panics_when_the_processor_parks_an_event(app: Application) {
+    enroll(&app, &["ada", "bob", "cy", "bob"]).await;
+
+    lamport::testing::project::<Seats>().await;
+}
+
+#[laravel::test(app = parking)]
+#[should_panic(
+    expected = "the processor `Seats` parked events it failed to apply: the event at position 0 (`Enrolled`, 0 \
+                waiting for it): it panicked: bob does not fit"
+)]
+async fn replay_panics_when_the_processor_parks_an_event(app: Application) {
+    enroll(&app, &["bob", "ada"]).await;
+
+    lamport::testing::replay::<Seats>().await;
+}
+
 #[laravel::test(app = in_memory)]
 async fn lamport_replay_refuses_the_memory_store_and_leaves_the_read_model(app: Application) {
     enroll(&app, &["ada"]).await;
