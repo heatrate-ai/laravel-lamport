@@ -88,4 +88,4 @@ A failed batch records nothing, so the gauge keeps its last value while the proc
 <a name="parked-events"></a>
 ### Parked events
 
-`lamport_processor_parked_events` is how many events a processor that names a tag to park by has set aside: those it failed to apply, and those waiting behind them. Queue workers count it for every registered processor every 15 seconds, on PostgreSQL. A parked event doesn't hold up the checkpoint, so the lag stays low while this gauge climbs. Alert when it stays above 0, and run `lamport:parked` to see why.
+`lamport_processor_parked_events` is how many events a processor that [parks](processors.md#parked-events) has set aside: those it failed to apply, and those waiting behind them. Queue workers count it for every registered processor every 15 seconds, on PostgreSQL. A parked event doesn't hold up the checkpoint, so the lag stays low while this gauge climbs. Alert when it stays above 0, and run `lamport:parked` to see why.

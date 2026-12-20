@@ -9,10 +9,14 @@ use crate::workbench::events::StudentSubscribed;
 ///
 /// Queue workers apply new subscriptions every few seconds: `cargo workbench queue:work`.
 /// `cargo workbench lamport:replay CourseRoster` empties the table and builds it again.
+///
+/// Each row belongs to one course, so a subscription that fails holds up only its course's later
+/// ones: `cargo workbench lamport:parked` lists it.
 pub struct CourseRoster;
 
 impl Processor for CourseRoster {
     const NAME: &'static str = "CourseRoster";
+    const PARK_BY: Option<&'static str> = Some("course");
 
     fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
         Ok(vec![Criterion {

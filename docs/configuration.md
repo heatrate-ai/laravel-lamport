@@ -32,7 +32,7 @@
 | `LAMPORT_COMMANDS_TABLE` | `<context>_commands` | Its inbox of durable commands |
 | `LAMPORT_DEAD_LETTERS_TABLE` | `<context>_dead_letters` | Its table of durable commands that kept failing |
 | `LAMPORT_CHECKPOINTS_TABLE` | `<context>_checkpoints` | Its event processors' positions |
-| `LAMPORT_PARKED_TABLE` | `<context>_parked` | Its events that event processors have set aside |
+| `LAMPORT_PARKED_TABLE` | `<context>_parked` | Its events that event processors have [parked](processors.md#parked-events) |
 | `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
 | `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |

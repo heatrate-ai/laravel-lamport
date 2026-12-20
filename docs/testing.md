@@ -227,6 +227,19 @@ app.get("/courses/rust-101/roster")
 
 `project::<P>()` applies every event after the processor's checkpoint, however many there are, and returns its `Processed`. `replay::<P>()` empties the read model with the processor's `reset` and builds it again from the first event, as `lamport:replay` does. Both work on the application's store, the fake included, and panic if the processor is not registered or fails.
 
+They also panic if the processor [parked](processors.md#parked-events) an event, naming its position and error. With parking, a failing event no longer stops the processor, so a test of a broken `apply` would otherwise pass. To test the parking itself, call `lamport::process()` instead, which returns how many events each run parked, and read them with `lamport::parked`. A parked event is tried again by Laravel's clock, so travel past its next try before the next run:
+
+```rust
+lamport::process().await?;
+assert_eq!(lamport::parked(Some("CourseRoster")).await?[0].failures.len(), 1);
+
+// Fix the cause, then reach the retry, 10 seconds after the failure.
+app.travel_to(now + Duration::from_secs(10));
+lamport::process().await?;
+
+lamport::testing::project::<CourseRoster>().await;
+```
+
 The memory store has no transactions. A batch that fails there keeps its checkpoint, but what the processor wrote before failing stays, and the next run applies those events again. To test that a failed batch leaves the read model as it was, test on PostgreSQL.
 
 <a name="testing-on-postgresql"></a>

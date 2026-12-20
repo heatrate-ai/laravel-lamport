@@ -10,6 +10,11 @@
     - [Running from code](#running-from-code)
 - [How a batch runs](#how-a-batch-runs)
 - [Failed processors](#failed-processors)
+- [Parked events](#parked-events)
+    - [When to park](#when-to-park)
+    - [Retries](#retries)
+    - [Seeing and retrying parked events](#seeing-and-retrying-parked-events)
+    - [Changing the tag](#changing-the-tag)
 - [Replaying a read model](#replaying-a-read-model)
 - [The memory store](#the-memory-store)
 - [Testing](#testing)
@@ -127,7 +132,7 @@ for processed in lamport::process().await? {
 }
 ```
 
-`Progress::Advanced` holds the checkpoint before and after the run, `from` and `to`, and how many events were `applied`. `Progress::Busy` means another worker was running the processor, and `Progress::Failed` holds the error that stopped it.
+`Progress::Advanced` holds the checkpoint before and after the run, `from` and `to`, how many events were `applied`, and how many the run [`parked`](#parked-events). `Progress::Busy` means another worker was running the processor, and `Progress::Failed` holds the error that stopped it.
 
 <a name="how-a-batch-runs"></a>
 ## How a batch runs
@@ -142,6 +147,8 @@ A processor's events are applied in batches, each in one transaction on the cont
 
 Positions become visible in the order their appends commit, so a checkpoint never moves past an event that has yet to appear. A worker that stops partway through a batch commits none of it, and the next run applies the batch again from the checkpoint.
 
+A processor that [parks](#parked-events) differs in two steps. Before reading new events, the batch tries again the parked events that are due, with those waiting behind them, and fills the rest of its 100 with new events. And `apply` runs in a savepoint: if one event fails, Lamport rolls back to it, keeping the lock, and applies the batch again one event at a time, each in a savepoint of its own. The events before and after the failed one then commit, and the failed one's writes are undone. So on PostgreSQL `apply` may run twice for an event in one batch. That changes nothing on the context's connection, but a side effect elsewhere, such as an email, must tolerate it.
+
 > [!NOTE]
 > Workers look for new events every three seconds, so a read model follows the events by up to a few seconds. Code that needs a read model to show what it just appended should read the events, or [run the processors](#running-from-code) itself.
 
@@ -151,6 +158,63 @@ Positions become visible in the order their appends commit, so a checkpoint neve
 When `apply` returns an error or panics, the batch rolls back: its writes are undone and the checkpoint stays. The processor stops at the failing event, the worker logs the error, and the next run tries the same event again. Lamport never skips an event, since a read model that missed one would be wrong without anyone knowing.
 
 A processor that keeps failing therefore falls behind until you fix the cause, by deploying a fixed processor or repairing the data `apply` depends on. It then catches up on its own. The other processors run meanwhile.
+
+When the read model's rows each belong to one value of a tag, such as a course, one failing event doesn't have to stop the rest: [park](#parked-events) it.
+
+<a name="parked-events"></a>
+## Parked events
+
+A processor that names a tag in `PARK_BY` sets a failing event aside, or parks it, instead of stopping. Every later event that shares one of its values of the tag is parked behind it, unapplied, since it may depend on the one that failed. The other events go on:
+
+```rust
+impl Processor for CourseRoster {
+    const NAME: &'static str = "CourseRoster";
+    const PARK_BY: Option<&'static str> = Some("course");
+
+    // ...
+}
+```
+
+Say `apply` fails on ada's subscription to `rust-101`. That event is parked, and so is every later subscription to `rust-101`, while subscriptions to `go-101` are applied as usual. Once ada's subscription applies, the ones parked behind it are applied in order, before any new events. An event with several values of the tag waits if any of them is held up, and then holds up all of them.
+
+Each failure is logged as an error, with the processor and the event's position, and the checkpoint moves on. `apply` may still fail for good, but nothing is skipped without a trace: the event stays parked, and [listed](#seeing-and-retrying-parked-events), until it applies or you [replay](#replaying-a-read-model) the processor.
+
+<a name="when-to-park"></a>
+### When to park
+
+Set `PARK_BY` only if an event changes nothing but the rows of its own values of the tag. A roster, with a row for each course and student, qualifies. A read model that keeps a total over all courses doesn't: while one course's events are parked, the total is wrong, and nothing says so. Leave `PARK_BY` out for such a read model, and the processor stops at a failing event, as [above](#failed-processors).
+
+Parking has limits that stop the processor anyway:
+
+- An event without the tag may depend on anything, so it is never parked. If it fails, the processor stops there. While anything is parked, the processor stops at such an event, and goes on once nothing is parked.
+- When 100 failed events are parked, the next failure stops the processor. That many failures usually means an outage or a broken deployment, not bad events, so this stops healthy values of the tag too. Events that only wait behind a failed one don't count.
+
+<a name="retries"></a>
+### Retries
+
+A failed event is tried again 10 seconds later, then after 20, 40, and so on, doubling each time up to an hour, with no limit on attempts. Retries follow Laravel's clock, so a test can travel in time to reach them. A retry that succeeds lets the events waiting behind it go next, in order.
+
+<a name="seeing-and-retrying-parked-events"></a>
+### Seeing and retrying parked events
+
+`lamport:parked` lists the events each processor failed to apply, or one processor's if you name it:
+
+```shell
+laravel lamport:parked CourseRoster
+```
+
+Each row has the event's position, name, attempts, next try, how many events wait for it, and the last error. It never shows a payload. Once you have fixed the cause, `lamport:retry-parked` makes every failed event of a processor due at once, rather than at its next try:
+
+```shell
+laravel lamport:retry-parked CourseRoster
+```
+
+Queue workers try them again on their next run. From code, `lamport::parked(Some("CourseRoster"))` and `lamport::retry_parked("CourseRoster")` do the same. With parking, the checkpoint moves past a failing event, so the [processor lag](metrics.md#processor-lag) stays low. Watch [`lamport_processor_parked_events`](metrics.md#parked-events) instead.
+
+<a name="changing-the-tag"></a>
+### Changing the tag
+
+Parked events wait behind values of the tag they were parked by. A processor that has parked events and now parks by another tag, or by none, fails until you replay it, and its error says so. The replay lets go of the parked events and applies every event again, from the first.
 
 <a name="replaying-a-read-model"></a>
 ## Replaying a read model
@@ -168,6 +232,8 @@ The command exits with status `1` in two cases, and says which:
 - `reset` failed. Nothing changed: the read model and the checkpoint are as they were.
 - The rebuild failed, at an event `apply` refused or on a database error. The read model was emptied and holds the events applied before the failure, and queue workers [go on from there](#failed-processors) once you fix the cause.
 
+The replay lets go of the events the processor [parked](#parked-events), and applies them again with the rest. One that fails again is parked again, and the command counts it: ``Replayed `CourseRoster`: 2 events applied and 1 parked, up to position 3.``
+
 While the read model is rebuilt, it shows only the events applied so far. From code, `lamport::replay("CourseRoster")` does the same, and returns a `Replayed`: `NotRewound` with the error when the reset failed, or `Rewound` with the processor's `Processed` when the rebuild ran.
 
 <a name="the-memory-store"></a>
@@ -175,9 +241,9 @@ While the read model is rebuilt, it shows only the events applied so far. From c
 
 The memory store (`LAMPORT_STORE=memory`) runs processors too, from `lamport::process` and `lamport::replay`, but queue workers don't run them: call them yourself, in the process that appends the events. Its events and checkpoints live in that process and are lost when it exits. For the same reason `lamport:replay` refuses the memory store: a console process's memory store holds none of the application's events, so a replay there would only empty the read model.
 
-The memory store has no transactions. A batch that fails keeps its checkpoint, as on PostgreSQL, but what `apply` wrote before the error stays, and the next run applies those events again. What a failed `reset` removed stays removed.
+The memory store has no transactions. A batch that fails keeps its checkpoint, as on PostgreSQL, but what `apply` wrote before the error stays, and the next run applies those events again. What a failed `reset` removed stays removed. A processor that parks gets one event at a time there, and what a failed event wrote stays too.
 
 <a name="testing"></a>
 ## Testing
 
-In a test, run a processor with `lamport::testing::project`, after the requests that append, and check its read model; `lamport::testing::replay` builds it again from the first event. Both work on the store fake. See [testing event processors](testing.md#event-processors).
+In a test, run a processor with `lamport::testing::project`, after the requests that append, and check its read model; `lamport::testing::replay` builds it again from the first event. Both work on the store fake, and both panic if the processor parked an event, naming its position and error. See [testing event processors](testing.md#event-processors).
