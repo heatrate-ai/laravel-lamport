@@ -6,7 +6,7 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 7] {
+fn names(tables: &ContextTables) -> [&str; 8] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
@@ -15,6 +15,7 @@ fn names(tables: &ContextTables) -> [&str; 7] {
         tables.commands.as_str(),
         tables.dead_letters.as_str(),
         tables.checkpoints.as_str(),
+        tables.parked.as_str(),
     ]
 }
 
@@ -31,7 +32,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "billing_head",
             "billing_commands",
             "billing_dead_letters",
-            "billing_checkpoints"
+            "billing_checkpoints",
+            "billing_parked"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -44,7 +46,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "lamport_head",
             "lamport_commands",
             "lamport_dead_letters",
-            "lamport_checkpoints"
+            "lamport_checkpoints",
+            "lamport_parked"
         ]
     );
 }
@@ -123,6 +126,7 @@ mod slow {
                 "lamport_dead_letters",
                 "lamport_events",
                 "lamport_head",
+                "lamport_parked",
                 "lamport_tags"
             ]
         );
@@ -135,6 +139,7 @@ mod slow {
                 "billing_dead_letters",
                 "billing_events",
                 "billing_head",
+                "billing_parked",
                 "billing_tags"
             ]
         );
@@ -274,6 +279,59 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn a_parked_event_has_failed_or_waits_behind_one_that_did(_app: Application) {
+        let insert = |processor: &str, position: i64, values: &str, failure: &str| {
+            format!(
+                "INSERT INTO lamport_parked (processor, position, tag_key, tag_values, attempts, error, retry_at) \
+                 VALUES ('{processor}', {position}, 'course', '{values}', {failure})"
+            )
+        };
+        let run =
+            async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
+        let (failed, waits) = ("1, 'no seat', '2026-12-21T00:00:00Z'", "0, NULL, NULL");
+
+        assert_eq!(
+            columns("lamport_parked").await,
+            [
+                "processor",
+                "position",
+                "tag_key",
+                "tag_values",
+                "attempts",
+                "error",
+                "retry_at"
+            ]
+        );
+        run(insert("roster", 3, "{rust-101}", failed)).await.unwrap();
+        run(insert("roster", 5, "{rust-101,go-101}", waits)).await.unwrap();
+        run(insert("waitlist", 3, "{rust-101}", waits)).await.unwrap();
+        let repeated = run(insert("roster", 3, "{rust-101}", waits)).await.unwrap_err();
+        assert!(
+            repeated.to_string().contains("violates unique constraint"),
+            "a processor parks an event once: {repeated}"
+        );
+        for (row, why) in [
+            (insert("roster", -1, "{rust-101}", waits), "a negative position"),
+            (insert("roster", 7, "{}", waits), "no value to wait for"),
+            (
+                insert("roster", 7, "{rust-101}", "1, NULL, NULL"),
+                "a failure without its error",
+            ),
+            (
+                insert("roster", 7, "{rust-101}", "1, 'no seat', NULL"),
+                "a failure never tried again",
+            ),
+            (
+                insert("roster", 7, "{rust-101}", "0, 'no seat', '2026-12-21T00:00:00Z'"),
+                "an error without an attempt",
+            ),
+        ] {
+            let refused = run(row).await.unwrap_err().to_string();
+            assert!(refused.contains("violates check constraint"), "{why}: {refused}");
+        }
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn the_inbox_takes_each_actors_idempotency_key_once_and_known_statuses_only(_app: Application) {
         let insert = |actor: &str, key: &str, status: &str| {
             format!(
@@ -307,7 +365,7 @@ mod slow {
         db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
             .await
             .unwrap();
-        assert_eq!(tables_like("courses\\_%").await.len(), 7);
+        assert_eq!(tables_like("courses\\_%").await.len(), 8);
 
         db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
             .await

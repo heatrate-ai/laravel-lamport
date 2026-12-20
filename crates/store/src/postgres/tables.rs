@@ -96,12 +96,15 @@ pub struct ContextTables {
     /// Each event processor's position in the context, one row per processor. A read model on
     /// this connection commits with its checkpoint, so it updates exactly once.
     pub checkpoints: TableName,
+    /// The events a processor could not apply, and those waiting behind them, one row per
+    /// processor and position. An event stays in the events table; here is only its position.
+    pub parked: TableName,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
     /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
-    /// `<context>_dead_letters`, and `<context>_checkpoints`.
+    /// `<context>_dead_letters`, `<context>_checkpoints`, and `<context>_parked`.
     ///
     /// # Errors
     ///
@@ -118,16 +121,17 @@ impl ContextTables {
             commands: table("commands")?,
             dead_letters: table("dead_letters")?,
             checkpoints: table("checkpoints")?,
+            parked: table("parked")?,
         })
     }
 
     /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 7] {
+    pub(crate) fn names(&self) -> [&TableName; 8] {
         self.all()
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 7] {
+    fn all(&self) -> [&TableName; 8] {
         [
             &self.events,
             &self.tags,
@@ -136,6 +140,7 @@ impl ContextTables {
             &self.commands,
             &self.dead_letters,
             &self.checkpoints,
+            &self.parked,
         ]
     }
 
@@ -178,6 +183,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         commands,
         dead_letters,
         checkpoints,
+        parked,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -264,6 +270,16 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 failed_at timestamptz NOT NULL
             )"#
         ),
+    ];
+    for statement in statements.into_iter().chain(processor_tables(checkpoints, parked)) {
+        tx.query(AssertSqlSafe(statement)).statement().await?;
+    }
+    Ok(())
+}
+
+/// Returns the statements that create the tables of a context's event processors.
+fn processor_tables(checkpoints: &TableName, parked: &TableName) -> [String; 2] {
+    [
         // Each processor's position: the first event it has not applied yet.
         format!(
             r#"CREATE TABLE "{checkpoints}" (
@@ -271,11 +287,23 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 position bigint NOT NULL CHECK (position >= 0)
             )"#
         ),
-    ];
-    for statement in statements {
-        tx.query(AssertSqlSafe(statement)).statement().await?;
-    }
-    Ok(())
+        // The events each processor has set aside, with the tag it parks by and the event's values
+        // of it. One that failed has its attempts, its last error, and when it is tried again; one
+        // waiting behind it has none of them.
+        format!(
+            r#"CREATE TABLE "{parked}" (
+                processor text NOT NULL,
+                position bigint NOT NULL CHECK (position >= 0),
+                tag_key text NOT NULL,
+                tag_values text[] NOT NULL CHECK (cardinality(tag_values) > 0),
+                attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                error text,
+                retry_at timestamptz,
+                PRIMARY KEY (processor, position),
+                CHECK ((attempts > 0) = (error IS NOT NULL) AND (error IS NULL) = (retry_at IS NULL))
+            )"#
+        ),
+    ]
 }
 
 /// Drops a context's tables, those that exist.

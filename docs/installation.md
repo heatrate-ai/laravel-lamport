@@ -54,7 +54,7 @@ The provider reads Lamport's [configuration](configuration.md), registers the ev
 <a name="creating-the-tables"></a>
 ## Creating the tables
 
-Lamport keeps its events in four tables: `lamport_events`, `lamport_tags`, `lamport_append_receipts`, and `lamport_head`. Two more, `lamport_commands` and `lamport_dead_letters`, hold durable commands, and `lamport_checkpoints` holds event processors' positions. Create them all with a migration that holds one line:
+Lamport keeps its events in four tables: `lamport_events`, `lamport_tags`, `lamport_append_receipts`, and `lamport_head`. Two more, `lamport_commands` and `lamport_dead_letters`, hold durable commands, `lamport_checkpoints` holds event processors' positions, and `lamport_parked` the events they have set aside. Create them all with a migration that holds one line:
 
 ```rust
 // database/migrations/2026_12_13_000000_create_lamport_tables.rs
