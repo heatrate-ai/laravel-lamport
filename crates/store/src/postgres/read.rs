@@ -1,14 +1,23 @@
 //! Reads: the events criteria select, with the head, in one statement.
 
 use std::fmt::Write as _;
+use std::time::SystemTime;
 
 use lamport_core::{Criterion, Error, EventName, Payload, Position, Result, Selection, StoredEvent, Tag};
+use laravel::time::Timestamp;
 
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
 /// A row of a read: the head, then the event's columns, `None` when the head has no events.
-type Row = (i64, Option<i64>, Option<String>, Option<String>, Option<String>);
+type Row = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<Timestamp>,
+);
 
 /// Reads the events of a context that `criteria` select, from `from` on, at most `limit`.
 ///
@@ -48,7 +57,9 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             Some(limit) => format!(" ORDER BY position LIMIT {limit}"),
             None => " ORDER BY position".to_owned(),
         };
-        format!(r#"SELECT position, name, payload, tags FROM "{events}" WHERE position >= {from}{limited}"#)
+        format!(
+            r#"SELECT position, name, payload, tags, recorded_at FROM "{events}" WHERE position >= {from}{limited}"#
+        )
     } else {
         let matches: Vec<String> = criteria
             .iter()
@@ -59,12 +70,12 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             None => " ORDER BY u.position".to_owned(),
         };
         format!(
-            r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN "{events}" v ON v.position = m.position"#,
+            r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.position, v.name, v.payload, v.tags, v.recorded_at FROM matches m JOIN "{events}" v ON v.position = m.position"#,
             matches.join(" UNION ")
         )
     };
     read.sql = format!(
-        r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
+        r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text, e.recorded_at FROM "{head}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#
     );
     read
 }
@@ -137,10 +148,10 @@ fn selection(rows: Vec<Row>) -> Result<Selection> {
     };
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
-        let (_, Some(position), Some(name), Some(payload), Some(tags)) = row else {
+        let (_, Some(position), Some(name), Some(payload), Some(tags), Some(recorded_at)) = row else {
             continue;
         };
-        events.push(stored(position, name, &payload, &tags)?);
+        events.push(stored(position, name, &payload, &tags, recorded_at)?);
     }
     Ok(Selection {
         head: Position::new(
@@ -156,7 +167,7 @@ fn selection(rows: Vec<Row>) -> Result<Selection> {
 ///
 /// Returns [`Error::Internal`] if a column does not decode; the message never quotes the
 /// payload.
-fn stored(position: i64, name: String, payload: &str, tags: &str) -> Result<StoredEvent> {
+fn stored(position: i64, name: String, payload: &str, tags: &str, recorded_at: Timestamp) -> Result<StoredEvent> {
     let internal = |what: &str, error: &dyn std::fmt::Display| {
         Error::Internal(format!(
             "the stored {what} of position {position} do not decode: {error}"
@@ -172,12 +183,14 @@ fn stored(position: i64, name: String, payload: &str, tags: &str) -> Result<Stor
             .collect::<Result<_>>()
             .map_err(|error| internal("tags", &error))?,
         payload: Payload::from_json(payload).map_err(|error| internal("payload", &error))?,
+        recorded_at: SystemTime::try_from(recorded_at).map_err(|error| internal("time", &error))?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use lamport_core::{ContextName, Criterion, Error, EventName, Position, Tag};
+    use laravel::time::Timestamp;
 
     use super::{selection, statement};
     use crate::postgres::statement::Bind;
@@ -201,7 +214,7 @@ mod tests {
         Bind::Text(value.to_owned())
     }
 
-    const HEAD: &str = r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text FROM "billing_head" h LEFT JOIN LATERAL ("#;
+    const HEAD: &str = r#"SELECT h.next_position, e.position, e.name, e.payload::text, e.tags::text, e.recorded_at FROM "billing_head" h LEFT JOIN LATERAL ("#;
     const TAIL: &str = ") e ON true ORDER BY e.position";
 
     #[test]
@@ -211,7 +224,7 @@ mod tests {
         assert_eq!(
             read.sql,
             format!(
-                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position LIMIT $2::bigint{TAIL}"#
+                r#"{HEAD}SELECT position, name, payload, tags, recorded_at FROM "billing_events" WHERE position >= $1::bigint ORDER BY position LIMIT $2::bigint{TAIL}"#
             )
         );
         assert_eq!(read.binds, [Bind::Integer(3), Bind::Integer(10)]);
@@ -219,7 +232,7 @@ mod tests {
         assert_eq!(
             unlimited.sql,
             format!(
-                r#"{HEAD}SELECT position, name, payload, tags FROM "billing_events" WHERE position >= $1::bigint ORDER BY position{TAIL}"#
+                r#"{HEAD}SELECT position, name, payload, tags, recorded_at FROM "billing_events" WHERE position >= $1::bigint ORDER BY position{TAIL}"#
             )
         );
     }
@@ -245,7 +258,7 @@ mod tests {
                  AND EXISTS (SELECT 1 FROM \"billing_events\" n WHERE n.position = t.position AND n.name IN ($7::text, $8::text)) \
                  ORDER BY t.position LIMIT $2::bigint)\
                  ) u ORDER BY u.position LIMIT $2::bigint) \
-                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+                 SELECT v.position, v.name, v.payload, v.tags, v.recorded_at FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
             )
         );
         assert_eq!(
@@ -279,7 +292,7 @@ mod tests {
                  (SELECT n.position FROM \"billing_events\" n WHERE n.name IN ($2::text) AND n.position >= $1::bigint) \
                  UNION (SELECT t.position FROM \"billing_tags\" t WHERE t.key = $3::text AND t.value = $4::text AND t.position >= $1::bigint)\
                  ) u ORDER BY u.position) \
-                 SELECT v.position, v.name, v.payload, v.tags FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
+                 SELECT v.position, v.name, v.payload, v.tags, v.recorded_at FROM matches m JOIN \"billing_events\" v ON v.position = m.position{TAIL}"
             )
         );
         assert_eq!(
@@ -297,8 +310,16 @@ mod tests {
                 Some("A".into()),
                 Some(r#"{"x": 1}"#.into()),
                 Some(r#"[["course", "c1"], ["student", "s1"]]"#.into()),
+                Some(Timestamp::UNIX_EPOCH),
             ),
-            (9, Some(4), Some("B".into()), Some("{}".into()), Some("[]".into())),
+            (
+                9,
+                Some(4),
+                Some("B".into()),
+                Some("{}".into()),
+                Some("[]".into()),
+                Some(Timestamp::UNIX_EPOCH),
+            ),
         ])
         .unwrap();
 
@@ -314,7 +335,7 @@ mod tests {
         );
         assert_eq!(selected.events[1].position, Position::new(4));
 
-        let nothing = selection(vec![(3, None, None, None, None)]).unwrap();
+        let nothing = selection(vec![(3, None, None, None, None, None)]).unwrap();
         assert_eq!((nothing.head, nothing.events.len()), (Position::new(3), 0));
     }
 
@@ -330,6 +351,7 @@ mod tests {
             Some("A".into()),
             Some("{}".into()),
             Some("{}".into()),
+            Some(Timestamp::UNIX_EPOCH),
         )]) else {
             panic!("expected an internal error");
         };

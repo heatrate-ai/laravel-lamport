@@ -1,5 +1,7 @@
 //! Application event types, as the store keeps them.
 
+use std::time::SystemTime;
+
 use lamport::{Error, Event, Events, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +109,7 @@ fn stored(new: NewEvent) -> StoredEvent {
         name: new.name,
         tags: new.tags,
         payload: new.payload,
+        recorded_at: SystemTime::UNIX_EPOCH,
     }
 }
 

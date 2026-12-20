@@ -165,7 +165,7 @@ pub struct CourseOpened {
 <a name="reading-events-back"></a>
 ## Reading events back
 
-Commands receive stored events as `lamport::StoredEvent`, which carries the event's `position`, `name`, `tags`, and `payload`. To turn one back into your type, call `decode`:
+Commands receive stored events as `lamport::StoredEvent`, which carries the event's `position`, `name`, `tags`, and `payload`, and `recorded_at`, the time it was appended. To turn one back into your type, call `decode`:
 
 ```rust
 if let Some(defined) = event.decode::<CourseDefined>()? {

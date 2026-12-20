@@ -2,6 +2,7 @@
 //! and the same events must still be written byte for byte the same.
 
 use std::marker::PhantomData;
+use std::time::SystemTime;
 
 use lamport::{Error, Event, EventName, NewEvent, Payload, Position, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,7 @@ fn stored_as<E: Event>(json: &str) -> StoredEvent {
         name: EventName::new(E::NAME).unwrap(),
         tags: Vec::new(),
         payload: Payload::from_json(json).unwrap(),
+        recorded_at: SystemTime::UNIX_EPOCH,
     }
 }
 

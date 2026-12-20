@@ -114,7 +114,7 @@ pub async fn prune_receipts() -> laravel::Result<()> {
 }
 
 /// Returns the time by Laravel's clock inside an application, travel included, and by the
-/// system's outside one, for the memory store's inbox.
+/// system's outside one, for the memory store.
 pub(crate) fn laravel_clock() -> SystemTime {
     if laravel::context::Context::current().is_none() {
         return SystemTime::now();

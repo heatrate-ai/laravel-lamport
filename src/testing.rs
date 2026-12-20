@@ -11,6 +11,7 @@
 //! The helpers panic when an expectation fails, as `assert!` does.
 
 use std::fmt::Write as _;
+use std::time::SystemTime;
 
 use lamport_core::{ContextName, Criterion, Decider, Events, MemoryEngine, NewEvent, Position, StoredEvent};
 
@@ -129,7 +130,7 @@ impl Scenario {
             events: self.given,
             ..lamport_core::Append::default()
         };
-        if let Err(error) = engine.append(&context, &given) {
+        if let Err(error) = engine.append(&context, &given, SystemTime::now()) {
             panic!("the given events cannot be appended: {error}");
         }
         let criteria = command
