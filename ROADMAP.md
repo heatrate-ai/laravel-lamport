@@ -2,26 +2,15 @@
 
 ## Future priorities
 
-Milestone 3: processing at scale *🎯 Next*
-
-Processors work, but one bad event stops a processor until someone fixes the cause, and each
-processor runs one batch at a time.
-
-* **Parked events**.
-  A failing event is set aside with the later events that share its tag, and the rest keep
-  flowing.
-
-* **Waking on appends**.
-  Processors woken with `pg_notify` when something is appended, instead of polling.
-
-* **A status command**.
-  `lamport:processors` shows where each processor is, how far behind, and what's parked.
-
 General priorities:
 
 * **Keep a light hold on Laravel for Rust**.
   The framework is still moving fast. Lamport takes the identity the application hands it and
   leaves authentication to the framework.
+
+* **Waking on appends**.
+  Processors woken when something is appended, instead of polling every three seconds, once
+  Laravel for Rust can listen for PostgreSQL notifications.
 
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
@@ -38,6 +27,15 @@ General priorities:
 Publishing to crates.io waits until Laravel for Rust settles down.
 
 ## Past priorities
+
+Milestone 3: processing at scale *✅ Done*
+
+* **Parked events**.
+  A failing event is set aside with the later events that share its tag, and the rest keep
+  flowing.
+
+* **A status command**.
+  `lamport:processors` shows where each processor is, how far behind, and what's parked.
 
 Milestone 2: who did what *✅ Done*
 
