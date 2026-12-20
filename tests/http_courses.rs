@@ -10,6 +10,7 @@ use laravel::testing::prelude::*;
 
 use crate::support::database_url;
 use crate::workbench;
+use crate::workbench::auth::token;
 use crate::workbench::events::{CourseDefined, StudentSubscribed};
 
 /// Runs each case on both stores, as `memory::<case>` and `slow::postgres::<case>`.
@@ -42,6 +43,8 @@ on_both_stores!(
     a_course_is_defined_once_and_with_a_seat,
     students_subscribe_until_the_course_is_full,
     a_student_subscribes_once_and_only_to_a_defined_course,
+    a_guest_cannot_subscribe,
+    a_student_subscribes_only_themselves,
     a_subscription_with_an_idempotency_key_is_accepted_then_carried_out_once,
     a_durable_subscription_the_course_refuses_ends_rejected,
     an_idempotency_key_names_one_subscription,
@@ -77,17 +80,18 @@ pub async fn define(app: &Application, course: &str, capacity: u32) -> TestRespo
         .await
 }
 
+/// Subscribes a student, who sends the request with their own token.
 pub async fn subscribe(app: &Application, course: &str, student: &str) -> TestResponse {
     app.post(format!("/api/courses/{course}/subscriptions"))
-        .json(json!({ "student": student }))
+        .token(token(student))
         .await
 }
 
 /// Subscribes a student durably: the request carries an idempotency key.
 async fn subscribe_durably(app: &Application, course: &str, student: &str, key: &str) -> TestResponse {
     app.post(format!("/api/courses/{course}/subscriptions"))
+        .token(token(student))
         .header("Idempotency-Key", key)
-        .json(json!({ "student": student }))
         .await
 }
 
@@ -177,6 +181,36 @@ async fn a_student_subscribes_once_and_only_to_a_defined_course(app: Application
     assert_eq!(students(&app, "go-101").await.len(), 0);
 }
 
+async fn a_guest_cannot_subscribe(app: Application) {
+    define(&app, "rust-101", 2).await.assert_created();
+    let subscriptions = "/api/courses/rust-101/subscriptions";
+
+    for guest in [
+        app.post(subscriptions),
+        app.post(subscriptions).token("ada"),
+        app.post(subscriptions).token(token("")),
+        app.post(subscriptions).header("Idempotency-Key", "req-1"),
+    ] {
+        guest.json(json!({ "student": "ada" })).await.assert_unauthorized();
+    }
+
+    work(&app).await;
+    assert_eq!(students(&app, "rust-101").await.len(), 0);
+}
+
+async fn a_student_subscribes_only_themselves(app: Application) {
+    define(&app, "rust-101", 2).await.assert_created();
+
+    app.post("/api/courses/rust-101/subscriptions")
+        .token(token("ada"))
+        .json(json!({ "student": "grace" }))
+        .await
+        .assert_created()
+        .assert_json(json!({ "course": "rust-101", "student": "ada" }));
+
+    assert_eq!(students(&app, "rust-101").await, ["ada"]);
+}
+
 async fn a_subscription_with_an_idempotency_key_is_accepted_then_carried_out_once(app: Application) {
     define(&app, "rust-101", 2).await.assert_created();
 
@@ -241,11 +275,9 @@ async fn race_for_the_last_seat(app: &Application) -> Vec<u16> {
     define(app, "rust-101", 1).await.assert_created();
 
     let students = ["ada", "grace", "linus", "barbara", "ken"];
-    let responses = concurrently(students.map(|student| {
-        app.post("/api/courses/rust-101/subscriptions")
-            .json(json!({ "student": student }))
-    }))
-    .await;
+    let responses =
+        concurrently(students.map(|student| app.post("/api/courses/rust-101/subscriptions").token(token(student))))
+            .await;
 
     let mut statuses: Vec<u16> = responses.iter().map(|response| response.status().as_u16()).collect();
     statuses.sort_unstable();

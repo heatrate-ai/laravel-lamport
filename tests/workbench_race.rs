@@ -8,6 +8,7 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
 use crate::workbench;
+use crate::workbench::auth::token;
 
 fn in_memory() -> Application {
     workbench::configure()
@@ -42,6 +43,18 @@ async fn a_race_passes_when_exactly_the_seats_are_taken(app: Application) {
 
     // The course, then each student.
     http.assert_sent_count(21);
+}
+
+#[laravel::test(app = in_memory)]
+async fn each_student_races_under_a_token_of_their_own(app: Application) {
+    let http = workbench_admitting(1, 422);
+
+    app.command("race --students 2 --seats 1").await.assert_successful();
+
+    for student in ["student-0", "student-1"] {
+        let bearer = format!("Bearer {}", token(student));
+        http.assert_sent(|request| request.header("authorization") == Some(bearer.as_str()));
+    }
 }
 
 #[laravel::test(app = in_memory)]

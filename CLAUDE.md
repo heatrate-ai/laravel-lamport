@@ -50,6 +50,9 @@ use the server of `compose.yaml`, so for the database of `start`, set the `DATAB
 To keep the data between runs, start that server with `docker compose up -d`, then run
 `migrate --force`, `serve`, and `queue:work` yourself.
 
+A student sends their requests with a bearer token, `token-` and their name, such as `token-ada`;
+the guard is `workbench/app/auth.rs`.
+
 It needs no `.env`: `workbench/main.rs` holds its settings, and a variable set in the shell wins.
 
 ## Testing

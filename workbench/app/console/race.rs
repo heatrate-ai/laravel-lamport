@@ -7,6 +7,8 @@ use laravel::http::client::{self, Error};
 use laravel::stream::{self, StreamExt};
 use serde_json::json;
 
+use crate::workbench::auth::token;
+
 /// How many students ask at once: each takes an open file, and macOS gives a terminal 256.
 const AT_ONCE: usize = 200;
 
@@ -83,9 +85,7 @@ pub async fn race(
 async fn subscribe(url: &str, student: u32, seats: u32) -> Result<(u16, u32), Error> {
     let mut conflicts = 0;
     loop {
-        let answer = client::post(url)
-            .json(json!({ "student": format!("student-{student}") }))
-            .await?;
+        let answer = client::post(url).token(token(&format!("student-{student}"))).await?;
         let status = answer.status().as_u16();
         if status != 409 || conflicts == seats {
             return Ok((status, conflicts));
