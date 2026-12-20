@@ -29,7 +29,7 @@ pub mod metrics;
 mod names;
 mod park;
 
-pub use checkpoint::Batch;
+pub use checkpoint::{Batch, ProcessorStatus};
 pub use command::{Decider, Events};
 pub use criteria::{Condition, Criterion};
 pub use decide::{Append, Decision, Earlier, decide};

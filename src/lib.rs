@@ -53,7 +53,7 @@ pub use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
     CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
     Events, Failure, Limits, Metadata, NewCommand, NewEvent, Parked, ParkedFailure, Payload, Position, ProcessorName,
-    Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
+    ProcessorStatus, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};

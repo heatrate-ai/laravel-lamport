@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, Result, Selection, StoredEvent,
-    Submitted, SubmittedCommand, TagKey, failures,
+    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, ProcessorStatus, Result,
+    Selection, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -525,6 +525,22 @@ impl Store {
         Ok(batch)
     }
 
+    /// Returns where `processor` is in `context`, and how many events it has parked.
+    ///
+    /// It reads what batches have committed, without waiting for one that is running.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    #[tracing::instrument(name = "lamport.status", skip_all, fields(context = %context, processor = %processor))]
+    pub async fn status(&self, context: &ContextName, processor: &ProcessorName) -> Result<ProcessorStatus> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.status(context, processor)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::status(tables(contexts, context)?, processor).await,
+        }
+    }
+
     /// Returns the events `processor` parked in `context` because applying them failed, in
     /// position order, each with how many parked events wait for it.
     ///
@@ -586,7 +602,7 @@ impl Store {
     #[tracing::instrument(name = "lamport.count_parked", skip_all, fields(context = %context, processor = %processor))]
     pub async fn count_parked(&self, context: &ContextName, processor: &ProcessorName) -> Result<u64> {
         let count = match &self.engine {
-            Engine::Memory(engine) => engine.count_parked(context, processor).await,
+            Engine::Memory(engine) => engine.count_parked(context, processor),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::count_parked(tables(contexts, context)?, processor).await?,
         };

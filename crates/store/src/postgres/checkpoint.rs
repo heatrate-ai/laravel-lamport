@@ -11,7 +11,9 @@
 
 use std::fmt;
 
-use lamport_core::{Batch, Criterion, Error, Position, ProcessorName, Result, StoredEvent, TagKey, Walked, check_tag};
+use lamport_core::{
+    Batch, Criterion, Error, Position, ProcessorName, ProcessorStatus, Result, StoredEvent, TagKey, Walked, check_tag,
+};
 
 use super::statement::{Statement, bigint, connection, storage};
 use super::{ContextTables, parked};
@@ -133,6 +135,48 @@ pub(crate) async fn rewind<E>(
         (Err(_), Some(error)) => Ok(Err(error)),
         (Err(error), None) => Err(error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error))),
     }
+}
+
+/// Reads where `processor` is in `tables`, with the context's head and how many events it parked,
+/// failed and waiting, as committed; a batch running meanwhile holds up nothing.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored value is
+/// negative or the head is missing.
+pub(crate) async fn status(tables: &ContextTables, processor: &ProcessorName) -> Result<ProcessorStatus> {
+    let mut read = Statement::default();
+    let of = read.text(processor.as_str());
+    let (head, checkpoints, parked) = (&tables.head, &tables.checkpoints, &tables.parked);
+    read.sql = format!(
+        r#"SELECT h.next_position,
+                  COALESCE((SELECT c.position FROM "{checkpoints}" c WHERE c.processor = {of}), 0),
+                  (SELECT count(*) FROM "{parked}" p WHERE p.processor = {of} AND p.attempts > 0),
+                  (SELECT count(*) FROM "{parked}" p WHERE p.processor = {of} AND p.attempts = 0)
+           FROM "{head}" h"#
+    );
+    let Some((head, at, failed, waiting)) = read
+        .on(&connection(tables)?)
+        .select_as::<(i64, i64, i64, i64)>()
+        .await
+        .map_err(storage)?
+        .into_iter()
+        .next()
+    else {
+        return Err(Error::Internal(format!("the head of `{head}` is missing")));
+    };
+    let count = |counted: i64| {
+        u64::try_from(counted)
+            .map_err(|error| Error::Internal(format!("a count of parked events is negative: {error}")))
+    };
+    Ok(ProcessorStatus {
+        position: position(at)?,
+        head: u64::try_from(head)
+            .map(Position::new)
+            .map_err(|error| Error::Internal(format!("a stored head is negative: {error}")))?,
+        failed: count(failed)?,
+        waiting: count(waiting)?,
+    })
 }
 
 /// Builds the read of `processor`'s checkpoint that locks it, skipping it if another worker's batch
