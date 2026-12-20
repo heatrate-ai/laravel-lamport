@@ -1,6 +1,6 @@
-//! `lamport::actor`: who the current request was sent by.
+//! `lamport::actor`: who the current request was sent by, and the request's id.
 
-use lamport_core::Actor;
+use lamport_core::{Actor, CorrelationId};
 use laravel::context::{self, Context};
 
 /// The hidden context value holding the actor, set by [`Record`](crate::http::Record).
@@ -31,4 +31,11 @@ pub(crate) const CORRELATION: &str = "lamport.correlation";
 pub fn actor() -> Option<Actor> {
     Context::current()?;
     Actor::new(context::get_hidden::<String>(ACTOR)?).ok()
+}
+
+/// Returns the id of the current request, a guest's too, or `None` if
+/// [`Record`](crate::http::Record) kept none.
+pub(crate) fn correlation() -> Option<CorrelationId> {
+    Context::current()?;
+    CorrelationId::new(context::get_hidden::<String>(CORRELATION)?).ok()
 }

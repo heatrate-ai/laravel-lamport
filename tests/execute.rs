@@ -5,10 +5,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use lamport::config::Lamport;
+use lamport::http::Record;
 use lamport::{
-    Actor, Append, AppendId, Appended, CommandError, ContextName, Criterion, Decider, Error, Events, Executed,
-    LamportServiceProvider, Metadata, Position, Store, StoredEvent,
+    Actor, Append, AppendId, Appended, Causation, CommandError, CommandName, ContextName, CorrelationId, Criterion,
+    Decider, Error, Events, Executed, LamportServiceProvider, Metadata, Position, Store, StoredEvent,
 };
+use laravel::auth::Authenticatable;
+use laravel::hash::PasswordHash;
 use laravel::testing::prelude::*;
 
 use crate::courses::{Refused, Seats, Subscribe, defined, subscribe, subscribed};
@@ -24,7 +27,38 @@ fn in_memory() -> Application {
         .with_config(|config, env| {
             config.section_mut::<Lamport>().add_context(env, "billing");
         })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.post("/subscribe", subscribing).middleware(Record::<User>::new());
+            });
+        })
         .create()
+}
+
+/// A user, by their id.
+#[derive(Clone)]
+struct User(u64);
+
+impl Authenticatable for User {
+    type Id = u64;
+
+    fn auth_id(&self) -> u64 {
+        self.0
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// Subscribes `s1` to the course.
+async fn subscribing() -> laravel::Result<StatusCode> {
+    lamport::execute(subscribe("s1")).await?;
+    Ok(StatusCode::CREATED)
 }
 
 /// Appends `events` to `context` of the application's store, unconditionally.
@@ -46,6 +80,13 @@ async fn head(app: &Application, context: &str) -> u64 {
         .read(&context, &[], Position::ZERO, None)
         .await;
     read.unwrap().head.value()
+}
+
+/// Returns the metadata of the last event of the context `lamport`.
+async fn last_metadata(app: &Application) -> Metadata {
+    let store = app.resolve::<Store>().await;
+    let read = store.read(&ContextName::default(), &[], Position::ZERO, None).await;
+    read.unwrap().events.pop().unwrap().metadata
 }
 
 /// The positions from `first` up to `next`.
@@ -241,6 +282,79 @@ async fn a_key_another_actor_used_runs_the_command(app: Application) {
     assert_eq!(first, executed(2, 3, false));
     assert_eq!(other, executed(3, 4, false));
     assert_eq!(again, executed(3, 4, true));
+}
+
+#[laravel::test(app = in_memory)]
+async fn an_event_records_the_user_the_request_and_the_command_that_appended_it(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 5))).await;
+
+    app.post("/api/subscribe")
+        .acting_as(&User(7))
+        .header("x-request-id", "req-1")
+        .await
+        .assert_status(201);
+
+    assert_eq!(
+        last_metadata(&app).await,
+        Metadata {
+            actor: Some(Actor::new("7").unwrap()),
+            correlation: Some(CorrelationId::new("req-1").unwrap()),
+            causation: Some(Causation {
+                command: CommandName::new("Subscribe").unwrap(),
+                id: None,
+            }),
+            trace: None,
+        }
+    );
+}
+
+#[laravel::test(app = in_memory)]
+async fn an_event_appended_outside_a_request_records_only_its_command(app: Application) {
+    given(&app, "lamport", Events::one(&defined("c1", 5))).await;
+
+    lamport::execute(subscribe("s1")).await.unwrap();
+
+    assert_eq!(
+        last_metadata(&app).await,
+        Metadata {
+            causation: Some(Causation {
+                command: CommandName::new("Subscribe").unwrap(),
+                id: None,
+            }),
+            ..Metadata::default()
+        }
+    );
+}
+
+/// Decides nothing, under a name no event could record.
+struct Unnamed;
+
+impl Decider for Unnamed {
+    const NAME: &'static str = "";
+    type State = ();
+    type Rejection = Refused;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(Vec::new())
+    }
+
+    fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+        Ok(())
+    }
+
+    fn decide(&self, (): &()) -> Result<Events, Refused> {
+        Ok(Events::none())
+    }
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_command_whose_name_breaks_the_rule_for_names_fails(_app: Application) {
+    assert_eq!(
+        lamport::execute(Unnamed).await,
+        Err(CommandError::Failed(Error::Invalid(
+            "a command name must not be empty".to_owned()
+        )))
+    );
 }
 
 #[laravel::test(app = in_memory)]

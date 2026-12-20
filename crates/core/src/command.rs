@@ -59,7 +59,10 @@ impl Events {
 /// the criteria select was appended in the meantime. There are no aggregates: the criteria are
 /// the consistency boundary.
 pub trait Decider {
-    /// The command's name, used in logs and as the name of its durable form.
+    /// The command's name, used in logs, on the events it appends, and as the name of its durable
+    /// form.
+    ///
+    /// It follows the rule for names: not empty, at most 255 bytes, no control characters.
     const NAME: &'static str;
 
     /// What the command knows of the selected events. It starts as `Default`.

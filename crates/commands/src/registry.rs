@@ -3,7 +3,7 @@
 use std::any::{TypeId, type_name};
 use std::pin::Pin;
 
-use lamport_core::{Command, ContextName, Decider, Error, Payload, Result};
+use lamport_core::{Command, ContextName, Decider, Error, Metadata, Payload, Result};
 use lamport_store::Store;
 use laravel::container::Registrar;
 
@@ -154,7 +154,7 @@ where
                 other => other,
             })
         })?;
-        execute(store, context, retries, &command, None, None)
+        execute(store, context, retries, &command, &Metadata::default(), None)
             .await
             .map_err(|error| match error {
                 CommandError::Rejected(rejection) => CommandError::Rejected(rejection.to_string()),
