@@ -123,8 +123,11 @@ async fn attempt<E>(
 /// microseconds since the epoch.
 type Row = (i64, String, i32, Option<String>, Option<i64>);
 
-/// Reads what `processor` has parked: every row, if one is due to be tried again by Laravel's
-/// clock, and otherwise how many events failed and every value that others wait for.
+/// Reads everything `processor` has parked, at the time now by Laravel's clock.
+///
+/// Every row is read, those that wait included, since a batch may only find out from all of them
+/// which can be tried again: one that waited for an event that has since been applied waits for
+/// nothing.
 ///
 /// # Errors
 ///
@@ -139,22 +142,17 @@ async fn parking<'k>(
     let now = laravel::now();
     let at = SystemTime::try_from(now.timestamp())
         .map_err(|error| internal_err!("Laravel's clock is outside the system's: {error}"))?;
+    // ponytail: every batch reads every row, so a batch costs more as rows pile up (about 8 ms
+    // more at 10,000); keep the values that wait in a table of their own if that ever matters.
     let mut read = Statement::default();
     let of = read.text(processor.as_str());
-    let due = read.timestamp(now);
-    let parked = &tables.parked;
     read.sql = format!(
-        r#"SELECT p.position, array_to_json(p.tag_values)::text, p.attempts, p.error,
-                  (extract(epoch FROM p.retry_at) * 1000000)::bigint
-           FROM "{parked}" p
-           WHERE p.processor = {of}
-             AND EXISTS (SELECT 1 FROM "{parked}" d WHERE d.processor = {of} AND d.retry_at <= {due})
-           ORDER BY p.position"#
+        r#"SELECT position, array_to_json(tag_values)::text, attempts, error,
+                  (extract(epoch FROM retry_at) * 1000000)::bigint
+           FROM "{}" WHERE processor = {of} ORDER BY position"#,
+        tables.parked
     );
     let rows = read.on(connection).select_as::<Row>().await.map_err(storage)?;
-    if rows.is_empty() {
-        return summary(tables, processor, key, at, connection).await;
-    }
     let rows = rows
         .into_iter()
         .map(|row| decode(processor, row))
@@ -261,46 +259,6 @@ pub(crate) async fn count(tables: &ContextTables, processor: &ProcessorName) -> 
         .map_err(storage)?
         .unwrap_or_default();
     u64::try_from(counted).map_err(|error| internal_err!("a count of parked events is negative: {error}"))
-}
-
-/// Reads how many events `processor` has parked because they failed, and every value that others
-/// wait for, at `now`, when none is due.
-///
-/// # Errors
-///
-/// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails, and
-/// [`Error::Internal`](lamport_core::Error::Internal) if a stored value does not decode.
-async fn summary<'k>(
-    tables: &ContextTables,
-    processor: &ProcessorName,
-    key: &'k TagKey,
-    now: SystemTime,
-    connection: &Connection,
-) -> Result<Parking<'k>> {
-    let mut read = Statement::default();
-    let of = read.text(processor.as_str());
-    let parked = &tables.parked;
-    read.sql = format!(
-        r#"SELECT (SELECT count(*) FROM "{parked}" WHERE processor = {of} AND attempts > 0),
-                  (SELECT COALESCE(jsonb_agg(DISTINCT v.value), '[]')::text
-                   FROM "{parked}" p, unnest(p.tag_values) v (value) WHERE p.processor = {of})"#
-    );
-    let Some((failed, held)) = read
-        .on(connection)
-        .select_as::<(i64, String)>()
-        .await
-        .map_err(storage)?
-        .into_iter()
-        .next()
-    else {
-        return Err(internal_err!("the count of the events `{processor}` parked is missing"));
-    };
-    let failed = usize::try_from(failed)
-        .map_err(|error| internal_err!("the processor `{processor}` has {failed} failed events: {error}"))?;
-    let held: Vec<String> = serde_json::from_str(&held)
-        .map_err(|error| internal_err!("the values `{processor}` parked by do not decode: {error}"))?;
-    let held: Vec<TagValue> = held.into_iter().map(TagValue::new).collect::<Result<_>>()?;
-    Ok(Parking::new(key, held, failed, now))
 }
 
 /// Builds the delete of every event `processor` parked, for a replay.

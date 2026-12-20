@@ -371,6 +371,33 @@ async fn retrying_makes_every_failed_event_due_at_once(app: &Application, store:
     );
 }
 
+async fn the_events_freed_by_a_heal_go_on_over_as_many_batches_as_they_take(app: &Application, store: &Store) {
+    travel(app, 0);
+    append(store, &[&["rust"], &["rust"], &["rust"], &["rust"], &["rust"]]).await;
+    let roster = Roster::new(store, [0]);
+    roster.batch(10).await;
+    roster.order();
+
+    travel(app, 10);
+    roster.fail_at([]);
+    let healed = roster.batch(2).await;
+    let rest = [roster.batch(2).await, roster.batch(2).await];
+
+    assert_eq!(
+        healed,
+        advanced(5, 5, 2, 0, 5),
+        "the heal, and the first event behind it"
+    );
+    assert_eq!(
+        rest,
+        [advanced(5, 5, 2, 0, 5), advanced(5, 5, 1, 0, 5)],
+        "the rest, with nothing due any more"
+    );
+    assert_eq!(roster.order(), [0, 1, 2, 3, 4]);
+    let (context, processor) = (ContextName::default(), ProcessorName::new("Roster").unwrap());
+    assert_eq!(store.count_parked(&context, &processor).await.unwrap(), 0);
+}
+
 /// Returns the time by Laravel's clock, which tests travel with, as the provider gives the memory
 /// store.
 fn clock() -> SystemTime {
@@ -489,6 +516,7 @@ on_both_stores![
     a_processor_that_parks_by_another_tag_fails_until_it_is_replayed,
     the_failed_events_are_listed_with_how_many_wait_for_them,
     retrying_makes_every_failed_event_due_at_once,
+    the_events_freed_by_a_heal_go_on_over_as_many_batches_as_they_take,
 ];
 
 mod postgres {

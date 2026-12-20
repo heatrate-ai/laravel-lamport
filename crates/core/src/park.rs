@@ -190,8 +190,8 @@ pub struct Walked<E> {
 impl<'k> Parking<'k> {
     /// Returns what a processor that parks by `key` has parked, when none of it is to be tried
     /// again: the values `held` by its parked events, and how many of those events `failed`.
-    #[must_use]
-    pub fn new(key: &'k TagKey, held: impl IntoIterator<Item = TagValue>, failed: usize, now: SystemTime) -> Self {
+    #[cfg(test)]
+    fn new(key: &'k TagKey, held: impl IntoIterator<Item = TagValue>, failed: usize, now: SystemTime) -> Self {
         Self {
             key,
             rows: Vec::new(),
