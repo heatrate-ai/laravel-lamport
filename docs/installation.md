@@ -72,7 +72,7 @@ The migration creates the tables the configuration names, so if you rename a tab
 <a name="recording-who-sends-a-request"></a>
 ## Recording who sends a request
 
-Lamport keeps each user's [idempotency keys](commands.md#idempotency-keys) apart, so it needs to know who sends a request. Add the `Record` middleware to your routes with your user type, after the middleware that authenticates them:
+Lamport keeps each user's [idempotency keys](commands.md#idempotency-keys) apart, so it needs to know who sends a request. Add the `Record` middleware to your routes with your user type, after the middleware that authenticates them. In `src/routes/api.rs`:
 
 ```rust
 use lamport::http::Record;
@@ -82,7 +82,7 @@ use laravel::prelude::*;
 use crate::http::guards::ApiTokens;
 use crate::models::User;
 
-pub fn api(route: &mut Router) {
+pub fn routes(route: &mut Router) {
     route
         .middleware((Authenticate::via::<ApiTokens>(), Record::<User>::new()))
         .group(|route| {
@@ -92,6 +92,8 @@ pub fn api(route: &mut Router) {
 ```
 
 `Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id, or `None` for a guest.
+
+Keep `Record` after `Authenticate` in the list. If it comes first, it looks for the user before your guard has found them. On a route with a session, such as one in the `web` group, a user with a token is then recorded as a guest, with no error, and shares their idempotency keys with every other guest. On a route without a session, every request fails with `500`.
 
 A request to a route without `Record` counts as a guest's, even when the user is logged in, so add the middleware to every route that runs or submits commands. A console command counts as a guest too.
 

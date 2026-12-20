@@ -20,6 +20,11 @@ use crate::actor::{ACTOR, CORRELATION};
 /// then reads the user's id from [`actor`](crate::actor()). It is the user at the time the
 /// middleware runs: logging in or out later in the request does not change it.
 ///
+/// The order matters. Before a request guard, such as `Authenticate::via`, the middleware cannot
+/// see the user that guard finds. On a route with a session it then looks for a user there, and
+/// records a request without one as a guest's, with no error. On a route without a session, every
+/// request fails.
+///
 /// The id is kept as text, a number as its digits, and without the type of the user. Users of two
 /// types with the same id are the same actor, so give such types ids that cannot be equal, such as
 /// ULIDs.

@@ -101,6 +101,9 @@ fn app() -> Application {
                 route
                     .get("/unrecorded", seen)
                     .middleware(Authenticate::via::<Tokens>().optional());
+                route
+                    .get("/misordered", seen)
+                    .middleware((Record::<User>::new(), Authenticate::via::<Tokens>()));
             });
         })
         .create()
@@ -144,6 +147,15 @@ async fn a_route_without_the_middleware_is_anonymous(app: Application) {
         .await
         .assert_ok()
         .assert_json_path("actor", Value::Null);
+}
+
+/// Before the guard, the middleware cannot tell a user from a guest, so it records neither.
+#[laravel::test(app = app)]
+async fn the_middleware_before_the_guard_fails_the_request(app: Application) {
+    app.get("/api/misordered")
+        .header("authorization", "Bearer 7")
+        .await
+        .assert_status(500);
 }
 
 #[test]
