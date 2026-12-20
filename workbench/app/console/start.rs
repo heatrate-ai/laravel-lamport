@@ -78,7 +78,7 @@ async fn postgres() -> laravel::Result<ContainerAsync<GenericImage>> {
     // The image starts a server to set itself up, which logs to stdout, then the one that stays,
     // which logs to stderr.
     let ready = WaitFor::message_on_stderr("database system is ready to accept connections");
-    GenericImage::new("postgres", "19-alpine")
+    GenericImage::new("postgres", "18-alpine")
         .with_exposed_port(5432.tcp())
         .with_wait_for(ready)
         .with_env_var("POSTGRES_PASSWORD", "password")
