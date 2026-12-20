@@ -260,7 +260,8 @@ mod slow {
             id: None,
         };
         for student in ["ada", "grace"] {
-            let command = NewCommand::from_command(&enroll(student), AppendId::new(format!("req-{student}")).unwrap());
+            let command =
+                NewCommand::from_command(&enroll(student), None, AppendId::new(format!("req-{student}")).unwrap());
             store.submit(&context, &command.unwrap()).await.unwrap();
         }
         let lease = Duration::from_secs(30);

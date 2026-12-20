@@ -31,6 +31,21 @@ impl Statement {
         format!("${}::text", self.binds.len())
     }
 
+    /// Binds `value` as [`text`](Self::text) does, or returns a null of type `text` for `None`.
+    pub(crate) fn optional_text(&mut self, value: Option<&str>) -> String {
+        value.map_or_else(|| "NULL::text".to_owned(), |value| self.text(value))
+    }
+
+    /// Returns the condition that `column` holds `value`, or is null for `None`.
+    ///
+    /// Unlike `IS NOT DISTINCT FROM`, both forms can use an index.
+    pub(crate) fn is(&mut self, column: &str, value: Option<&str>) -> String {
+        value.map_or_else(
+            || format!("{column} IS NULL"),
+            |value| format!("{column} = {}", self.text(value)),
+        )
+    }
+
     /// Binds `value` and returns its placeholder, cast to `bigint`.
     pub(crate) fn integer(&mut self, value: i64) -> String {
         self.binds.push(Bind::Integer(value));

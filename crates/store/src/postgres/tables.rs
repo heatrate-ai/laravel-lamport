@@ -89,7 +89,7 @@ pub struct ContextTables {
     pub append_receipts: TableName,
     /// One row: the position the next event gets, locked by each append.
     pub head: TableName,
-    /// The inbox of durable commands, one row per idempotency key.
+    /// The inbox of durable commands, one row per actor and idempotency key.
     pub commands: TableName,
     /// The durable commands that kept failing, one row per command.
     pub dead_letters: TableName,
@@ -217,12 +217,14 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
-        // The inbox of durable commands: one row per idempotency key, claimed by a lease
-        // (`locked_until`) and fenced on `claims`, which a retry never resets.
+        // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
+        // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
+        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`, so PostgreSQL 15.
         format!(
             r#"CREATE TABLE "{commands}" (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                idempotency_key text NOT NULL UNIQUE,
+                actor text,
+                idempotency_key text NOT NULL,
                 name text NOT NULL,
                 payload json NOT NULL,
                 status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
@@ -233,7 +235,8 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 last_error text,
                 result json,
                 created_at timestamptz NOT NULL,
-                updated_at timestamptz NOT NULL
+                updated_at timestamptz NOT NULL,
+                UNIQUE NULLS NOT DISTINCT (actor, idempotency_key)
             )"#
         ),
         // What a claim scans: the pending commands, in the order they become available.

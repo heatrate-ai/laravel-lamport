@@ -158,6 +158,7 @@ mod slow {
             columns("lamport_commands").await,
             [
                 "id",
+                "actor",
                 "idempotency_key",
                 "name",
                 "payload",
@@ -202,24 +203,27 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
-    async fn the_inbox_takes_each_idempotency_key_once_and_known_statuses_only(_app: Application) {
-        let insert = |key: &str, status: &str| {
+    async fn the_inbox_takes_each_actors_idempotency_key_once_and_known_statuses_only(_app: Application) {
+        let insert = |actor: &str, key: &str, status: &str| {
             format!(
-                "INSERT INTO lamport_commands (idempotency_key, name, payload, status, available_at, \
-                 created_at, updated_at) VALUES ('{key}', 'Subscribe', '{{}}', '{status}', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z')"
+                "INSERT INTO lamport_commands (actor, idempotency_key, name, payload, status, available_at, \
+                 created_at, updated_at) VALUES ({actor}, '{key}', 'Subscribe', '{{}}', '{status}', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z', '2026-12-13T00:00:00Z')"
             )
         };
         let run =
             async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
 
-        run(insert("req-1", "pending")).await.unwrap();
-        let repeated = run(insert("req-1", "pending")).await.unwrap_err().to_string();
-        let unknown = run(insert("req-2", "running")).await.unwrap_err().to_string();
+        for actor in ["'7'", "'8'", "NULL"] {
+            run(insert(actor, "req-1", "pending")).await.unwrap();
+            let repeated = run(insert(actor, "req-1", "pending")).await.unwrap_err().to_string();
 
-        assert!(
-            repeated.contains("violates unique constraint"),
-            "a repeated key is a unique violation: {repeated}"
-        );
+            assert!(
+                repeated.contains("violates unique constraint"),
+                "a key {actor} repeats is a unique violation: {repeated}"
+            );
+        }
+        let unknown = run(insert("NULL", "req-2", "running")).await.unwrap_err().to_string();
+
         assert!(
             unknown.contains("violates check constraint"),
             "an unknown status is a check violation: {unknown}"

@@ -45,6 +45,7 @@ async fn the_fake_sees_what_the_application_submitted(app: Application) {
         lamport.submitted(),
         [SubmittedCommand {
             id: CommandId::new(1),
+            actor: None,
             key: AppendId::new("req-1").unwrap(),
             name: CommandName::new("Enroll").unwrap(),
             payload: Payload::from_json(r#"{"course":"c1","student":"ada"}"#).unwrap(),

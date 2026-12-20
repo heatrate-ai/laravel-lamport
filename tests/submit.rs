@@ -152,6 +152,7 @@ pub fn in_memory() -> Application {
 pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(store: &lamport::Store) {
     let context = lamport::ContextName::default();
     let command = |payload: &str| lamport::NewCommand {
+        actor: None,
         key: lamport::AppendId::new("req-1").unwrap(),
         name: lamport::CommandName::new("Tally").unwrap(),
         payload: lamport::Payload::from_json(payload).unwrap(),
@@ -172,6 +173,38 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
 #[laravel::test(app = in_memory)]
 async fn a_memory_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(app: Application) {
     a_repeat_is_the_same_command_when_its_payload_is_the_same_json_value(&*app.resolve::<lamport::Store>().await).await;
+}
+
+/// Checks that a key is its actor's own: the same command under the same key is another request
+/// when another actor sends it, and the anonymous requests share one scope.
+pub async fn a_key_belongs_to_the_actor_who_sent_it(store: &lamport::Store) {
+    let context = lamport::ContextName::default();
+    let submit = async |actor: Option<&str>, student: &str| {
+        let actor = actor.map(|actor| lamport::Actor::new(actor).unwrap());
+        let key = lamport::AppendId::new("req-1").unwrap();
+        let command = lamport::NewCommand::from_command(&enroll(student), actor, key).unwrap();
+        store.submit(&context, &command).await
+    };
+    let mut ids = Vec::new();
+
+    for actor in [Some("7"), Some("8"), None] {
+        let first = submit(actor, "ada").await.unwrap();
+        let again = submit(actor, "ada").await.unwrap();
+        let other = submit(actor, "grace").await;
+
+        assert!(!first.deduplicated, "{actor:?} was answered from another actor's key");
+        assert_eq!((again.id, again.deduplicated), (first.id, true), "{actor:?}");
+        assert!(matches!(other, Err(Error::Invalid(_))), "{actor:?}: {other:?}");
+        ids.push(first.id);
+    }
+
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "each actor has a command of their own");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_key_belongs_to_the_actor_who_sent_it(app: Application) {
+    a_key_belongs_to_the_actor_who_sent_it(&*app.resolve::<lamport::Store>().await).await;
 }
 
 #[test]
@@ -258,6 +291,11 @@ pub mod slow {
             &*app.resolve::<lamport::Store>().await,
         )
         .await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn a_key_belongs_to_the_actor_who_sent_it(app: Application) {
+        super::a_key_belongs_to_the_actor_who_sent_it(&*app.resolve::<lamport::Store>().await).await;
     }
 
     /// The inbox's rows in `table`: key, name, payload, status, and attempts, by id.
@@ -364,8 +402,10 @@ pub mod slow {
     }
 
     #[laravel::test(app = crate::support::committing)]
-    async fn of_twenty_submissions_racing_on_one_key_exactly_one_stores_the_command_a_hundred_times(app: Application) {
-        use lamport::{AppendId, ContextName, ContextTables, NewCommand, Store};
+    async fn of_twenty_submissions_racing_on_one_key_exactly_one_an_actor_stores_the_command_a_hundred_times(
+        app: Application,
+    ) {
+        use lamport::{Actor, AppendId, ContextName, ContextTables, NewCommand, Store};
 
         use crate::support::committed::{COMMITTED, committed_database, drop_tables};
 
@@ -385,27 +425,33 @@ pub mod slow {
         let store = Store::postgres([(context.clone(), tables.clone())]).unwrap();
 
         for round in 0..100 {
-            let command =
-                NewCommand::from_command(&enroll("ada"), AppendId::new(format!("req-{round}")).unwrap()).unwrap();
+            // The same command under the same key, from a user and from anonymous requests.
+            let commands = [Some(Actor::new("7").unwrap()), None].map(|actor| {
+                let key = AppendId::new(format!("req-{round}")).unwrap();
+                NewCommand::from_command(&enroll("ada"), actor, key).unwrap()
+            });
             let submitters: Vec<_> = (0..20)
-                .map(|_| {
-                    let (store, context, command) = (store.clone(), context.clone(), command.clone());
+                .map(|submitter| {
+                    let (store, context, command) = (store.clone(), context.clone(), commands[submitter % 2].clone());
                     laravel::task::spawn(async move { store.submit(&context, &command).await })
                 })
                 .collect();
 
-            let mut answers = Vec::new();
-            for submitter in submitters {
-                answers.push(submitter.await.unwrap().unwrap());
+            let mut answers = [Vec::new(), Vec::new()];
+            for (index, submitter) in submitters.into_iter().enumerate() {
+                answers[index % 2].push(submitter.await.unwrap().unwrap());
             }
-            let stored = answers.iter().filter(|answer| !answer.deduplicated).count();
-            assert_eq!(stored, 1, "round {round}: {answers:?}");
-            assert!(
-                answers
-                    .iter()
-                    .all(|answer| answer.id == answers[0].id && answer.status == CommandStatus::Pending),
-                "round {round}: {answers:?}"
-            );
+            for answers in &answers {
+                let stored = answers.iter().filter(|answer| !answer.deduplicated).count();
+                assert_eq!(stored, 1, "round {round}: {answers:?}");
+                assert!(
+                    answers
+                        .iter()
+                        .all(|answer| answer.id == answers[0].id && answer.status == CommandStatus::Pending),
+                    "round {round}: {answers:?}"
+                );
+            }
+            assert_ne!(answers[0][0].id, answers[1][0].id, "round {round}");
         }
 
         drop_tables(&tables).await;

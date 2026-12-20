@@ -224,12 +224,12 @@ impl MemoryEngine {
         Ok(decision.appended())
     }
 
-    /// Submits `command` to the inbox of `context`, once per idempotency key, available at
-    /// `now`.
+    /// Submits `command` to the inbox of `context`, once per actor and idempotency key,
+    /// available at `now`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the key was submitted before for
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the actor submitted the key before for
     /// another command.
     pub fn submit(&self, context: &ContextName, command: &NewCommand, now: SystemTime) -> Result<Submitted> {
         self.inbox(context, |inbox| inbox.submit(command, now))

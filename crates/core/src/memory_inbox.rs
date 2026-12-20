@@ -12,12 +12,13 @@
 use std::time::{Duration, SystemTime};
 
 use crate::inbox::{Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
-use crate::{AppendId, CommandName, Error, Payload, Result};
+use crate::{Actor, AppendId, CommandName, Error, Payload, Result};
 
 /// One command in the inbox.
 #[derive(Debug)]
 struct Row {
     id: CommandId,
+    actor: Option<Actor>,
     key: AppendId,
     name: CommandName,
     payload: Payload,
@@ -45,13 +46,17 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
-    /// Submits `command` once per idempotency key, available at `now`.
+    /// Submits `command` once per actor and idempotency key, available at `now`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] if the key was submitted before for another command.
+    /// Returns [`Error::Invalid`] if its actor submitted the key before for another command.
     pub(crate) fn submit(&mut self, command: &NewCommand, now: SystemTime) -> Result<Submitted> {
-        if let Some(earlier) = self.commands.iter().find(|row| row.key == command.key) {
+        let earlier = self
+            .commands
+            .iter()
+            .find(|row| row.actor == command.actor && row.key == command.key);
+        if let Some(earlier) = earlier {
             if earlier.name != command.name || !same_json(&earlier.payload, &command.payload) {
                 return Err(Error::Invalid(format!(
                     "the idempotency key {} was submitted before for another command",
@@ -67,6 +72,7 @@ impl Inbox {
         let id = CommandId::new(i64::try_from(self.commands.len()).unwrap_or(i64::MAX).saturating_add(1));
         self.commands.push(Row {
             id,
+            actor: command.actor.clone(),
             key: command.key.clone(),
             name: command.name.clone(),
             payload: command.payload.clone(),
@@ -205,6 +211,7 @@ impl Inbox {
             .iter()
             .map(|row| SubmittedCommand {
                 id: row.id,
+                actor: row.actor.clone(),
                 key: row.key.clone(),
                 name: row.name.clone(),
                 payload: row.payload.clone(),

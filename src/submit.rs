@@ -1,4 +1,4 @@
-//! `lamport::submit`: puts a durable command in the application's inbox, once per key.
+//! `lamport::submit`: puts a durable command in the application's inbox, once per actor and key.
 
 use std::fmt;
 use std::pin::Pin;
@@ -14,9 +14,13 @@ use crate::execute::{Running, running};
 /// The inbox keeps one command per key. The first submission stores the command as pending, for
 /// a worker to run later; a repeat under the same key, such as a client's retry, stores nothing
 /// and is answered with the first's identifier and current status,
-/// [`deduplicated`](Submitted::deduplicated). Name another context with
-/// [`context`](Submission::context). The command type must be registered with `add_command`, so
-/// that a worker can run it.
+/// [`deduplicated`](Submitted::deduplicated).
+///
+/// A key belongs to the [`actor`](crate::actor()) who sends it, so no user is answered from
+/// another's command. Anonymous requests share their keys, so ask guests for random ones.
+///
+/// Name another context with [`context`](Submission::context). The command type must be registered
+/// with `add_command`, so that a worker can run it.
 ///
 /// `?` turns a [`SubmitError`] into a [`laravel::Error`] with an HTTP status: `422` for an
 /// invalid key, or one submitted before for another command, and `500` otherwise.
@@ -89,7 +93,7 @@ where
                     std::any::type_name::<C>()
                 ))));
             }
-            let command = NewCommand::from_command(&self.command, key).map_err(SubmitError::Failed)?;
+            let command = NewCommand::from_command(&self.command, crate::actor(), key).map_err(SubmitError::Failed)?;
             store.submit(&context, &command).await.map_err(|error| match error {
                 Error::Invalid(_) => SubmitError::Invalid(error),
                 error => SubmitError::Failed(error),

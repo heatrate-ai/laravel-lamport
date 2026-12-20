@@ -16,6 +16,7 @@ const ENROLL: &str = r#"{"course":"c1","student":"ada"}"#;
 async fn waiting(app: &Application, name: &str, payload: &str) {
     let store = app.resolve::<Store>().await;
     let row = NewCommand {
+        actor: None,
         key: AppendId::new("req-1").unwrap(),
         name: CommandName::new(name).unwrap(),
         payload: Payload::from_json(payload).unwrap(),
@@ -28,14 +29,17 @@ fn a_command_is_written_byte_for_byte_as_before() {
     let key = || AppendId::new("req-1").unwrap();
 
     assert_eq!(
-        NewCommand::from_command(&enroll("ada"), key())
+        NewCommand::from_command(&enroll("ada"), None, key())
             .unwrap()
             .payload
             .as_json(),
         ENROLL
     );
     assert_eq!(
-        NewCommand::from_command(&Refuse, key()).unwrap().payload.as_json(),
+        NewCommand::from_command(&Refuse, None, key())
+            .unwrap()
+            .payload
+            .as_json(),
         "null"
     );
 }

@@ -211,16 +211,16 @@ impl Store {
         }
     }
 
-    /// Submits a durable command to the inbox of `context`, once per idempotency key.
+    /// Submits a durable command to the inbox of `context`, once per actor and idempotency key.
     ///
-    /// The first submission under a key stores the command as pending, available now by
-    /// Laravel's clock. A later one under the same key stores nothing and is answered with the
-    /// first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
+    /// An actor's first submission under a key stores the command as pending, available now by
+    /// Laravel's clock. A later one of theirs under the same key stores nothing and is answered
+    /// with the first's identifier and current status, [`deduplicated`](Submitted::deduplicated).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the key was submitted before
-    /// for another command (another name, or a payload of another JSON value),
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if the actor submitted the key
+    /// before for another command (another name, or a payload of another JSON value),
     /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
     ///
     /// # Panics

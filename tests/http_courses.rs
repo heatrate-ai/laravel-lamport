@@ -47,7 +47,8 @@ on_both_stores!(
     a_student_subscribes_only_themselves,
     a_subscription_with_an_idempotency_key_is_accepted_then_carried_out_once,
     a_durable_subscription_the_course_refuses_ends_rejected,
-    an_idempotency_key_names_one_subscription,
+    an_idempotency_key_names_one_subscription_of_a_student,
+    students_who_send_the_same_idempotency_key_each_get_their_own_subscription,
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
@@ -256,18 +257,41 @@ async fn a_durable_subscription_the_course_refuses_ends_rejected(app: Applicatio
     assert_eq!(students(&app, "rust-101").await, ["ada"]);
 }
 
-async fn an_idempotency_key_names_one_subscription(app: Application) {
-    define(&app, "rust-101", 2).await.assert_created();
+async fn an_idempotency_key_names_one_subscription_of_a_student(app: Application) {
+    for course in ["rust-101", "go-101"] {
+        define(&app, course, 2).await.assert_created();
+    }
     subscribe_durably(&app, "rust-101", "ada", "req-1")
         .await
         .assert_accepted();
 
-    subscribe_durably(&app, "rust-101", "grace", "req-1")
+    subscribe_durably(&app, "go-101", "ada", "req-1")
         .await
         .assert_status(422)
         .assert_json(json!({
             "message": "invalid input: the idempotency key req-1 was submitted before for another command"
         }));
+}
+
+async fn students_who_send_the_same_idempotency_key_each_get_their_own_subscription(app: Application) {
+    define(&app, "rust-101", 2).await.assert_created();
+    let mut commands = Vec::new();
+
+    for student in ["ada", "grace"] {
+        let accepted = subscribe_durably(&app, "rust-101", student, "req-1").await;
+        accepted.assert_accepted().assert_json_path("status", "pending");
+        commands.push(accepted.json()["command"].clone());
+    }
+    work(&app).await;
+
+    assert_ne!(commands[0], commands[1]);
+    for (student, command) in ["ada", "grace"].into_iter().zip(&commands) {
+        subscribe_durably(&app, "rust-101", student, "req-1")
+            .await
+            .assert_accepted()
+            .assert_json(json!({ "command": command, "status": "done" }));
+    }
+    assert_eq!(students(&app, "rust-101").await, ["ada", "grace"]);
 }
 
 /// Sends five students after a course's one seat at once, and returns the statuses in order.
