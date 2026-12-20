@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
-use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result};
+use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, TraceContext};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,6 +94,8 @@ pub struct NewCommand {
     pub correlation: Option<CorrelationId>,
     /// The values the request's log lines carry, which those of the command's attempts carry too.
     pub log_context: Map<String, Value>,
+    /// The trace the command is submitted in, which its attempts continue.
+    pub trace: Option<TraceContext>,
 }
 
 impl NewCommand {
@@ -112,6 +114,7 @@ impl NewCommand {
             payload: command.encode()?,
             correlation: None,
             log_context: Map::new(),
+            trace: None,
         })
     }
 }
@@ -210,6 +213,8 @@ pub struct Claimed {
     pub correlation: Option<CorrelationId>,
     /// The values that request's log lines carried.
     pub log_context: Map<String, Value>,
+    /// The trace the command was submitted in.
+    pub trace: Option<TraceContext>,
     /// The attempt this claim is, counting from 1.
     pub attempts: u32,
     /// The command's claims so far, this one included; unlike `attempts`, a retry never resets it.

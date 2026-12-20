@@ -129,6 +129,7 @@ mod slow {
                 payload: Payload::from_json(r#"{"course":"c1","student":"ada"}"#).unwrap(),
                 correlation: None,
                 log_context: serde_json::Map::new(),
+                trace: None,
                 attempts: 1,
                 claims: 1,
             })

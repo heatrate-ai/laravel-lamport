@@ -49,7 +49,7 @@ required-features = ["database-postgres"]
 [[test]]
 name = "telemetry"
 path = "tests/suite_telemetry.rs"
-required-features = ["opentelemetry"]
+required-features = ["database-postgres", "opentelemetry"]
 
 [[bench]]
 name = "execute"
@@ -64,8 +64,8 @@ required-features = ["database-postgres"]
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
 database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
-## The OpenTelemetry trace of each event. It turns on the feature of the same name of
-## `laravel-rust`, which exports the traces.
+## The OpenTelemetry trace of each event, which durable commands continue. It turns on the feature
+## of the same name of `laravel-rust`, which exports the traces.
 opentelemetry = ["lamport_commands/opentelemetry", "laravel/opentelemetry"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = ["dep:futures-util"]
@@ -91,6 +91,7 @@ criterion.workspace = true
 laravel = { workspace = true, features = ["database-postgres"] }
 fail = { workspace = true, features = ["failpoints"] }
 metrics-util.workspace = true
+opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "opentelemetry", "testing"] }
 proptest.workspace = true

@@ -100,6 +100,7 @@ where
             let command = NewCommand {
                 correlation: crate::actor::correlation(),
                 log_context: laravel::context::all(),
+                trace: lamport_commands::current_trace(),
                 ..NewCommand::from_command(&self.command, crate::actor(), key).map_err(SubmitError::Failed)?
             };
             store.submit(&context, &command).await.map_err(|error| match error {

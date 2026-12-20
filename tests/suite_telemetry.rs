@@ -1,4 +1,4 @@
-//! OpenTelemetry: the trace an event records is the one Laravel exports its request under.
+//! OpenTelemetry: the traces Laravel exports of commands, and the trace their events record.
 //!
 //! Each test installs the process's logger, so each needs a process of its own, as nextest gives it.
 #![allow(
@@ -9,4 +9,6 @@
 
 #[allow(dead_code, reason = "each suite uses some of the shared commands")]
 mod courses;
+#[allow(dead_code, reason = "each suite uses some of the shared helpers")]
+mod support;
 mod traces;

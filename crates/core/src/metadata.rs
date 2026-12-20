@@ -87,3 +87,14 @@ impl fmt::Display for TraceParent {
         f.write_str(&self.0)
     }
 }
+
+/// The trace a durable command was submitted in, which each of its attempts continues.
+///
+/// It has the fields of W3C Trace Context that a queued job of Laravel's carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceContext {
+    /// The span the command was submitted in.
+    pub parent: TraceParent,
+    /// The W3C `tracestate`: what the tracing vendors add to the trace, if they do.
+    pub state: Option<String>,
+}

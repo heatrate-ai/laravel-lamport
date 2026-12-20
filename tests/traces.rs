@@ -1,8 +1,18 @@
 //! The trace each event records, as Laravel exports it.
 
-use lamport::{Append, ContextName, Events, LamportServiceProvider, Position, Store, TraceParent};
-use laravel::foundation::{ApplicationBuilder, LogGuard};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use lamport::config::Lamport;
+use lamport::{
+    Append, ContextName, Criterion, Decider, Error, Events, LamportServiceProvider, Position, RegistersCommands, Store,
+    StoredEvent, TraceParent,
+};
+use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use opentelemetry::Value;
+use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 
 use crate::courses::{defined, subscribe};
@@ -12,41 +22,107 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 /// The client's span, which sends the request.
 const CALLER: &str = "00f067aa0ba902b7";
 
+/// What the process's application exported; nextest gives each test a process of its own.
+static EXPORTED: LazyLock<InMemorySpanExporter> = LazyLock::new(InMemorySpanExporter::default);
+
+/// The note of the [`Wait`] whose first attempt fails.
+const FAILS_ONCE: &str = "secret: fails once";
+/// The note of the [`Wait`] that is refused.
+const REFUSED: &str = "secret: refused";
+
+/// Puts a student on the waiting list, durably, as its note says.
+#[derive(lamport::Command)]
+struct Wait {
+    note: String,
+}
+
+impl Decider for Wait {
+    const NAME: &'static str = "Wait";
+    type State = ();
+    type Rejection = String;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        static FAILED: AtomicBool = AtomicBool::new(false);
+        if self.note == FAILS_ONCE && !FAILED.swap(true, Ordering::Relaxed) {
+            return Err(Error::Invalid(format!("no course matches `{}`", self.note)));
+        }
+        Ok(Vec::new())
+    }
+
+    fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+        Ok(())
+    }
+
+    fn decide(&self, (): &()) -> Result<Events, String> {
+        if self.note == REFUSED {
+            return Err(format!("the list is closed to `{}`", self.note));
+        }
+        Ok(Events::one(&defined("c1", 5)))
+    }
+}
+
 /// Subscribes `s1` to the course.
 async fn subscribing() -> laravel::Result<StatusCode> {
     lamport::execute(subscribe("s1")).await?;
     Ok(StatusCode::CREATED)
 }
 
-/// Returns an application with a route that runs a command, keeping events in memory.
-fn configure() -> ApplicationBuilder {
-    Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("LAMPORT_STORE", "memory")
+/// Submits the durable command `Wait` with the body as its note.
+async fn waiting(note: String) -> laravel::Result<StatusCode> {
+    lamport::submit(Wait { note }, "key-1").await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Adds Lamport to `builder`, with a route that runs a command, one that submits a durable one, and
+/// the context `billing`, whose tables the test migrations create.
+fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder
         .with_providers(|providers| {
             providers.add(LamportServiceProvider);
+        })
+        .with_services(|app| {
+            app.lamport_commands().add_command::<Wait>();
+        })
+        .with_config(|config, env| {
+            config.section_mut::<Lamport>().add_context(env, "billing");
         })
         .with_routing(|routing, _| {
             routing.api(|route| {
                 route.post("/subscribe", subscribing);
+                route.post("/wait", waiting);
             });
         })
 }
 
-/// Returns the application with Laravel exporting its traces, what it exports, and the guard whose
-/// drop ends the export and empties the exporter.
-fn exporting() -> (Application, InMemorySpanExporter, LogGuard) {
-    let exporter = InMemorySpanExporter::default();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
-    let app = configure()
+/// Has Laravel export the traces of `builder`'s application to [`EXPORTED`].
+fn exporting(builder: ApplicationBuilder) -> Application {
+    builder
         .with_logging(move |logging, _| {
-            logging.tracer_provider(provider);
+            let provider = SdkTracerProvider::builder().with_simple_exporter(EXPORTED.clone());
+            logging.tracer_provider(provider.build());
         })
-        .create();
-    let logs = app.init_logging().expect("the logger installs");
-    (app, exporter, logs)
+        .create()
+}
+
+/// Returns a builder of an application that keeps events in memory.
+fn memory() -> ApplicationBuilder {
+    let builder = Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"));
+    installed(builder).with_env("LAMPORT_STORE", "memory")
+}
+
+/// Returns an application on the memory engine, with Laravel exporting its traces.
+fn in_memory() -> Application {
+    exporting(memory())
+}
+
+/// Returns an application on the memory engine, with Laravel exporting no traces.
+fn untraced() -> Application {
+    memory().create()
+}
+
+/// Returns every span exported so far.
+fn exported() -> Vec<SpanData> {
+    EXPORTED.get_finished_spans().unwrap()
 }
 
 /// Sends the request, part of the client's trace if it has `traceparent`, and returns the trace
@@ -83,13 +159,13 @@ fn named<'a>(spans: &'a [SpanData], name: &str) -> Vec<&'a SpanData> {
     spans.iter().filter(|span| span.name == name).collect()
 }
 
-#[tokio::test]
-async fn an_event_records_the_span_that_appended_it_in_the_trace_of_its_request() {
-    let (app, exporter, _logs) = exporting();
+#[laravel::test(app = in_memory)]
+async fn an_event_records_the_span_that_appended_it_in_the_trace_of_its_request(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
 
     let recorded = trace_of_a_request(&app, None).await;
 
-    let spans = exporter.get_finished_spans().unwrap();
+    let spans = exported();
     let [command] = named(&spans, "lamport.execute")[..] else {
         panic!("expected one span of the command: {spans:#?}");
     };
@@ -100,13 +176,13 @@ async fn an_event_records_the_span_that_appended_it_in_the_trace_of_its_request(
     assert_eq!(command.span_context.trace_id(), request.span_context.trace_id());
 }
 
-#[tokio::test]
-async fn an_event_records_the_trace_the_client_sent() {
-    let (app, exporter, _logs) = exporting();
+#[laravel::test(app = in_memory)]
+async fn an_event_records_the_trace_the_client_sent(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
 
     let recorded = trace_of_a_request(&app, Some(&format!("00-{TRACE}-{CALLER}-01"))).await;
 
-    let spans = exporter.get_finished_spans().unwrap();
+    let spans = exported();
     let [command] = named(&spans, "lamport.execute")[..] else {
         panic!("expected one span of the command: {spans:#?}");
     };
@@ -115,28 +191,174 @@ async fn an_event_records_the_trace_the_client_sent() {
 }
 
 /// The client's tool did not keep the trace, so Laravel exports none of it.
-#[tokio::test]
-async fn an_event_records_a_trace_that_is_not_sampled() {
-    let (app, exporter, _logs) = exporting();
+#[laravel::test(app = in_memory)]
+async fn an_event_records_a_trace_that_is_not_sampled(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
 
     let recorded = trace_of_a_request(&app, Some(&format!("00-{TRACE}-{CALLER}-00"))).await;
 
     let recorded = recorded.expect("a trace").to_string();
     assert!(recorded.starts_with(&format!("00-{TRACE}-")), "{recorded}");
     assert!(recorded.ends_with("-00"), "{recorded}");
-    let spans = exporter.get_finished_spans().unwrap();
+    let spans = exported();
     let of_the_client = spans
         .iter()
         .filter(|span| span.span_context.trace_id().to_string() == TRACE);
     assert_eq!(of_the_client.count(), 0);
 }
 
-#[tokio::test]
-async fn an_event_has_no_trace_while_laravel_exports_none() {
-    let app = configure().create();
+#[laravel::test(app = untraced)]
+async fn an_event_has_no_trace_while_laravel_exports_none(app: Application) {
     let _logs = app.init_logging().expect("the logger installs");
 
     let recorded = trace_of_a_request(&app, Some(&format!("00-{TRACE}-{CALLER}-01"))).await;
 
     assert_eq!(recorded, None);
+}
+
+/// Returns what `span` exports as its attribute `key`.
+fn attribute(span: &SpanData, key: &str) -> Option<Value> {
+    let found = span.attributes.iter().find(|attribute| attribute.key.as_str() == key);
+    found.map(|attribute| attribute.value.clone())
+}
+
+/// Submits `Wait` with `note` in a request of the client's trace.
+async fn wait(app: &Application, note: &str) {
+    app.post("/api/wait")
+        .header("traceparent", format!("00-{TRACE}-{CALLER}-01"))
+        .header("tracestate", "vendor=abc")
+        .body(note.to_owned())
+        .await
+        .assert_status(202);
+}
+
+/// Runs one attempt, as a worker does: outside the request, and in no trace.
+async fn attempt(app: &Application) {
+    app.scope(async || lamport::work().await.unwrap().expect("a command to work"))
+        .await;
+}
+
+/// A durable command's attempts are spans beneath the request that submitted it, however long
+/// after it a worker runs them, and its event records the attempt that appended it.
+async fn each_attempt_continues_the_trace_of_the_request_that_submitted_its_command(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>().unwrap());
+
+    wait(&app, FAILS_ONCE).await;
+    attempt(&app).await;
+    app.travel_to("2026-12-14T09:00:10Z".parse::<Timestamp>().unwrap());
+    attempt(&app).await;
+
+    let spans = exported();
+    let [request] = named(&spans, "POST /api/wait")[..] else {
+        panic!("expected one span of the request: {spans:#?}");
+    };
+    let [failed, done] = named(&spans, "Wait")[..] else {
+        panic!("expected two spans named after the command: {spans:#?}");
+    };
+    for attempt in [failed, done] {
+        assert_eq!(attempt.span_context.trace_id().to_string(), TRACE);
+        assert_eq!(attempt.parent_span_id, request.span_context.span_id());
+        assert_eq!(attempt.span_context.trace_state().header(), "vendor=abc");
+    }
+    let store = app.resolve::<Store>().await;
+    let read = store.read(&ContextName::default(), &[], Position::ZERO, None).await;
+    let events = read.unwrap().events;
+    let [event] = events.as_slice() else {
+        panic!("expected one event: {events:?}");
+    };
+    let executed = named(&spans, "lamport.execute");
+    let last = executed.last().expect("the command ran");
+    assert_eq!(last.span_context.trace_id().to_string(), TRACE);
+    assert_eq!(event.metadata.trace, Some(parent(last)));
+}
+
+/// An attempt's span says what Laravel's span of a job says, and that the attempt failed, but
+/// nothing of the command's payload, which the error quotes.
+async fn an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_payload(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>().unwrap());
+
+    wait(&app, FAILS_ONCE).await;
+    attempt(&app).await;
+    app.travel_to("2026-12-14T09:00:10Z".parse::<Timestamp>().unwrap());
+    attempt(&app).await;
+
+    let spans = exported();
+    let [failed, done] = named(&spans, "Wait")[..] else {
+        panic!("expected two spans named after the command: {spans:#?}");
+    };
+    for (span, attempt) in [(failed, "1"), (done, "2")] {
+        assert_eq!(span.span_kind, SpanKind::Consumer);
+        for (key, value) in [
+            ("attempt", Value::from(attempt)),
+            ("messaging.system", Value::from("lamport")),
+            ("messaging.operation.name", Value::from("process")),
+            ("messaging.operation.type", Value::from("process")),
+            ("messaging.destination.name", Value::from("lamport")),
+            ("messaging.message.id", Value::from("1")),
+        ] {
+            assert_eq!(attribute(span, key), Some(value), "{key}");
+        }
+    }
+    assert_eq!(failed.status, Status::error(""));
+    assert_eq!(attribute(failed, "error.type"), Some(Value::from("invalid")));
+    assert_eq!(done.status, Status::Unset);
+    assert_eq!(attribute(done, "error.type"), None);
+    assert!(!format!("{spans:?}").contains("secret"), "{spans:#?}");
+}
+
+/// The command ran and said no, as a request answered with a `422` does, which fails no span.
+async fn a_refused_command_does_not_fail_its_span(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+
+    wait(&app, REFUSED).await;
+    attempt(&app).await;
+
+    let spans = exported();
+    let [refused] = named(&spans, "Wait")[..] else {
+        panic!("expected one span named after the command: {spans:#?}");
+    };
+    assert_eq!(refused.status, Status::Unset);
+    assert!(!format!("{spans:?}").contains("secret"), "{spans:#?}");
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_attempt_continues_the_trace_of_the_request_that_submitted_its_command(app: Application) {
+    each_attempt_continues_the_trace_of_the_request_that_submitted_its_command(app).await;
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_payload(app: Application) {
+    an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_payload(app).await;
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_memory_command_refused_does_not_fail_its_span(app: Application) {
+    a_refused_command_does_not_fail_its_span(app).await;
+}
+
+mod slow {
+    use laravel::testing::prelude::*;
+
+    use crate::support::configure;
+
+    fn on_postgres() -> Application {
+        super::exporting(super::installed(configure()))
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn each_attempt_continues_the_trace_of_the_request_that_submitted_its_command(app: Application) {
+        super::each_attempt_continues_the_trace_of_the_request_that_submitted_its_command(app).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_payload(app: Application) {
+        super::an_attempts_span_says_what_a_jobs_does_and_why_it_failed_without_the_payload(app).await;
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn a_refused_command_does_not_fail_its_span(app: Application) {
+        super::a_refused_command_does_not_fail_its_span(app).await;
+    }
 }

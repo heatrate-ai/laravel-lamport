@@ -22,6 +22,7 @@ async fn waiting(app: &Application, name: &str, payload: &str) {
         payload: Payload::from_json(payload).unwrap(),
         correlation: None,
         log_context: serde_json::Map::new(),
+        trace: None,
     };
     store.submit(&ContextName::default(), &row).await.unwrap();
 }

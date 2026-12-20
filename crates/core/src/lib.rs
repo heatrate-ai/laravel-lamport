@@ -45,7 +45,7 @@ pub use inbox::{
     Attempted, Claimed, Command, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
 };
 pub use memory::{MemoryEngine, Selection};
-pub use metadata::{Causation, Metadata, TraceParent};
+pub use metadata::{Causation, Metadata, TraceContext, TraceParent};
 pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };

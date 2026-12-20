@@ -159,6 +159,7 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
         payload: lamport::Payload::from_json(payload).unwrap(),
         correlation: None,
         log_context: serde_json::Map::new(),
+        trace: None,
     };
     let first = store.submit(&context, &command(r#"{"ada":1,"bob":2}"#)).await.unwrap();
 

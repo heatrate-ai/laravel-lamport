@@ -183,6 +183,8 @@ mod slow {
                 "payload",
                 "correlation",
                 "log_context",
+                "trace",
+                "trace_state",
                 "status",
                 "attempts",
                 "claims",
