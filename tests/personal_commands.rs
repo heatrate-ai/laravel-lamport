@@ -2,8 +2,8 @@
 //! it, and a command whose subject was erased before it ran settles as dead.
 
 use lamport::{
-    CommandStatus, ContextName, Criterion, Decider, EventName, Events, NewCommand, Personal, Position,
-    RegistersCommands, Store, StoredEvent, Tag,
+    Append, Attempted, CommandStatus, ContextName, Criterion, Decider, EventName, Events, NewCommand, Personal,
+    Position, RegistersCommands, Store, StoredEvent, Tag,
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -133,6 +133,38 @@ pub async fn a_command_whose_subject_was_erased_first_settles_as_dead(app: &Appl
     assert_eq!(registrations(app).await, []);
 }
 
+/// Claims Ada's registration, erases her, and only then runs it, as a worker that is slower than
+/// the erase; returns how the attempt ended.
+async fn erased_while_running(app: &Application) -> Attempted<(), lamport::Error> {
+    let (store, context) = (app.resolve::<Store>().await, ContextName::default());
+    lamport::submit(register("ada"), "req-1").await.unwrap();
+    let lease = std::time::Duration::from_mins(1);
+    let claimed = store.claim(&context, lease).await.unwrap().unwrap();
+    let command: Register = lamport::Command::decode(&claimed.payload).unwrap();
+    lamport::erase(Tag::new("student", "ada").unwrap()).await.unwrap();
+
+    store
+        .complete(&context, &claimed, async || {
+            let append = Append {
+                events: command.decide(&()).unwrap().into_new_events()?,
+                ..Append::default()
+            };
+            store.append(&context, &append).await.map(|_| ())
+        })
+        .await
+        .unwrap()
+}
+
+pub async fn a_command_whose_subject_is_erased_while_it_runs_stores_none_of_their_data(app: &Application) {
+    erased_while_running(app).await;
+
+    let emails = registrations(app).await.into_iter().map(|registered| registered.email);
+    assert_eq!(
+        emails.filter_map(Personal::into_known).collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}
+
 pub async fn a_repeated_submission_must_repeat_its_personal_data(_app: &Application) {
     let first = lamport::submit(register("ada"), "req-1").await.unwrap();
 
@@ -183,8 +215,24 @@ macro_rules! on_both_stores {
 on_both_stores!(
     a_command_runs_with_its_personal_data,
     a_command_whose_subject_was_erased_first_settles_as_dead,
+    a_command_whose_subject_is_erased_while_it_runs_stores_none_of_their_data,
     a_repeated_submission_must_repeat_its_personal_data,
 );
+
+mod rolled_back {
+    mod slow {
+        use lamport::{Attempted, TagKey};
+        use laravel::testing::prelude::*;
+
+        #[laravel::test(app = crate::personal_commands::slow::on_postgres)]
+        async fn an_attempt_whose_subject_was_erased_meanwhile_rolls_back(app: Application) {
+            let ended = crate::personal_commands::erased_while_running(&app).await;
+
+            assert_eq!(ended, Attempted::Erased(TagKey::new("student").unwrap()));
+            assert_eq!(crate::personal_commands::registrations(&app).await, []);
+        }
+    }
+}
 
 mod kept {
     mod slow {

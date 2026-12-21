@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value};
 
 use crate::personal::{PersonalEntry, PersonalField, split};
-use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, Tag, TraceContext};
+use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, Tag, TagKey, TraceContext};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -297,6 +297,9 @@ pub enum Attempted<T, E> {
     /// The attempt succeeded, but its lease ran out and another worker claimed the command
     /// again, so what it wrote was rolled back for that worker's attempt.
     LeaseLost,
+    /// The attempt succeeded, but personal data of the command was erased while it ran, so what it
+    /// wrote was rolled back: it can hold that data. This is the key of the erased subject.
+    Erased(TagKey),
 }
 
 /// How an attempt that did not succeed leaves its command.

@@ -5,8 +5,8 @@ mod slow {
     mod serial {
         use fail::FailScenario;
         use lamport::{
-            ContextName, ContextTables, Criterion, Decider, EventName, Events, LamportServiceProvider, Personal,
-            Position, RegistersCommands, Store, StoredEvent, Tag,
+            CommandStatus, ContextName, ContextTables, Criterion, Decider, Event, EventName, Events,
+            LamportServiceProvider, Personal, PersonalDataErased, Position, RegistersCommands, Store, StoredEvent, Tag,
         };
         use laravel::config::database::ConnectionConfig;
         use laravel::db::{self, AssertSqlSafe};
@@ -28,7 +28,15 @@ mod slow {
             email: Personal<String>,
         }
 
-        /// Registers a student once, durably.
+        /// The events a registration depends on: the student's.
+        fn of(student: &str) -> lamport::Result<Vec<Criterion>> {
+            Ok(vec![Criterion {
+                names: vec![EventName::new("Registered")?],
+                tags: vec![Tag::new("student", student)?],
+            }])
+        }
+
+        /// Registers a student once, durably, with an email the inbox keeps as any other field.
         #[derive(lamport::Command)]
         struct Register {
             student: String,
@@ -41,10 +49,7 @@ mod slow {
             type Rejection = String;
 
             fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
-                Ok(vec![Criterion {
-                    names: vec![EventName::new("Registered")?],
-                    tags: vec![Tag::new("student", &self.student)?],
-                }])
+                of(&self.student)
             }
 
             fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
@@ -55,6 +60,35 @@ mod slow {
                 Ok(Events::one(&Registered {
                     student: self.student.clone(),
                     email: self.email.clone().into(),
+                }))
+            }
+        }
+
+        /// Registers a student once, durably, with an email the inbox keeps as personal data.
+        #[derive(lamport::Command)]
+        struct RegisterPrivately {
+            student: String,
+            #[personal(subject = "student")]
+            email: Personal<String>,
+        }
+
+        impl Decider for RegisterPrivately {
+            const NAME: &'static str = "RegisterPrivately";
+            type State = ();
+            type Rejection = String;
+
+            fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+                of(&self.student)
+            }
+
+            fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+                Ok(())
+            }
+
+            fn decide(&self, (): &()) -> Result<Events, String> {
+                Ok(Events::one(&Registered {
+                    student: self.student.clone(),
+                    email: self.email.clone(),
                 }))
             }
         }
@@ -82,7 +116,9 @@ mod slow {
                     providers.add(LamportServiceProvider);
                 })
                 .with_services(|app| {
-                    app.lamport_commands().add_command::<Register>();
+                    app.lamport_commands()
+                        .add_command::<Register>()
+                        .add_command::<RegisterPrivately>();
                 })
                 .create()
         }
@@ -147,6 +183,53 @@ mod slow {
                 .filter_map(|event| event.decode::<Registered>().unwrap())
                 .filter_map(|registered| registered.email.into_known())
                 .collect()
+        }
+
+        #[laravel::test(app = crashing)]
+        async fn a_command_whose_subject_is_erased_while_it_runs_settles_as_dead(app: Application) {
+            let tables = tables(&app).await;
+            let store = app.resolve::<Store>().await;
+            let register = RegisterPrivately {
+                student: "ada".to_owned(),
+                email: "ada@example.com".to_owned().into(),
+            };
+            lamport::submit(register, "req-1").await.unwrap();
+            let (begin, told) = tokio::sync::oneshot::channel();
+            let working = laravel::task::spawn(async move {
+                told.await.unwrap();
+                lamport::work().context(context()).await
+            });
+
+            // The worker claims the command and waits to read the events, while Ada is erased.
+            db::connection(COMMITTED)
+                .unwrap()
+                .transaction(async |tx| {
+                    tx.query(AssertSqlSafe(format!(r#"LOCK TABLE "{}""#, tables.events)))
+                        .statement()
+                        .await?;
+                    begin.send(()).unwrap();
+                    crate::support::committed::until_waiting_for_a_lock(&context(), || working.is_finished()).await;
+                    lamport::erase(Tag::new("student", "ada")?).await?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let worked = working.await.unwrap().unwrap().unwrap();
+
+            let context = ContextName::new(context()).unwrap();
+            let events = store.read(&context, &[], Position::ZERO, None).await.unwrap().events;
+            let dead = store.dead_letters(&context).await.unwrap();
+            assert_eq!(worked.settled, Some(CommandStatus::Dead));
+            assert_eq!(
+                events.iter().map(|event| event.name.as_str()).collect::<Vec<_>>(),
+                [<PersonalDataErased as Event>::NAME]
+            );
+            assert_eq!(
+                dead.iter().map(|letter| letter.error.as_str()).collect::<Vec<_>>(),
+                ["the personal data of its subject `student` was erased while it ran"]
+            );
+            drop_tables(&tables).await;
+            drop_personal_tables(&tables).await;
         }
 
         #[laravel::test(app = crashing)]

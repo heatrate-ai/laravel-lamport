@@ -144,6 +144,7 @@ fn failure(outcome: &Attempted<Executed, CommandError<String>>) -> Option<&'stat
     match outcome {
         Attempted::Done(_) | Attempted::Failed(CommandError::Rejected(_)) => None,
         Attempted::LeaseLost => Some("lease_lost"),
+        Attempted::Erased(_) => Some("invalid"),
         Attempted::Failed(CommandError::Conflict { .. }) => Some("conflict"),
         Attempted::Failed(CommandError::Invalid(error) | CommandError::Failed(error)) => Some(kind(error)),
     }
@@ -184,14 +185,8 @@ async fn attempt(
         }),
         trace: None,
     };
-    // A command whose subject was erased before it ran can't run as it was submitted.
-    let erased = claimed
-        .payload
-        .erased()
-        .first()
-        .map(|subject| format!("the personal data of its subject `{subject}` was erased before it ran"));
-    let outcome = if let Some(reason) = &erased {
-        Attempted::Failed(CommandError::Failed(Error::Invalid(reason.clone())))
+    let outcome = if let Some(subject) = claimed.payload.erased().first() {
+        Attempted::Erased(subject.clone())
     } else if claimed.attempts > policy.max_attempts {
         Attempted::Failed(CommandError::Failed(Error::Internal(format!(
             "the command used its {} attempts: the last ended with its lease, before it finished",
@@ -212,9 +207,23 @@ async fn attempt(
             }
         }
     };
+    // A command whose subject was erased can't run as it was submitted, now or on another attempt.
+    let (outcome, erased) = match outcome {
+        Attempted::Erased(subject) => {
+            let when = if claimed.payload.erased().is_empty() {
+                "while"
+            } else {
+                "before"
+            };
+            let reason = format!("the personal data of its subject `{subject}` was erased {when} it ran");
+            let failed = CommandError::Failed(Error::Invalid(reason.clone()));
+            (Attempted::Failed(failed), Some(reason))
+        }
+        outcome => (outcome, None),
+    };
     let settled = match &outcome {
         Attempted::Done(_) => Some(CommandStatus::Done),
-        Attempted::LeaseLost => None,
+        Attempted::LeaseLost | Attempted::Erased(_) => None,
         Attempted::Failed(error) => {
             let failure = match erased {
                 Some(reason) => Failure::Dead(reason),

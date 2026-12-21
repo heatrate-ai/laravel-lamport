@@ -138,6 +138,36 @@ pub(super) async fn fetch_apart<'a>(
     Ok(())
 }
 
+/// Returns the key of a subject whose personal data under `reference` was erased, if there is one,
+/// from the personal data's own connection.
+///
+/// # Errors
+///
+/// Returns [`lamport_core::Error::Storage`] if the database fails.
+pub(super) async fn erased_apart(tables: &ContextTables, reference: &str) -> Result<Option<String>> {
+    let Some(name) = tables.personal_apart() else {
+        return Ok(None);
+    };
+    let mut statement = Statement::default();
+    let reference = format!("{}::uuid", statement.text(reference));
+    statement.sql = erased_subject(tables, &reference);
+    statement
+        .on(&laravel::db::connection(name).map_err(storage)?)
+        .use_write_connection()
+        .scalar::<String>()
+        .await
+        .map_err(storage)
+}
+
+/// Returns the query of the key of a subject whose personal data under `reference`, a placeholder
+/// or a column, was erased.
+pub(super) fn erased_subject(tables: &ContextTables, reference: &str) -> String {
+    format!(
+        r#"SELECT p.subject_key FROM "{}" p WHERE p.reference = {reference} AND p.fields IS NULL ORDER BY p.subject_key LIMIT 1"#,
+        tables.personal
+    )
+}
+
 /// Removes a context's personal data written before `before` that no event refers to, and
 /// returns how many rows, one per event and subject.
 ///

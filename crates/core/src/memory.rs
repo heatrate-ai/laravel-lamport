@@ -61,6 +61,11 @@ impl Split {
         }
     }
 
+    /// Returns the subjects whose data was erased.
+    pub(crate) fn erased(&self) -> &[Tag] {
+        &self.erased
+    }
+
     /// Erases the data of `subject`, and returns whether there was any.
     pub(crate) fn erase(&mut self, subject: &Tag) -> bool {
         let before = self.known.len();
@@ -623,6 +628,12 @@ impl MemoryEngine {
     #[must_use]
     pub fn mark_done(&self, context: &ContextName, claimed: &Claimed) -> bool {
         self.inbox(context, |inbox| inbox.done(claimed))
+    }
+
+    /// Returns the subjects whose personal data in the command `claimed` of `context` was erased.
+    #[must_use]
+    pub fn erased(&self, context: &ContextName, claimed: &Claimed) -> Vec<Tag> {
+        self.inbox(context, |inbox| inbox.erased(claimed))
     }
 
     /// Records how a failed attempt at `claimed` of `context` leaves it, at `now`, and returns

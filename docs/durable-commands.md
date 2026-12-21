@@ -218,7 +218,7 @@ How an attempt that fails leaves the command depends on why it failed:
 
 A worker can't tell a passing failure from a lasting one, so every failure but a rejection is retried. With the defaults, a command that keeps failing reaches the dead letters about two and a half minutes after its first attempt.
 
-A command whose last attempt ended with its lease, because its worker stopped, is made dead without running again when it is next claimed. So is one whose personal data was [erased](personal-data.md#durable-commands) while it waited.
+A command whose last attempt ended with its lease, because its worker stopped, is made dead without running again when it is next claimed. So is one whose personal data was [erased](personal-data.md#durable-commands) while it waited or ran.
 
 A rejected or dead command keeps its row in the inbox, so its key stays taken: a repeat of its request answers with its status and doesn't submit it again.
 

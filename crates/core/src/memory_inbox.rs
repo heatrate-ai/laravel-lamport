@@ -250,6 +250,12 @@ impl Inbox {
         u64::try_from(erased).unwrap_or(u64::MAX)
     }
 
+    /// Returns the subjects erased from the command `claimed` claimed.
+    pub(crate) fn erased(&self, claimed: &Claimed) -> Vec<Tag> {
+        let row = self.commands.iter().find(|row| row.id == claimed.id);
+        row.map(|row| row.data.erased().to_vec()).unwrap_or_default()
+    }
+
     fn claimed(&mut self, claimed: &Claimed) -> Option<&mut Row> {
         self.commands.iter_mut().find(|row| row.claimed_by(claimed))
     }

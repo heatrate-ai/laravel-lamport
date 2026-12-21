@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use lamport_core::{
     Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, ContextName, CorrelationId, DeadLetter,
-    Error, Failure, NewCommand, Payload, Result, Submitted, TraceContext, TraceParent,
+    Error, Failure, NewCommand, Payload, Result, Submitted, TagKey, TraceContext, TraceParent,
 };
 
 use laravel::time::Timestamp;
@@ -21,7 +21,9 @@ use serde_json::Value;
 
 use super::ContextTables;
 use super::listen::Channel;
-use super::personal::{self, COLUMNS, fetch_apart, reference, same_personal, write_apart};
+use super::personal::{
+    self, COLUMNS, erased_apart, erased_subject, fetch_apart, reference, same_personal, write_apart,
+};
 use super::read::{merged, personal_of};
 use super::statement::{Statement, connection, storage};
 
@@ -287,6 +289,11 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
 /// command marked done, or not at all: a failed attempt rolls back, and so does one whose lease
 /// another worker took over by claiming the command again.
 ///
+/// So does one whose command had personal data erased since it was claimed, since what it wrote can
+/// hold that data. An attempt that appended holds the head's lock, so an erase came before it, and
+/// is seen here, or comes after it, and finds what it wrote. On another connection, the attempt's
+/// data was written before this looks, so an erase it misses finds that data.
+///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails.
@@ -308,32 +315,47 @@ pub(crate) async fn complete<T, E>(
             Ok(value) => {
                 #[cfg(feature = "failure_injection")]
                 fail::fail_point!(lamport_core::failpoints::BEFORE_DONE);
-                let done = done(tables, claimed).within(tx).statement().await?;
-                if done.rows_affected() == 1 {
-                    Ok(value)
-                } else {
+                let done = done(tables, claimed).within(tx);
+                let Some((personal,)) = done.select_one_as::<(Option<String>,)>().await? else {
                     *slot = Some(Attempted::LeaseLost);
-                    Err(laravel::Error::msg("the attempt's lease was lost"))
+                    return Err(laravel::Error::msg("the attempt's lease was lost"));
+                };
+                let erased = match personal {
+                    Some(reference) if tables.personal_apart().is_some() => erased_apart(tables, &reference).await?,
+                    erased => erased,
+                };
+                if let Some(subject) = erased {
+                    *slot = Some(Attempted::Erased(TagKey::new(subject)?));
+                    return Err(laravel::Error::msg("the command's personal data was erased"));
                 }
+                Ok(value)
             }
         })
         .await;
     match (committed, ended) {
         (Ok(value), _) => Ok(Attempted::Done(value)),
         (Err(_), Some(ended)) => Ok(ended),
-        (Err(error), None) => Err(storage(error)),
+        (Err(error), None) => Err(error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error))),
     }
 }
 
 /// Builds the update that marks `claimed` done, where its id and claims still match.
+///
+/// It returns the key of a subject whose personal data in the command was erased, if there is one;
+/// with the personal data on another connection, the command's reference to it instead.
 fn done(tables: &ContextTables, claimed: &Claimed) -> Statement {
     let mut done = Statement::default();
     let now = done.timestamp(laravel::now());
     let id = done.integer(claimed.id.value());
     let claims = done.integer(i64::from(claimed.claims));
+    let personal = if tables.personal_apart().is_some() {
+        "c.reference::text".to_owned()
+    } else {
+        format!("({})", erased_subject(tables, "c.reference"))
+    };
     done.sql = format!(
-        r#"UPDATE "{}" SET status = 'done', locked_until = NULL, updated_at = {now}
-           WHERE id = {id} AND claims = {claims} AND status = 'pending'"#,
+        r#"UPDATE "{}" c SET status = 'done', locked_until = NULL, updated_at = {now}
+           WHERE c.id = {id} AND c.claims = {claims} AND c.status = 'pending' RETURNING {personal}"#,
         tables.commands
     );
     done

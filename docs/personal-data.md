@@ -189,6 +189,8 @@ The command's field and the event's have the same type, so `decide` passes it on
 
 If the person is erased while the command waits, it can't run as it was submitted. The next worker marks it `dead` without running it, and its [dead letter](durable-commands.md#dead-letters) says why. Retrying it gives the same result.
 
+If the person is erased while a worker runs the command, the attempt rolls back, and the command is marked `dead` in the same way. The memory store has no transactions, so there the command finishes, and what it appended is erased.
+
 <a name="unique-personal-values"></a>
 ## Unique personal values
 

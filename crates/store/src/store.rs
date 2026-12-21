@@ -427,7 +427,10 @@ impl Store {
     /// store joins it, so the command's events and its completion commit together or not at
     /// all. The command is marked done only where its id and claims still match the claim: if
     /// its lease ran out and another worker claimed it again, everything rolls back, and that
-    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending.
+    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending. So
+    /// does one whose command had [personal data erased](Self::erase) while it ran, since what it
+    /// wrote can hold that data; the memory engine, which has no transactions, erases it from what
+    /// the attempt appended.
     ///
     /// # Errors
     ///
@@ -448,12 +451,20 @@ impl Store {
         match &self.engine {
             // ponytail: the memory engine has no transactions, so an attempt whose lease ran out
             // and was claimed again meanwhile keeps what it appended, and the next attempt
-            // appends again; leases run out only when a test moves the clock mid-attempt.
-            Engine::Memory(engine) => Ok(match attempt().await {
-                Err(error) => Attempted::Failed(error),
-                Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
-                Ok(_) => Attempted::LeaseLost,
-            }),
+            // appends again; leases run out only when a test moves the clock mid-attempt. For the
+            // same reason, an attempt whose command had personal data erased meanwhile stays, and
+            // the subject is erased again instead, from what it appended.
+            Engine::Memory(engine) => {
+                let attempted = match attempt().await {
+                    Err(error) => Attempted::Failed(error),
+                    Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
+                    Ok(_) => Attempted::LeaseLost,
+                };
+                for subject in engine.erased(context, claimed) {
+                    engine.erase(&subject, &Metadata::default(), self.limits, (self.clock)())?;
+                }
+                Ok(attempted)
+            }
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
         }
