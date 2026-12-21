@@ -74,7 +74,7 @@ A processor's batch that fails marks its span as failed without the error's mess
 
 Workers look for work every few seconds, so tracing that would bury your requests. Lamport doesn't export how a worker claims commands, how the inbox is counted, or how a processor finds that it has caught up.
 
-Laravel exports a span for each [tick](https://laravel.com/rust/docs/tasks#ticks), which Lamport can't turn off. A queue worker therefore exports the empty spans `lamport:work`, `lamport:process`, and `lamport:measure`. If they bother you, filter them out in your collector. The `lamport:work` command isn't a tick, so it exports nothing while it waits.
+Laravel exports a span for each [tick](https://laravel.com/rust/docs/tasks#ticks), which Lamport can't turn off. A queue worker therefore exports the empty spans `lamport:work`, `lamport:process`, and `lamport:measure`, and on PostgreSQL a `lamport:wake` span each time it wakes, or every 30 seconds while nothing happens. If they bother you, filter them out in your collector. The `lamport:work` command isn't a tick, so it exports nothing while it waits.
 
 <a name="the-trace-of-an-event"></a>
 ## The trace of an event

@@ -10,6 +10,7 @@
 - [Conflict retries](#conflict-retries)
 - [Append receipts](#append-receipts)
 - [Input limits](#input-limits)
+- [Waking workers](#waking-workers)
 - [Checks at boot](#checks-at-boot)
 
 <a name="introduction"></a>
@@ -40,6 +41,8 @@
 | `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
 | `LAMPORT_MAX_PAYLOAD_BYTES` | `65536` | The longest payload of an event or a durable command, in bytes of its JSON; also the limit for the logged context values kept with a durable command |
 | `LAMPORT_MAX_TAGS` | `32` | The most tags one event may have |
+| `LAMPORT_NOTIFY` | `true` | Whether appends and submissions [wake workers](#waking-workers) as they commit |
+| `LAMPORT_LISTEN_URL` | the connection's writer | The PostgreSQL URL workers listen on for the default context's notifications |
 
 A value that doesn't make sense, such as `LAMPORT_STORE=mongo`, stops the application from starting, with every other invalid variable listed alongside it.
 
@@ -119,6 +122,24 @@ The inbox also keeps the values your application added to [Laravel's context](du
 A durable command can be small enough for the inbox and still decide on an event that is too large. The client has its answer by then, so the attempt fails, and after its last attempt the command goes to the [dead letters](durable-commands.md#dead-letters). Validate the fields that could cause this before you submit.
 
 You may change the limits at any time. If you lower them, stored events are still read and commands in the inbox still run, and a command repeated under its [idempotency key](commands.md#idempotency-keys) is still answered from its receipt. A durable command submitted again under its key is checked again, so a repeat that is now too long gets a `422`, though the first submission still runs.
+
+<a name="waking-workers"></a>
+## Waking workers
+
+On PostgreSQL, each append and each durable command's submission notifies the workers as its transaction commits. A queue worker then runs the processors that read the context, and works its inbox, tens of milliseconds after the commit instead of at its next poll. `lamport:work` does the same for its contexts' inboxes. The three-second polls carry on beside it: they catch up whatever a worker missed while it wasn't listening, and run what comes due with time, such as a command's next attempt.
+
+To hear the notifications, each queue worker and each `lamport:work` process keeps one more connection open, for each database its contexts use. It is built from the context's connection settings: the writer's URL, the SSL mode and certificates, and the password provider. If it fails, the worker logs the error and polls meanwhile, and opens it again no sooner than five seconds later. A stopping queue worker waits up to a second for it to close.
+
+A connection through a pooler in transaction mode, such as PgBouncer's, can't listen. Point the listening connection at the database server itself with `LAMPORT_LISTEN_URL`, or for a declared context with its own variable, such as `LAMPORT_BILLING_LISTEN_URL`:
+
+```ini
+DATABASE_URL=postgres://app:secret@pgbouncer:6432/shop
+LAMPORT_LISTEN_URL=postgres://app:secret@db:5432/shop
+```
+
+Notifying has a cost. PostgreSQL commits notifying transactions one at a time, on a lock shared by the whole server. With 16 writers appending to 16 contexts, appends were about 20% slower in our measurements; with 16 writers on one context, which take turns anyway, about 5%; with one writer, 2%. If appends matter more to you than how soon read models follow, set `LAMPORT_NOTIFY=false`: nothing is notified, no worker listens, and workers poll every three seconds.
+
+The memory store notifies no one: its events never leave the process.
 
 <a name="checks-at-boot"></a>
 ## Checks at boot

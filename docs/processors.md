@@ -114,7 +114,7 @@ Lamport checks the registered processors when the application boots, and refuses
 <a name="queue-workers"></a>
 ### Queue workers
 
-On the PostgreSQL store, every queue worker (`queue:work`) of your application also runs the event processors, so an application that runs one needs nothing more. Every three seconds, each worker runs every registered processor until it has caught up: in batches of 100 events, up to 100 batches a processor each time, so a large backlog catches up over a few runs.
+On the PostgreSQL store, every queue worker (`queue:work`) of your application also runs the event processors, so an application that runs one needs nothing more. When an append commits, the workers [wake](configuration.md#waking-workers) and run the processors that read its context. Every three seconds, each worker also runs every registered processor until it has caught up: in batches of 100 events, up to 100 batches a processor each time, so a large backlog catches up over a few runs.
 
 Any number of workers may run at once. Each processor is run by one worker at a time; the others skip it until that worker's batch commits, so its events are always applied in order. A processor that another worker is running, or that fails, doesn't stop the others.
 
@@ -176,7 +176,7 @@ Positions become visible in the order their appends commit, so a checkpoint neve
 A processor that [parks](#parked-events) differs in two steps. Before reading new events, the batch tries again the parked events that are due, with those waiting behind them, and fills the rest of its 100 with new events. And `apply` runs in a savepoint: if one event fails, Lamport rolls back to it, keeping the lock, and applies the batch again one event at a time, each in a savepoint of its own. The events before and after the failed one then commit, and the failed one's writes are undone. So on PostgreSQL `apply` may run twice for an event in one batch. That changes nothing on the context's connection, but a side effect elsewhere, such as an email, must tolerate it.
 
 > [!NOTE]
-> Workers look for new events every three seconds, so a read model follows the events by up to a few seconds. Code that needs a read model to show what it just appended should read the events, or [run the processors](#running-from-code) itself.
+> A read model follows the events by tens of milliseconds, or by up to three seconds with `LAMPORT_NOTIFY=false`, but never at once. Code that needs a read model to show what it just appended should read the events, or [run the processors](#running-from-code) itself.
 
 <a name="failed-processors"></a>
 ## Failed processors
