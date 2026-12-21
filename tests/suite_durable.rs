@@ -18,3 +18,4 @@ mod submit;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 mod work;
+mod work_wakes;

@@ -46,7 +46,8 @@ async fn work(
     /// Work only this declared context; repeat it for several. Every declared context by default.
     #[arg(long = "context", value_name = "CONTEXT")]
     contexts: Vec<String>,
-    /// The seconds to wait when no command is available, at least 1.
+    /// The seconds to wait when no command is available, at least 1. On PostgreSQL, a submission
+    /// to one of the contexts ends the wait.
     #[arg(long, value_name = "SECONDS", default_value_t = 3)]
     sleep: u64,
     /// Stop once no command is available, instead of waiting.
@@ -68,6 +69,8 @@ async fn work(
         }
         contexts
     };
+    #[cfg(feature = "database-postgres")]
+    let mut submissions = crate::wake::Submissions::to(&contexts);
     let mut measured: Option<Instant> = None;
     loop {
         if measured.is_none_or(|at| at.elapsed() >= MEASURE_EVERY) {
@@ -102,8 +105,19 @@ async fn work(
             return failures.into_iter().next().map_or(Ok(()), |error| Err(error.into()));
         }
         if idle {
+            let pause = Duration::from_secs(sleep);
+            #[cfg(feature = "database-postgres")]
+            if let Some(submissions) = submissions.as_mut() {
+                task::select! {
+                    waited = submissions.wait(pause) => if let Err(error) = waited {
+                        console.error(format!("listening for submissions failed, so polling meanwhile: {error}"));
+                    },
+                    () = shutdown.wait() => return Ok(()),
+                }
+                continue;
+            }
             task::select! {
-                () = task::sleep(Duration::from_secs(sleep)) => {}
+                () = task::sleep(pause) => {}
                 () = shutdown.wait() => return Ok(()),
             }
         }

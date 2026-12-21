@@ -1,5 +1,8 @@
-//! The tick `lamport:wake`: queue workers on PostgreSQL run processors and durable commands as
-//! soon as an append or a submission commits, instead of at their next poll.
+//! Waking on commits, on PostgreSQL.
+//!
+//! Queue workers run processors and durable commands as soon as an append or a submission
+//! commits, in the tick `lamport:wake`, and `lamport:work` works a submission at once, instead of
+//! at their next poll.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,7 +12,7 @@ use futures_util::future::select_all;
 use lamport_core::Error;
 use lamport_store::{Channel, Listener, Notification};
 
-use crate::config::Lamport;
+use crate::config::{ContextConfig, Lamport, StoreKind};
 
 /// The name of the tick that waits for notifications in queue workers.
 pub(crate) const TICK: &str = "lamport:wake";
@@ -73,7 +76,7 @@ async fn run(config: &Lamport, listening: &mut Listening) -> laravel::Result<()>
         {
             return Ok(());
         }
-        match open(config).await {
+        match open(config.contexts.values(), &[Channel::Events, Channel::Commands]).await {
             Ok(listeners) => {
                 *listening = Listening {
                     listeners,
@@ -103,23 +106,25 @@ async fn run(config: &Lamport, listening: &mut Listening) -> laravel::Result<()>
     }
 }
 
-/// Opens a connection that listens on both channels for each database the declared contexts
-/// use: each connection, with the listen URL its contexts give.
+/// Opens a connection that listens on `channels` for each database `contexts` use: each
+/// connection, with the listen URL its contexts give.
 ///
 /// # Errors
 ///
 /// Returns the first connection's error.
-async fn open(config: &Lamport) -> Result<Vec<Listener>, Error> {
-    let databases: BTreeSet<(Option<&str>, Option<&str>)> = config
-        .contexts
-        .values()
+async fn open<'a>(
+    contexts: impl Iterator<Item = &'a ContextConfig>,
+    channels: &[Channel],
+) -> Result<Vec<Listener>, Error> {
+    let databases: BTreeSet<(Option<&str>, Option<&str>)> = contexts
         .map(|context| (context.connection.as_deref(), context.listen_url.as_deref()))
         .collect();
     let mut listeners = Vec::with_capacity(databases.len());
     for (connection, listen_url) in databases {
         let mut listener = Listener::open(connection, listen_url).await?;
-        listener.listen(Channel::Events).await?;
-        listener.listen(Channel::Commands).await?;
+        for channel in channels {
+            listener.listen(*channel).await?;
+        }
         listeners.push(listener);
     }
     Ok(listeners)
@@ -138,11 +143,108 @@ async fn wait(listeners: &mut [Listener]) -> Result<Vec<Notification>, Error> {
         if left.is_zero() || stopping() {
             return Ok(Vec::new());
         }
-        let slice = left.min(SLICE);
-        let (received, _, _) = select_all(listeners.iter_mut().map(|listener| Box::pin(listener.wait(slice)))).await;
-        let received = received?;
+        let received = wait_any(listeners, left.min(SLICE)).await?;
         if !received.is_empty() {
             return Ok(received);
+        }
+    }
+}
+
+/// Waits up to `longest` for notifications on any of `listeners`, and returns the first that
+/// arrive, or none.
+///
+/// # Errors
+///
+/// Returns a connection's error.
+async fn wait_any(listeners: &mut [Listener], longest: Duration) -> Result<Vec<Notification>, Error> {
+    let (received, _, _) = select_all(listeners.iter_mut().map(|listener| Box::pin(listener.wait(longest)))).await;
+    received
+}
+
+/// What `lamport:work` listens to: submissions to its contexts, on PostgreSQL while
+/// notifications are on.
+#[derive(Debug)]
+pub(crate) struct Submissions {
+    contexts: BTreeSet<String>,
+    listening: Listening,
+}
+
+impl Submissions {
+    /// Listens for submissions to `contexts`, or returns `None` when nothing would notify them.
+    pub(crate) fn to(contexts: &[String]) -> Option<Self> {
+        let config = laravel::config();
+        let config = config.get::<Lamport>()?;
+        (config.store == StoreKind::Postgres && config.notify).then(|| Self {
+            contexts: contexts.iter().cloned().collect(),
+            listening: Listening::default(),
+        })
+    }
+
+    /// Waits up to `longest`, or less once a submission to one of the contexts commits.
+    ///
+    /// It opens the listening connections first if there are none, and then returns at once,
+    /// since what was submitted before they listened woke no one. After a connection fails, it
+    /// opens them again no sooner than five seconds later, and only waits meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a connection fails to open or is lost.
+    pub(crate) async fn wait(&mut self, longest: Duration) -> Result<(), Error> {
+        let deadline = Instant::now() + longest;
+        if self.listening.listeners.is_empty() {
+            if self
+                .listening
+                .failed_at
+                .is_some_and(|failed_at| failed_at.elapsed() < REOPEN_AFTER)
+            {
+                laravel::task::sleep(longest).await;
+                return Ok(());
+            }
+            let config = laravel::config();
+            let config = config.get::<Lamport>().ok_or_else(|| {
+                Error::Invalid("Lamport's config is not set: install LamportServiceProvider".to_owned())
+            })?;
+            let contexts = config
+                .contexts
+                .iter()
+                .filter(|(name, _)| self.contexts.contains(*name))
+                .map(|(_, context)| context);
+            return match open(contexts, &[Channel::Commands]).await {
+                Ok(listeners) => {
+                    self.listening = Listening {
+                        listeners,
+                        failed_at: None,
+                    };
+                    Ok(())
+                }
+                Err(error) => {
+                    self.listening.failed_at = Some(Instant::now());
+                    Err(error)
+                }
+            };
+        }
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            match wait_any(&mut self.listening.listeners, left).await {
+                Ok(received) => {
+                    if received
+                        .iter()
+                        .any(|notification| self.contexts.contains(&notification.payload))
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(error) => {
+                    self.listening = Listening {
+                        listeners: Vec::new(),
+                        failed_at: Some(Instant::now()),
+                    };
+                    return Err(error);
+                }
+            }
         }
     }
 }
