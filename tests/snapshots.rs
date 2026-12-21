@@ -265,3 +265,64 @@ mod kept {
         }
     }
 }
+
+/// Checks that pruning deletes, from every context, the snapshots not written within `window`,
+/// and keeps those written or written again since.
+async fn snapshots_not_written_within_the_window_are_pruned(app: &laravel::Application, store: Store) {
+    use laravel::testing::prelude::*;
+
+    let (context, billing) = (ContextName::default(), ContextName::new("billing").unwrap());
+    for id in ["c1", "c2", "c3"] {
+        subscribed(&store, &context, id).await;
+    }
+    subscribed(&store, &billing, "c1").await;
+    let of = |context: &ContextName, id: &str| NewSnapshot {
+        key: key(context, 1, &course(id)),
+        criteria: course(id),
+        ..snapshot(context, 1, "{}")
+    };
+    for (context, id) in [(&context, "c1"), (&context, "c3"), (&billing, "c1")] {
+        store.write_snapshot(context, &of(context, id)).await.unwrap();
+    }
+    app.travel(2.days());
+    store.write_snapshot(&context, &of(&context, "c2")).await.unwrap();
+    store.write_snapshot(&context, &of(&context, "c3")).await.unwrap();
+
+    assert_eq!(store.prune_snapshots(std::time::Duration::from_hours(24)).await, Ok(2));
+
+    let kept = async |context: &ContextName, id: &str| {
+        let (criteria, key) = (course(id), key(context, 1, &course(id)));
+        let read = store.read_from_snapshot(context, &criteria, &key).await.unwrap();
+        read.snapshot.is_some()
+    };
+    assert!(!kept(&context, "c1").await);
+    assert!(kept(&context, "c2").await, "written within the window");
+    assert!(kept(&context, "c3").await, "written again within the window");
+    assert!(!kept(&billing, "c1").await, "every context is pruned");
+}
+
+/// Returns an application whose memory store the provider built, on the application's clock.
+fn in_memory() -> laravel::Application {
+    laravel::Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("LAMPORT_STORE", "memory")
+        .with_providers(|providers| {
+            providers.add(lamport::LamportServiceProvider);
+        })
+        .create()
+}
+
+#[laravel::test(app = in_memory)]
+async fn memory_snapshots_not_written_within_the_window_are_pruned(app: laravel::Application) {
+    let store = (*app.resolve::<Store>().await).clone();
+    snapshots_not_written_within_the_window_are_pruned(&app, store).await;
+}
+
+mod pruned {
+    mod slow {
+        #[laravel::test(app = crate::support::create)]
+        async fn postgres_snapshots_not_written_within_the_window_are_pruned(app: laravel::Application) {
+            super::super::snapshots_not_written_within_the_window_are_pruned(&app, crate::support::postgres()).await;
+        }
+    }
+}

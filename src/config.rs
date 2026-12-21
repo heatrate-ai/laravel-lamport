@@ -38,6 +38,9 @@ const DEFAULT_CONFLICT_RETRIES: u32 = 3;
 /// How many events a command folds before it writes a snapshot, unless configured.
 const DEFAULT_SNAPSHOT_EVERY: u32 = 100;
 
+/// How many days a snapshot is kept after it was last written, unless configured.
+const DEFAULT_SNAPSHOT_WINDOW_DAYS: u64 = 30;
+
 /// How many days append receipts are kept, unless configured.
 const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 
@@ -217,6 +220,10 @@ pub struct Lamport {
     /// writes a snapshot, unless its decider sets its own threshold (`LAMPORT_SNAPSHOT_EVERY`,
     /// by default 100). Only deciders that opt into snapshots write them.
     pub snapshot_every: u32,
+    /// How long a snapshot is kept after it was last written (`LAMPORT_SNAPSHOT_WINDOW`, in days,
+    /// by default 30). A snapshot in use is written again as events arrive; one pruned is written
+    /// again by the next command that folds enough events.
+    pub snapshot_window: Duration,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -253,6 +260,11 @@ impl Lamport {
             ),
             notify: env.get("LAMPORT_NOTIFY").unwrap_or(true),
             snapshot_every: env.get("LAMPORT_SNAPSHOT_EVERY").unwrap_or(DEFAULT_SNAPSHOT_EVERY),
+            snapshot_window: Duration::from_secs(
+                env.get::<u64>("LAMPORT_SNAPSHOT_WINDOW")
+                    .unwrap_or(DEFAULT_SNAPSHOT_WINDOW_DAYS)
+                    .saturating_mul(SECONDS_PER_DAY),
+            ),
             limits: Limits {
                 max_payload_bytes: env.get("LAMPORT_MAX_PAYLOAD_BYTES").unwrap_or(limits.max_payload_bytes),
                 max_tags: env.get("LAMPORT_MAX_TAGS").unwrap_or(limits.max_tags),

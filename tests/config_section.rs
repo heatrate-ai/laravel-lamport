@@ -46,6 +46,7 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
             },
             notify: true,
             snapshot_every: 100,
+            snapshot_window: 30 * DAY,
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -71,6 +72,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_MAX_TAGS", "4"),
         ("LAMPORT_NOTIFY", "false"),
         ("LAMPORT_SNAPSHOT_EVERY", "500"),
+        ("LAMPORT_SNAPSHOT_WINDOW", "7"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -91,6 +93,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
             },
             notify: false,
             snapshot_every: 500,
+            snapshot_window: 7 * DAY,
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {

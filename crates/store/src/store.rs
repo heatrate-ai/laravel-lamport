@@ -799,6 +799,47 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Removes, from every context, the snapshots not written within `window`, and returns how
+    /// many.
+    ///
+    /// A snapshot in use is written again as its command folds new events; one pruned is written
+    /// again by the next run that folds enough of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time the clock holds, and [`Error::Storage`](lamport_core::Error::Storage) if
+    /// the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.prune_snapshots", skip_all)]
+    pub async fn prune_snapshots(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(engine) => {
+                let before = (self.clock)()
+                    .checked_sub(window)
+                    .ok_or_else(|| Error::Invalid("the snapshot window is too long".to_owned()))?;
+                Ok(engine.prune_snapshots(before))
+            }
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the snapshot window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_snapshots(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
+        }
+    }
+}
+
 /// Returns the tables of `context`.
 ///
 /// # Errors

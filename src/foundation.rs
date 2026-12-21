@@ -17,6 +17,9 @@ use crate::console;
 /// The name `schedule:list` shows for the daily pruning of append receipts.
 const PRUNE_TASK: &str = "lamport:prune-receipts";
 
+/// The name `schedule:list` shows for the daily pruning of snapshots.
+const PRUNE_SNAPSHOTS_TASK: &str = "lamport:prune-snapshots";
+
 /// Installs Lamport: its config section, the [`Store`], its console commands, and its background work.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
@@ -55,6 +58,7 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        app.schedule().call(prune_snapshots).name(PRUNE_SNAPSHOTS_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
         // A memory store's inbox lives in its own process, which queue workers are not.
         if app.config().section::<Lamport>().store == StoreKind::Postgres {
@@ -120,6 +124,27 @@ pub async fn prune_receipts() -> laravel::Result<()> {
     let store = laravel::container::resolve::<Store>().await?;
     let pruned = store.prune_receipts(window).await?;
     tracing::info!(pruned, "pruned append receipts");
+    Ok(())
+}
+
+/// Removes the snapshots not written within the configured snapshot window, from every context.
+///
+/// The provider schedules it daily. A command whose snapshot was pruned folds every event once
+/// more, and writes a new one.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be built or fails to prune.
+///
+/// # Panics
+///
+/// Panics outside an application context, or when the [`Lamport`] section is not set, as it is
+/// once [`LamportServiceProvider`] is installed.
+pub async fn prune_snapshots() -> laravel::Result<()> {
+    let window = laravel::config().section::<Lamport>().snapshot_window;
+    let store = laravel::container::resolve::<Store>().await?;
+    let pruned = store.prune_snapshots(window).await?;
+    tracing::info!(pruned, "pruned snapshots");
     Ok(())
 }
 

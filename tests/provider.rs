@@ -191,11 +191,12 @@ async fn boot_refuses_a_default_context_that_is_not_declared() {
 }
 
 #[laravel::test(app = in_memory)]
-async fn the_provider_prunes_receipts_every_day(app: Application) {
+async fn the_provider_prunes_receipts_and_snapshots_every_day(app: Application) {
     app.command("schedule:list")
         .await
         .assert_successful()
         .assert_output_contains("lamport:prune-receipts")
+        .assert_output_contains("lamport:prune-snapshots")
         .assert_output_contains("0 0 * * *");
 }
 
@@ -215,6 +216,7 @@ mod slow {
                 providers.add(LamportServiceProvider);
             })
             .with_env("LAMPORT_RECEIPT_WINDOW", "1")
+            .with_env("LAMPORT_SNAPSHOT_WINDOW", "1")
             .with_config(|config, env| {
                 // The suite's migrations create the `billing` context's tables too.
                 config.section_mut::<Lamport>().add_context(env, "billing");
@@ -252,6 +254,29 @@ mod slow {
             Position::new(1),
             "an append whose receipt is gone is made again"
         );
+    }
+
+    #[laravel::test(app = on_postgres)]
+    async fn pruning_removes_the_snapshots_older_than_the_configured_window(app: Application) {
+        let store = app.resolve::<Store>().await;
+        let context = ContextName::default();
+        store.append(&context, &one_event(None)).await.unwrap();
+        let key = lamport::Snapshots::<u32>::version(1).key(&context, "Count", &[]);
+        let snapshot = lamport::NewSnapshot {
+            key,
+            command: lamport::CommandName::new("Count").unwrap(),
+            version: 1,
+            criteria: Vec::new(),
+            head: Position::new(1),
+            state: "1".to_owned(),
+        };
+        store.write_snapshot(&context, &snapshot).await.unwrap();
+        app.travel(2.days());
+
+        lamport::prune_snapshots().await.unwrap();
+
+        let read = store.read_from_snapshot(&context, &[], &key).await.unwrap();
+        assert_eq!(read.snapshot, None);
     }
 
     mod default_tables {

@@ -362,6 +362,19 @@ impl MemoryEngine {
         }
     }
 
+    /// Removes, from every context, the snapshots last written before `before`, and returns how
+    /// many.
+    pub fn prune_snapshots(&self, before: SystemTime) -> u64 {
+        let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pruned = 0;
+        for context in contexts.values_mut() {
+            let kept = context.snapshots.len();
+            context.snapshots.retain(|_, (_, written)| *written >= before);
+            pruned += u64::try_from(kept - context.snapshots.len()).unwrap_or(u64::MAX);
+        }
+        pruned
+    }
+
     /// Keeps `snapshot` in `context`, written at `now`, replacing the one under its key unless
     /// that one's head is past this one's.
     pub fn write_snapshot(&self, context: &ContextName, snapshot: &NewSnapshot, now: SystemTime) {

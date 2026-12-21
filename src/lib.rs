@@ -36,7 +36,7 @@ pub use actor::actor;
 #[doc(inline)]
 pub use execute::{Execution, execute};
 #[doc(inline)]
-pub use foundation::{LamportServiceProvider, prune_receipts};
+pub use foundation::{LamportServiceProvider, prune_receipts, prune_snapshots};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
