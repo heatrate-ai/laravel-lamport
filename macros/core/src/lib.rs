@@ -39,7 +39,8 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_inp
 /// A field marked `#[personal(subject = "...")]` is personal data of the person that tag names:
 /// its type is `lamport::Personal<T>`, the derive lists it in `Event::PERSONAL`, and the store
 /// keeps it apart from the event, so erasing that person deletes it. The subject is the key of
-/// exactly one `#[tag]` field. A personal field is never a `#[tag]` itself, nor
+/// exactly one `#[tag]` field. Erasing matches that key as well as the value, so use one key for a
+/// person in every event and command, or erase each key. A personal field is never a `#[tag]` itself, nor
 /// `#[lamport(default)]`; it is written with `payload.personal(key, &self.field)` and read with
 /// `fields.personal(key, subject)`, which gives `Personal::Erased` once its subject was erased.
 ///
@@ -490,6 +491,11 @@ fn known_subject(subject: LitStr, subject_keys: &[String], owner: Owner) -> syn:
 /// implements `Decider` itself. A generic struct's type parameters must implement `Serialize`
 /// and `DeserializeOwned`.
 ///
+/// A field marked `#[personal(subject = "...")]` is kept apart as personal data, and erasing its
+/// person deletes it. The subject is the key of another field, whose value identifies the person.
+/// Erasing matches the key as well as the value, so it must be the key of the tag that names the
+/// person in events: rename a field called otherwise.
+///
 /// # Examples
 ///
 /// ```
@@ -541,6 +547,33 @@ fn known_subject(subject: LitStr, subject_keys: &[String], owner: Owner) -> syn:
 ///         })
 ///     }
 /// }
+/// ```
+///
+/// Erasing the student `student=42` reaches the email of this command, whose field is
+/// `student_id`:
+///
+/// ```
+/// use lamport::{Command, Personal, Tag};
+///
+/// #[derive(lamport::Command)]
+/// struct ChangeEmail {
+///     #[lamport(rename = "student")]
+///     student_id: u64,
+///     #[personal(subject = "student")]
+///     email: Personal<String>,
+/// }
+/// # impl lamport::Decider for ChangeEmail {
+/// #     const NAME: &'static str = "ChangeEmail";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+///
+/// let command = ChangeEmail { student_id: 42, email: "ada@example.com".to_owned().into() };
+/// assert_eq!(command.subjects()?, [Tag::new("student", "42")?]);
+/// # Ok::<(), lamport::Error>(())
 /// ```
 #[proc_macro_derive(Command, attributes(lamport, personal))]
 pub fn derive_durable(input: TokenStream) -> TokenStream {

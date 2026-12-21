@@ -59,6 +59,8 @@ Events::one(&StudentSubscribed {
 
 Tags are kept with the event and are never erased, so a subject's value must be an identifier, such as a user's id, and never an email or a name. An ordinary tag can't be personal data: marking a field both `#[tag]` and `#[personal]` is a compile error. To find events by a personal value, see [unique personal values](#unique-personal-values).
 
+Give a person the same tag key in every event and command. Erasing matches the key as well as the value, so erasing `student=42` leaves the data kept under `student_id=42`. Where one person needs several keys, such as `sender` and `recipient`, [erase each of them](#erasing-a-person).
+
 <a name="changing-personal-fields"></a>
 ### Changing an event's personal fields
 
@@ -95,6 +97,14 @@ On the PostgreSQL store, you may also run the `lamport:erase` command with the t
 
 ```shell
 laravel lamport:erase student 42
+```
+
+This reaches the data whose subject is exactly that tag. If your events name the person under several keys, erase each one:
+
+```rust
+for key in ["sender", "recipient"] {
+    lamport::erase(Tag::new(key, user.id.to_string())?).await?;
+}
 ```
 
 In every [context](configuration.md#contexts) that holds some of the person's data, erasing:
@@ -183,6 +193,15 @@ pub struct Subscribe {
     #[personal(subject = "student")]
     pub email: Personal<String>,
 }
+```
+
+The subject's key is the name of that other field, and it must be the [tag key](#choosing-a-subject) your events use for the person, or erasing them leaves the command's data behind. If the field has another name, give it the tag's key with `rename`:
+
+```rust
+#[lamport(rename = "student")]
+pub student_id: String,
+#[personal(subject = "student")]
+pub email: Personal<String>,
 ```
 
 The command's field and the event's have the same type, so `decide` passes it on with `self.email.clone()`.

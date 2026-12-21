@@ -9,12 +9,13 @@ use crate::execute::{Running, running};
 ///
 /// The events stay, with their other fields and their tags, and the subject's personal fields
 /// read as [`Personal::Erased`](crate::Personal::Erased) from then on. A durable command that has
-/// not run yet settles as dead, with a dead letter, when a worker claims it. In each context that held
+/// not finished settles as dead, with a dead letter, when a worker claims it. In each context that held
 /// some of the subject's data, every snapshot is deleted and a
 /// [`PersonalDataErased`](crate::PersonalDataErased) tagged with the subject is appended, under
 /// the current [`actor`](crate::actor()), so processors can delete their copies. Erasing again
 /// erases only data written since, and appends nothing when there is none. The subject is a tag,
-/// such as `student=42`: an identifier, never the personal value itself. See
+/// such as `student=42`: an identifier, never the personal value itself. Only data kept under
+/// exactly that key and value is erased, so erase each key that names the person. See
 /// [`Store::erase`](crate::Store::erase).
 ///
 /// # Examples

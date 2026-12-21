@@ -178,8 +178,10 @@ async fn retry(
 /// Erase a subject's personal data in every declared context, such as `lamport:erase student 42`.
 ///
 /// The events stay, with their tags; the subject's personal fields read as erased from then on.
-/// A durable command with the data that has not run yet settles as dead instead. Each context that held some of the data loses its snapshots and gets a `PersonalDataErased`
-/// event, so processors can delete their copies. Running it again erases only data written
+/// Only data kept under exactly this key and value is erased, so run it for each key that names the
+/// person. A durable command with the data that has not finished settles as dead instead. Each
+/// context that held some of the data loses its snapshots and gets a `PersonalDataErased` event, so
+/// processors can delete their copies. Running it again erases only data written
 /// since. It refuses the memory store, which keeps its events in the process that appended them.
 #[command("lamport:erase")]
 async fn erase(

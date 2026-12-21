@@ -180,7 +180,7 @@ pub trait Command: Decider + Sized {
     ///
     /// A command has no tags, so a field's subject is another of its fields, whose value
     /// identifies the person: [`subjects`](Command::subjects) returns it as a tag, which erasing
-    /// matches. `#[derive(Command)]` lists the fields marked `#[personal(subject = "...")]`.
+    /// matches by key and value, so its key must be the one events tag the person with. `#[derive(Command)]` lists the fields marked `#[personal(subject = "...")]`.
     const PERSONAL: &'static [PersonalField] = &[];
 
     /// Returns the subjects of the command's personal fields, each as a tag of the subject
