@@ -1,5 +1,6 @@
 //! Personal data: the fields of an event kept apart from it, so erasing a person deletes them.
 
+use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -20,7 +21,7 @@ use crate::{Error, Result, internal_err};
 /// field says what it does once the value is gone.
 ///
 /// `Debug` never shows the value, and an `Erased` value can't be stored: appending an event
-/// with one fails.
+/// with one fails. Only a [snapshot](crate::Snapshots) of a state keeps one, as erased.
 ///
 /// # Examples
 ///
@@ -84,9 +85,33 @@ impl<T> fmt::Debug for Personal<T> {
     }
 }
 
-/// Writes a known value as the value itself, and refuses an erased one.
+thread_local! {
+    /// Whether this thread is writing or reading the state of a snapshot.
+    static IN_SNAPSHOT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `work`, which writes or reads a snapshot's state, where a personal value may be erased.
+///
+/// There, a personal value is written as an array: its value, or nothing once it was erased. No
+/// value can pass for an erased one then, whatever its type.
+pub(crate) fn in_snapshot<T>(work: impl FnOnce() -> T) -> T {
+    /// Puts back what was there before, also when `work` panics.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            IN_SNAPSHOT.set(self.0);
+        }
+    }
+    let _before = Before(IN_SNAPSHOT.replace(true));
+    work()
+}
+
+/// Writes a known value as the value itself, and refuses an erased one, except in a snapshot.
 impl<T: Serialize> Serialize for Personal<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        if IN_SNAPSHOT.get() {
+            return self.known().map_or(&[][..], std::slice::from_ref).serialize(serializer);
+        }
         match self {
             Self::Known(value) => value.serialize(serializer),
             Self::Erased => Err(serde::ser::Error::custom("an erased personal value can't be written")),
@@ -97,6 +122,14 @@ impl<T: Serialize> Serialize for Personal<T> {
 /// Reads the value itself as a known value.
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Personal<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        if IN_SNAPSHOT.get() {
+            let mut value = Vec::<T>::deserialize(deserializer)?;
+            return match (value.pop(), value.is_empty()) {
+                (Some(value), true) => Ok(Self::Known(value)),
+                (None, _) => Ok(Self::Erased),
+                (Some(_), false) => Err(de::Error::custom("a snapshot's personal value is one value or none")),
+            };
+        }
         T::deserialize(deserializer).map(Self::Known)
     }
 }

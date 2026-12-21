@@ -9,6 +9,7 @@ use sha2::{Digest as _, Sha256};
 use crate::criteria::Criterion;
 use crate::memory::Selection;
 use crate::names::{CommandName, ContextName, EventName, Position};
+use crate::personal::in_snapshot;
 use crate::{Error, Result};
 
 /// How a decider's state is kept in snapshots: the state's version and when to write one.
@@ -82,8 +83,8 @@ impl<S> Snapshots<S> {
         Self {
             version,
             after: None,
-            encode: |state| serde_json::to_string(state),
-            decode: |json| serde_json::from_str(json),
+            encode: |state| in_snapshot(|| serde_json::to_string(state)),
+            decode: |json| in_snapshot(|| serde_json::from_str(json)),
         }
     }
 

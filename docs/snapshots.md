@@ -82,7 +82,7 @@ Only a snapshot that no longer decodes, such as one missing a field the state re
 
 On PostgreSQL, each context keeps its snapshots in a table beside its events, `<context>_snapshots` by default, on the context's connection. `LAMPORT_SNAPSHOTS_TABLE` names it for the default context, and `LAMPORT_<CONTEXT>_SNAPSHOTS_TABLE` for a declared one. The context's [migration](configuration.md#migrating-a-context) creates it.
 
-A row holds the command's name, the version, the criteria, the position the snapshot was folded up to, the state as JSON, and when it was written. The state holds whatever the events told the command, so it may hold [personal data](personal-data.md): erasing a person deletes every snapshot of each context that held some of theirs. The criteria are JSON too, so you can find a course's snapshots by its tag:
+A row holds the command's name, the version, the criteria, the position the snapshot was folded up to, the state as JSON, and when it was written. The state holds whatever the events told the command, so it may hold [personal data](personal-data.md): erasing a person deletes every snapshot of each context that held some of theirs. A `Personal<T>` in the state is kept as an array, `["ada@example.com"]`, or `[]` once it was erased. The criteria are JSON too, so you can find a course's snapshots by its tag:
 
 ```sql
 SELECT command, version, head, written_at
