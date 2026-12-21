@@ -8,15 +8,15 @@ use std::time::{Duration, SystemTime};
 use crate::checkpoint::{Batch, ProcessorStatus};
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
-use crate::event::{Appended, NewEvent, Payload, StoredEvent};
+use crate::event::{Appended, Event as _, NewEvent, Payload, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
 use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, Tag, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
-use crate::personal::{PersonalEntry, PersonalTag, merge};
+use crate::personal::{PersonalDataErased, PersonalEntry, PersonalTag, merge};
 use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
-use crate::{Result, internal_err};
+use crate::{Metadata, Result, internal_err};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +116,59 @@ impl Context {
         criteria
             .iter()
             .any(|criterion| criterion.__matches(&event.name, &event.tags, personal))
+    }
+
+    /// Appends to the context at `now`, as [`decide`] decides under `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`decide`].
+    fn append(&mut self, append: &Append, limits: Limits, now: SystemTime) -> Result<Appended> {
+        let head = self.head();
+        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
+        let earlier = key
+            .as_ref()
+            .and_then(|key| self.receipts.get(key))
+            .map(|&appended| Earlier {
+                appended,
+                same_events: self.stored_the_same(appended, &append.events),
+            });
+        let violated = append.condition.as_ref().is_some_and(|condition| {
+            self.events
+                .iter()
+                .enumerate()
+                .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
+                .any(|(index, event)| self.matches(&condition.criteria, index, event))
+        });
+        let decision = decide(head, earlier, violated, append, limits)?;
+        if let Decision::Accept(appended) = decision {
+            for (position, event) in (appended.first.value()..).zip(&append.events) {
+                let payload = if event.personal.is_empty() {
+                    event.payload.clone()
+                } else {
+                    let split = Split::new(event.payload.clone(), event.personal.clone());
+                    let merged = split.merged()?;
+                    self.personal.insert(self.events.len(), split);
+                    merged
+                };
+                if !event.personal_tags.is_empty() {
+                    self.personal_tags
+                        .insert(self.events.len(), event.personal_tags.clone());
+                }
+                self.events.push(StoredEvent {
+                    position: Position::new(position),
+                    name: event.name.clone(),
+                    tags: event.tags.clone(),
+                    payload,
+                    metadata: append.metadata.clone(),
+                    recorded_at: now,
+                });
+            }
+            if let Some(key) = key {
+                self.receipts.insert(key, appended);
+            }
+        }
+        Ok(decision.appended())
     }
 
     fn head(&self) -> Position {
@@ -440,9 +493,18 @@ impl MemoryEngine {
 
     /// Keeps `snapshot` in `context`, written at `now`, replacing the one under its key unless
     /// that one's head is past this one's.
+    ///
+    /// Nothing is kept if personal data was erased at or after the snapshot's head: its state was
+    /// read before that, so it can hold the data.
     pub fn write_snapshot(&self, context: &ContextName, snapshot: &NewSnapshot, now: SystemTime) {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let snapshots = &mut contexts.entry(context.clone()).or_default().snapshots;
+        let stored = contexts.entry(context.clone()).or_default();
+        let since = usize::try_from(snapshot.head.value()).unwrap_or(usize::MAX);
+        let erased = |event: &StoredEvent| event.name.as_str() == PersonalDataErased::NAME;
+        if stored.events.iter().skip(since).any(erased) {
+            return;
+        }
+        let snapshots = &mut stored.snapshots;
         if snapshots
             .get(&snapshot.key)
             .is_some_and(|(kept, _)| kept.head > snapshot.head)
@@ -474,67 +536,21 @@ impl MemoryEngine {
     /// Returns the errors of [`decide`].
     pub fn append(&self, context: &ContextName, append: &Append, limits: Limits, now: SystemTime) -> Result<Appended> {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let stored = contexts.entry(context.clone()).or_default();
-        let head = stored.head();
-        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
-        let earlier = key
-            .as_ref()
-            .and_then(|key| stored.receipts.get(key))
-            .map(|&appended| Earlier {
-                appended,
-                same_events: stored.stored_the_same(appended, &append.events),
-            });
-        let violated = append.condition.as_ref().is_some_and(|condition| {
-            stored
-                .events
-                .iter()
-                .enumerate()
-                .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
-                .any(|(index, event)| stored.matches(&condition.criteria, index, event))
-        });
-        let decision = decide(head, earlier, violated, append, limits)?;
-        if let Decision::Accept(appended) = decision {
-            for (position, event) in (appended.first.value()..).zip(&append.events) {
-                let payload = if event.personal.is_empty() {
-                    event.payload.clone()
-                } else {
-                    let split = Split::new(event.payload.clone(), event.personal.clone());
-                    let merged = split.merged()?;
-                    stored.personal.insert(stored.events.len(), split);
-                    merged
-                };
-                if !event.personal_tags.is_empty() {
-                    stored
-                        .personal_tags
-                        .insert(stored.events.len(), event.personal_tags.clone());
-                }
-                stored.events.push(StoredEvent {
-                    position: Position::new(position),
-                    name: event.name.clone(),
-                    tags: event.tags.clone(),
-                    payload,
-                    metadata: append.metadata.clone(),
-                    recorded_at: now,
-                });
-            }
-            if let Some(key) = key {
-                stored.receipts.insert(key, appended);
-            }
-        }
-        Ok(decision.appended())
+        contexts.entry(context.clone()).or_default().append(append, limits, now)
     }
 
-    /// Erases the personal data of `subject` in every context, and returns each context it erased
-    /// some in, with how many events' and inbox commands' data.
+    /// Erases the personal data of `subject` in every context at `now`, and returns how many
+    /// events' and inbox commands' data.
     ///
-    /// A context that held some loses its snapshots, which may hold that data too. Appending the
-    /// erasure is left to the caller.
+    /// A context that held some loses its snapshots, which may hold that data too, and gets a
+    /// [`PersonalDataErased`] with `metadata`, all under one lock.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`](crate::Error::Internal) if an event's payload no longer
-    /// merges, which an accepted append's always does.
-    pub fn erase(&self, subject: &Tag) -> Result<Vec<(ContextName, u64)>> {
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the erasure's event is over `limits`,
+    /// and [`Error::Internal`](crate::Error::Internal) if an event's payload no longer merges,
+    /// which an accepted append's always does.
+    pub fn erase(&self, subject: &Tag, metadata: &Metadata, limits: Limits, now: SystemTime) -> Result<u64> {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut erased: Vec<(ContextName, u64)> = inboxes
@@ -565,12 +581,21 @@ impl MemoryEngine {
             }
         }
         erased.retain(|(_, count)| *count > 0);
-        for (name, _) in &erased {
-            if let Some(context) = contexts.get_mut(name) {
-                context.snapshots.clear();
-            }
+        let append = Append {
+            events: vec![NewEvent::from_event(&PersonalDataErased {
+                subject: subject.clone(),
+            })?],
+            metadata: metadata.clone(),
+            ..Append::default()
+        };
+        let mut total = 0;
+        for (name, count) in erased {
+            let context = contexts.entry(name).or_default();
+            context.snapshots.clear();
+            context.append(&append, limits, now)?;
+            total += count;
         }
-        Ok(erased)
+        Ok(total)
     }
 
     /// Submits `command` to the inbox of `context`, once per actor and idempotency key,

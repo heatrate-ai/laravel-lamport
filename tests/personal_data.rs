@@ -275,6 +275,36 @@ async fn erasing_deletes_the_snapshots_of_each_context_that_held_the_subjects_da
     assert_eq!(other.snapshot.map(|snapshot| snapshot.state), Some("2".to_owned()));
 }
 
+async fn a_snapshot_of_a_state_read_before_an_erase_is_not_kept(store: Store) {
+    let context = ContextName::default();
+    ada_and_bob(&store, &context).await;
+    let criteria = vec![tagged(&[("course", "c1")])];
+    let snapshot = |head| NewSnapshot {
+        key: Snapshots::<u32>::version(1).key(&context, "Enroll", &criteria),
+        command: CommandName::new("Enroll").unwrap(),
+        version: 1,
+        criteria: criteria.clone(),
+        head,
+        state: "2".to_owned(),
+    };
+    let before = store.read(&context, &[], Position::new(0), None).await.unwrap().head;
+    store.erase(&student("ada"), &Metadata::default()).await.unwrap();
+    let after = store.read(&context, &[], Position::new(0), None).await.unwrap().head;
+    let kept = async || {
+        let read = store
+            .read_from_snapshot(&context, &criteria, &snapshot(before).key)
+            .await;
+        read.unwrap().snapshot.map(|snapshot| snapshot.head)
+    };
+
+    store.write_snapshot(&context, &snapshot(before)).await.unwrap();
+    let stale = kept().await;
+    store.write_snapshot(&context, &snapshot(after)).await.unwrap();
+
+    assert_eq!(stale, None, "its state can hold what was erased since");
+    assert_eq!(kept().await, Some(after));
+}
+
 macro_rules! on_both_engines {
     ($($name:ident),* $(,)?) => {
         mod memory {
@@ -318,6 +348,7 @@ on_both_engines!(
     a_subjects_tag_still_selects_its_events_and_its_erasure,
     a_second_erase_changes_nothing,
     erasing_deletes_the_snapshots_of_each_context_that_held_the_subjects_data,
+    a_snapshot_of_a_state_read_before_an_erase_is_not_kept,
 );
 
 mod kept {

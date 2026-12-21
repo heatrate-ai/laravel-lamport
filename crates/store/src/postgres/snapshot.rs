@@ -1,11 +1,13 @@
 //! Snapshots: read with the events after them in one statement, and written by upsert.
 
 use lamport_core::{
-    Criterion, Error, EventName, FromSnapshot, NewSnapshot, Position, Result, SnapshotKey, StoredSnapshot,
+    Criterion, Error, Event, EventName, FromSnapshot, NewSnapshot, PersonalDataErased, Position, Result, SnapshotKey,
+    StoredSnapshot,
 };
 use laravel::db::FromRow;
 use laravel::time::Timestamp;
 
+use super::append::{HeadLock, lock_head};
 use super::personal::fetch_apart;
 use super::read::{Row, check_personal_tags, named, personal_of, selected, selection};
 use super::statement::{Statement, bigint, connection, storage};
@@ -109,13 +111,17 @@ pub(crate) async fn read_from_snapshot(
 /// Keeps `snapshot` in a context, at `now`, replacing the one under its key unless that one's
 /// head is past this one's.
 ///
+/// Nothing is written if personal data was erased at or after the snapshot's head: its state was
+/// read before that, so it can hold the data. The head's lock keeps an erase from committing
+/// between this check and the write.
+///
 /// The write is a transaction of its own, or a savepoint in one already open on the context's
 /// connection, so a failed write leaves that transaction usable.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the criteria do
-/// not serialize, which names and tags always do.
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the head's row is
+/// missing, or if the criteria do not serialize, which names and tags always do.
 pub(crate) async fn write_snapshot(
     tables: &ContextTables,
     snapshot: &NewSnapshot,
@@ -132,19 +138,25 @@ pub(crate) async fn write_snapshot(
         write.timestamp(now),
     ]
     .join(", ");
+    let (erased, head) = (
+        write.text(PersonalDataErased::NAME),
+        write.integer(bigint(snapshot.head.value())),
+    );
     write.sql = format!(
-        r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) VALUES ({values}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
+        r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) SELECT {values} WHERE NOT EXISTS (SELECT 1 FROM "{events}" e WHERE e.name = {erased} AND e.position >= {head}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
         snapshots = tables.snapshots,
+        events = tables.events,
     );
     // A transaction of its own: inside a durable command's attempt that makes it a savepoint,
     // so a write that fails never aborts the attempt's transaction.
     connection(tables)?
         .transaction(async move |tx| {
+            lock_head(tx, tables, HeadLock::Snapshot).await?;
             write.within(tx).statement().await?;
             Ok(())
         })
         .await
-        .map_err(storage)
+        .map_err(|error| error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error)))
 }
 
 /// Returns criteria as a snapshot keeps them: `[{"names": [..], "tags": [[key, value], ..]}, ..]`,

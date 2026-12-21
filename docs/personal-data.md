@@ -105,6 +105,8 @@ In every [context](configuration.md#contexts) that holds some of the person's da
 
 The function returns how many events and waiting durable commands lost data. Erasing the same person again does nothing, unless there is new data: a person who comes back later has new events, whose values are kept until they are erased in turn.
 
+An append that commits while an erase runs is either erased too or comes after the `PersonalDataErased` event, and a command that read the data before the erase can't write it into a new snapshot.
+
 The next run of each snapshotted command folds its events from the first one, so on a context with long histories, expect slower commands right after an erase.
 
 <a name="read-models"></a>

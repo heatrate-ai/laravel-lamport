@@ -9,9 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, FromSnapshot, Limits, MemoryEngine, Metadata, NewCommand, NewEvent, NewSnapshot, ParkedFailure,
-    PersonalDataErased, Position, ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent,
-    Submitted, SubmittedCommand, Tag, TagKey, failures,
+    Failure, FromSnapshot, Limits, MemoryEngine, Metadata, NewCommand, NewSnapshot, ParkedFailure, Position,
+    ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent, Submitted, SubmittedCommand, Tag,
+    TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -259,6 +259,9 @@ impl Store {
     }
 
     /// Keeps `snapshot` in `context`, replacing the one under its key unless that one is newer.
+    ///
+    /// Nothing is kept if personal data was [erased](Self::erase) since the snapshot's head, which
+    /// its state can still hold.
     ///
     /// # Errors
     ///
@@ -871,21 +874,7 @@ impl Store {
     #[tracing::instrument(name = "lamport.erase", skip_all, fields(subject = %subject.key, erased = tracing::field::Empty))]
     pub async fn erase(&self, subject: &Tag, metadata: &Metadata) -> Result<u64> {
         let erased = match &self.engine {
-            Engine::Memory(engine) => {
-                let mut erased = 0;
-                for (context, events) in engine.erase(subject)? {
-                    let append = Append {
-                        events: vec![NewEvent::from_event(&PersonalDataErased {
-                            subject: subject.clone(),
-                        })?],
-                        metadata: metadata.clone(),
-                        ..Append::default()
-                    };
-                    engine.append(&context, &append, self.limits, (self.clock)())?;
-                    erased += events;
-                }
-                erased
-            }
+            Engine::Memory(engine) => engine.erase(subject, metadata, self.limits, (self.clock)())?,
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => {
                 let mut erased = 0;

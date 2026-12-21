@@ -2,9 +2,8 @@
 
 use lamport_core::{Append, ContextName, Limits, Metadata, NewEvent, PersonalDataErased, Result, Tag};
 use laravel::db::Transaction;
-use laravel::time::ZonedDateTime;
 
-use super::append::decided;
+use super::append::{HeadLock, decided, lock_head};
 use super::statement::{Statement, connection, storage};
 use super::tables::ContextTables;
 
@@ -14,9 +13,15 @@ use super::tables::ContextTables;
 /// The subject's rows keep their reference and lose their fields, so a read tells erased data
 /// from lost data. If any were erased, the erasure is recorded, every snapshot of the context is
 /// deleted, since a state can hold the data of people its criteria don't name, and
-/// [`PersonalDataErased`] is appended with `metadata`. Beside the events, all of it is one
-/// transaction. On another connection, the data is erased and the erasure recorded there first;
-/// an erase that fails after is finished by the next one, which can append the event twice.
+/// [`PersonalDataErased`] is appended with `metadata`.
+///
+/// Beside the events, all of it is one transaction, which locks the head first: an append either
+/// committed before, and its data is erased, or comes after the event.
+///
+/// On another connection, the data is erased and the erasure recorded there first. An append that
+/// wrote its data after that can still come before the event, so once the event is appended, the
+/// erase looks again, until it finds nothing new. One that fails on the way is finished by the
+/// next. Either can append the event more than once.
 ///
 /// # Errors
 ///
@@ -34,7 +39,6 @@ pub(crate) async fn erase(
         metadata,
         limits,
         notify,
-        now: laravel::now(),
     };
     let error = |error: laravel::Error| {
         error
@@ -42,47 +46,55 @@ pub(crate) async fn erase(
             .cloned()
             .unwrap_or_else(|| storage(error))
     };
-    match tables.personal_apart() {
-        None => connection(tables)?
+    let Some(name) = tables.personal_apart() else {
+        return connection(tables)?
             .transaction(async |tx| {
+                lock_head(tx, tables, HeadLock::Erase).await?;
                 let erased = erasing.clear(tx).await?;
-                if erasing.pending(tx).await? {
+                if let Some(recorded) = erasing.pending(tx).await? {
                     erasing.announce(tx).await?;
-                    erasing.announced(tx).await?;
+                    erasing.announced(tx, recorded).await?;
                 }
                 Ok(erased)
             })
             .await
-            .map_err(error),
-        Some(name) => {
-            let personal = laravel::db::connection(name).map_err(storage)?;
-            let (erased, pending) = personal
-                .transaction(async |tx| Ok((erasing.clear(tx).await?, erasing.pending(tx).await?)))
-                .await
-                .map_err(error)?;
-            if pending {
-                connection(tables)?
-                    .transaction(async |tx| Ok(erasing.announce(tx).await?))
-                    .await
-                    .map_err(error)?;
-                personal
-                    .transaction(async |tx| Ok(erasing.announced(tx).await?))
-                    .await
-                    .map_err(error)?;
-            }
-            Ok(erased)
-        }
+            .map_err(error);
+    };
+    let personal = laravel::db::connection(name).map_err(storage)?;
+    let mut erased = 0;
+    loop {
+        let (cleared, pending) = personal
+            .transaction(async |tx| Ok((erasing.clear(tx).await?, erasing.pending(tx).await?)))
+            .await
+            .map_err(error)?;
+        erased += cleared;
+        let Some(recorded) = pending else {
+            return Ok(erased);
+        };
+        connection(tables)?
+            .transaction(async |tx| {
+                lock_head(tx, tables, HeadLock::Erase).await?;
+                Ok(erasing.announce(tx).await?)
+            })
+            .await
+            .map_err(error)?;
+        personal
+            .transaction(async |tx| Ok(erasing.announced(tx, recorded).await?))
+            .await
+            .map_err(error)?;
     }
 }
 
-/// One erasure of a subject in a context, at `now`, whose event is appended with `metadata`.
+/// When an erasure was recorded, in microseconds since 1970, which is as exact as PostgreSQL keeps it.
+const ERASED_AT: &str = "(extract(epoch FROM erased_at) * 1000000)::bigint";
+
+/// The erasing of a subject in a context, whose event is appended with `metadata`.
 struct Erasing<'a> {
     tables: &'a ContextTables,
     subject: &'a Tag,
     metadata: &'a Metadata,
     limits: Limits,
     notify: Option<&'a ContextName>,
-    now: ZonedDateTime,
 }
 
 impl Erasing<'_> {
@@ -124,7 +136,7 @@ impl Erasing<'_> {
                 record.text(self.subject.key.as_str()),
                 record.text(self.subject.value.as_str()),
             );
-            let at = record.timestamp(self.now.clone());
+            let at = record.timestamp(laravel::now());
             record.sql = format!(
                 r#"INSERT INTO "{}" (subject_key, subject_value, erased_at) VALUES ({key}, {value}, {at}) ON CONFLICT (subject_key, subject_value) DO UPDATE SET erased_at = excluded.erased_at, announced_at = NULL"#,
                 self.tables.erasures
@@ -134,27 +146,24 @@ impl Erasing<'_> {
         Ok(erased)
     }
 
-    /// Returns whether the subject's erasure is recorded and its event not appended yet.
+    /// Returns when the subject was erased, as [`ERASED_AT`], if the event of that erasure is not
+    /// appended yet.
     ///
     /// # Errors
     ///
     /// Returns [`lamport_core::Error::Storage`] if the database fails.
-    async fn pending(&self, tx: &mut Transaction<'_>) -> Result<bool> {
+    async fn pending(&self, tx: &mut Transaction<'_>) -> Result<Option<i64>> {
         let mut pending = Statement::default();
         let subject = self.subject(&mut pending);
         pending.sql = format!(
-            r#"SELECT announced_at IS NULL FROM "{}" WHERE {subject}"#,
+            r#"SELECT {ERASED_AT} FROM "{}" WHERE {subject} AND announced_at IS NULL"#,
             self.tables.erasures
         );
-        Ok(pending
-            .within(tx)
-            .scalar::<bool>()
-            .await
-            .map_err(storage)?
-            .unwrap_or(false))
+        pending.within(tx).scalar::<i64>().await.map_err(storage)
     }
 
-    /// Deletes every snapshot of the context and appends [`PersonalDataErased`].
+    /// Deletes every snapshot of the context and appends [`PersonalDataErased`], under the lock of
+    /// the head that keeps snapshots of older states from being written meanwhile.
     ///
     /// # Errors
     ///
@@ -180,17 +189,19 @@ impl Erasing<'_> {
         Ok(())
     }
 
-    /// Records that the erasure's event is appended.
+    /// Records that the event of the erasure `recorded` at that time is appended, unless a newer
+    /// one, whose event is not, replaced it.
     ///
     /// # Errors
     ///
     /// Returns [`lamport_core::Error::Storage`] if the database fails.
-    async fn announced(&self, tx: &mut Transaction<'_>) -> Result<()> {
+    async fn announced(&self, tx: &mut Transaction<'_>, recorded: i64) -> Result<()> {
         let mut announced = Statement::default();
-        let at = announced.timestamp(self.now.clone());
+        let at = announced.timestamp(laravel::now());
+        let recorded = announced.integer(recorded);
         let subject = self.subject(&mut announced);
         announced.sql = format!(
-            r#"UPDATE "{}" SET announced_at = {at} WHERE {subject}"#,
+            r#"UPDATE "{}" SET announced_at = {at} WHERE {subject} AND {ERASED_AT} = {recorded}"#,
             self.tables.erasures
         );
         announced.within(tx).statement().await.map_err(storage)?;

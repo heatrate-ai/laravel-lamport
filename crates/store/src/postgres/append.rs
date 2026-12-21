@@ -88,7 +88,7 @@ pub(super) async fn decided(
     limits: Limits,
     notify: Option<&ContextName>,
 ) -> Result<Appended> {
-    let head = lock_head(tx, tables).await?;
+    let head = lock_head(tx, tables, HeadLock::Append).await?;
     let earlier = match &append.id {
         Some(id) => earlier(tx, tables, append, id).await?,
         None => None,
@@ -121,20 +121,40 @@ pub(super) async fn decided(
     }
 }
 
+/// How a transaction locks a context's head row, which decides whom it takes turns with.
+///
+/// Whatever else a transaction locks, the head comes first, so two never wait for each other: an
+/// erase then locks the subject's personal data and the snapshots, as a durable attempt that
+/// appended and keeps a snapshot does.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum HeadLock {
+    /// An append's, which takes turns with other appends and with erases.
+    Append,
+    /// An erase's, which takes turns with everyone.
+    Erase,
+    /// That of writing a snapshot, which takes turns with erases only.
+    Snapshot,
+}
+
 /// Locks the context's head row and returns the position the next event gets.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the row is
 /// missing or negative.
-async fn lock_head(tx: &mut Transaction<'_>, tables: &ContextTables) -> Result<Position> {
+pub(super) async fn lock_head(tx: &mut Transaction<'_>, tables: &ContextTables, lock: HeadLock) -> Result<Position> {
     // ponytail: the head row stays locked until the append commits, so one context takes about
     // one append per commit's flush, near 800 a second however many writers it has (measured
     // in Phase 7). Group commit, one transaction for the appends waiting on the lock, if a
     // context needs more.
     let head = &tables.head;
+    let strength = match lock {
+        HeadLock::Append => "NO KEY UPDATE",
+        HeadLock::Erase => "UPDATE",
+        HeadLock::Snapshot => "KEY SHARE",
+    };
     let next = Statement {
-        sql: format!(r#"SELECT next_position FROM "{head}" FOR NO KEY UPDATE"#),
+        sql: format!(r#"SELECT next_position FROM "{head}" FOR {strength}"#),
         binds: Vec::new(),
     }
     .within(tx)

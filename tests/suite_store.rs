@@ -11,6 +11,7 @@ mod support;
 mod concurrency;
 mod contract;
 mod criteria;
+mod erase_races;
 mod events;
 mod metrics;
 mod model;

@@ -2,7 +2,7 @@
 
 use lamport::ContextTables;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, DatabaseManager};
+use laravel::db::{self, AssertSqlSafe, DatabaseManager};
 use laravel::testing::prelude::*;
 
 use super::database_url;
@@ -40,4 +40,25 @@ pub async fn drop_tables(tables: &ContextTables) {
         .transaction(async |tx| lamport::drop_context_tables(tx, tables).await)
         .await
         .unwrap();
+}
+
+/// Returns once a session waits for a lock on one of `context`'s tables, or `ended` says that the
+/// work expected to wait is over.
+///
+/// It looks on the default connection: inside a transaction, the list of sessions never changes.
+pub async fn until_waiting_for_a_lock(context: &str, ended: impl Fn() -> bool) {
+    let waiting =
+        format!("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%{context}%'");
+    while !ended() {
+        let waiting = db::default_connection()
+            .unwrap()
+            .query(AssertSqlSafe(waiting.clone()))
+            .scalar::<i64>()
+            .await
+            .unwrap();
+        if waiting > Some(0) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
 }
