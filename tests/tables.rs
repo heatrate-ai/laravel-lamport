@@ -425,6 +425,30 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn personal_data_on_its_own_connection_gets_its_tables_there_and_not_with_the_events(_app: Application) {
+        let courses = ContextTables {
+            personal_connection: Some("vault".to_owned()),
+            ..ContextTables::new(&ContextName::new("courses").unwrap()).unwrap()
+        };
+
+        db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        let with_the_events = tables_like("courses\\_%").await;
+        db::transaction(async |tx| lamport::create_personal_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        let left = tables_like("courses\\_%").await;
+
+        assert_eq!(with_the_events.len(), 9);
+        assert!(!with_the_events.contains(&"courses_personal".to_owned()));
+        assert_eq!(left, ["courses_erasures", "courses_personal"]);
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn tables_with_the_same_name_are_refused_before_anything_is_created(_app: Application) {
         let courses = ContextName::new("courses").unwrap();
         let tables = ContextTables {

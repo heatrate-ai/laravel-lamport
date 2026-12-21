@@ -138,6 +138,10 @@ pub struct ContextConfig {
     pub personal_table: String,
     /// The table of erased subjects.
     pub erasures_table: String,
+    /// The connection of the personal data and erasures tables, or `None` to keep them with
+    /// the events. On another connection, personal data can be backed up and kept apart from
+    /// the events, at the cost of one more query per read and a write that commits first.
+    pub personal_connection: Option<String>,
 }
 
 impl fmt::Debug for ContextConfig {
@@ -156,6 +160,7 @@ impl fmt::Debug for ContextConfig {
             .field("snapshots_table", &self.snapshots_table)
             .field("personal_table", &self.personal_table)
             .field("erasures_table", &self.erasures_table)
+            .field("personal_connection", &self.personal_connection)
             .finish()
     }
 }
@@ -182,6 +187,7 @@ impl ContextConfig {
             snapshots_table: table("SNAPSHOTS_TABLE", "snapshots"),
             personal_table: table("PERSONAL_TABLE", "personal"),
             erasures_table: table("ERASURES_TABLE", "erasures"),
+            personal_connection: env.get(&format!("{prefix}PERSONAL_CONNECTION")),
         }
     }
 }
@@ -193,7 +199,8 @@ impl ContextConfig {
 /// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
 /// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`,
 /// `LAMPORT_DEAD_LETTERS_TABLE`, `LAMPORT_CHECKPOINTS_TABLE`, `LAMPORT_PARKED_TABLE`,
-/// `LAMPORT_SNAPSHOTS_TABLE`, `LAMPORT_PERSONAL_TABLE`, and `LAMPORT_ERASURES_TABLE`; a declared
+/// `LAMPORT_SNAPSHOTS_TABLE`, `LAMPORT_PERSONAL_TABLE`, `LAMPORT_ERASURES_TABLE`, and
+/// `LAMPORT_PERSONAL_CONNECTION`; a declared
 /// context reads the same names with its own name after `LAMPORT_`, in uppercase with each
 /// character other than a letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
 #[derive(Debug, Clone, PartialEq, Eq)]

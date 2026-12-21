@@ -6,6 +6,7 @@ use lamport_core::{
 use laravel::db::FromRow;
 use laravel::time::Timestamp;
 
+use super::personal::fetch_apart;
 use super::read::{Row, personal_of, selected, selection};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
@@ -75,11 +76,12 @@ pub(crate) async fn read_from_snapshot(
         snapshots = tables.snapshots,
         personal = personal_of(tables, "e"),
     );
-    let rows = read
+    let mut rows = read
         .on(&connection(tables)?)
         .select_as::<SnapshotRow>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     let mut snapshot = None;
     let rows = rows
         .into_iter()

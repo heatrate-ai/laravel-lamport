@@ -18,6 +18,7 @@ use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
 
 use super::listen::Channel;
+use super::personal::{self, COLUMNS, fetch_apart, references, write_apart};
 use super::read::{PersonalRow, matches, personal_of};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
@@ -34,6 +35,10 @@ type StoredRow = (String, String, String, Option<String>);
 /// writes what it is told in one statement. With `notify`, that statement also notifies the
 /// events channel with the context's name, which PostgreSQL delivers once the append commits.
 ///
+/// Personal data kept on another connection is written and committed there first, so an event
+/// never refers to data that is missing; an append that fails after leaves data no event refers
+/// to, for pruning.
+///
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
@@ -43,8 +48,16 @@ pub(crate) async fn append(
     limits: Limits,
     notify: Option<&ContextName>,
 ) -> Result<Appended> {
+    let references = references(append);
+    write_apart(tables, append, &references, laravel::now()).await?;
+    #[cfg(feature = "failure_injection")]
+    fail::fail_point!(lamport_core::failpoints::AFTER_PERSONAL_WRITE, |_| {
+        Err(Error::Storage(
+            "a failure was injected after the personal data was written".to_owned(),
+        ))
+    });
     connection(tables)?
-        .transaction(async |tx| Ok(decided(tx, tables, append, limits, notify).await?))
+        .transaction(async |tx| Ok(decided(tx, tables, append, &references, limits, notify).await?))
         .await
         .map_err(|error| error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error)))
 }
@@ -58,6 +71,7 @@ async fn decided(
     tx: &mut Transaction<'_>,
     tables: &ContextTables,
     append: &Append,
+    references: &[Option<String>],
     limits: Limits,
     notify: Option<&ContextName>,
 ) -> Result<Appended> {
@@ -84,7 +98,7 @@ async fn decided(
     match decide(head, earlier, violated, append, limits)? {
         Decision::Repeat(appended) => Ok(appended),
         Decision::Accept(appended) => {
-            write(tables, append, appended, &laravel::now(), notify)?
+            write(tables, append, references, appended, &laravel::now(), notify)?
                 .within(tx)
                 .statement()
                 .await
@@ -184,7 +198,8 @@ async fn earlier(
         personal_of(tables, "e"),
         tables.events
     );
-    let rows = stored.within(tx).select_as::<StoredRow>().await.map_err(storage)?;
+    let mut rows = stored.within(tx).select_as::<StoredRow>().await.map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.3)).await?;
     Ok(Some(Earlier {
         appended: appended(first, next)?,
         same_events: same_events(&rows, &append.events)?,
@@ -205,8 +220,11 @@ fn violated(tables: &ContextTables, condition: &Condition) -> Statement {
     statement
 }
 
-/// Returns the statement that writes an accepted append: the head moves to `appended.next`,
-/// the events and their tags are inserted from `appended.first` on, and so is the receipt.
+/// Returns the statement that writes an accepted append.
+///
+/// The head moves to `appended.next`, the events and their tags are inserted from
+/// `appended.first` on, and so is the receipt. Each event keeps its reference among `references`, and its personal data is inserted under it,
+/// unless that data is on another connection, where it was written first.
 ///
 /// With `notify`, it notifies the events channel with that context's name.
 ///
@@ -218,6 +236,7 @@ fn violated(tables: &ContextTables, condition: &Condition) -> Statement {
 fn write(
     tables: &ContextTables,
     append: &Append,
+    references: &[Option<String>],
     appended: Appended,
     now: &ZonedDateTime,
     notify: Option<&ContextName>,
@@ -231,7 +250,8 @@ fn write(
     let mut events = Vec::with_capacity(append.events.len());
     let mut positions = Vec::with_capacity(append.events.len());
     let mut personal = Vec::new();
-    for (offset, event) in append.events.iter().enumerate() {
+    let inline = tables.personal_apart().is_none();
+    for ((offset, event), reference) in append.events.iter().enumerate().zip(references) {
         let offset = u64::try_from(offset).map_err(|error| Error::Internal(format!("too many events: {error}")))?;
         let at_position = appended
             .first
@@ -244,20 +264,17 @@ fn write(
         let tags = statement.text(tags_json(&event.tags)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
         let metadata = metadata.get_or_insert_with(|| bind_metadata(&mut statement, &append.metadata));
-        let reference = if event.personal.is_empty() {
-            "NULL".to_owned()
-        } else {
-            // Panics only if the operating system gives no random bytes, as Laravel's sessions do.
-            let reference = format!("{}::uuid", statement.text(laravel::str::uuid7().to_string()));
-            for entry in &event.personal {
-                let (key, value) = (
-                    statement.text(entry.subject.key.as_str()),
-                    statement.text(entry.subject.value.as_str()),
-                );
-                let fields = statement.text(entry.fields.as_json());
-                personal.push(format!("({reference}, {key}, {value}, {fields}::json, {at})"));
+        let reference = match reference {
+            None => "NULL".to_owned(),
+            Some(reference) => {
+                let reference = format!("{}::uuid", statement.text(reference.as_str()));
+                if inline {
+                    for entry in &event.personal {
+                        personal.push(personal::row(&mut statement, &reference, entry, at));
+                    }
+                }
+                reference
             }
-            reference
         };
         events.push(format!(
             "({position}, {name}, {payload}::json, {tags}::jsonb, {metadata}, {at}, {reference})"
@@ -275,7 +292,7 @@ fn write(
     if !personal.is_empty() {
         let _ = write!(
             sql,
-            r#", p AS (INSERT INTO "{}" (reference, subject_key, subject_value, fields, written_at) VALUES {})"#,
+            r#", p AS (INSERT INTO "{}" {COLUMNS} VALUES {})"#,
             tables.personal,
             personal.join(", ")
         );
@@ -427,7 +444,7 @@ mod tests {
     };
     use laravel::time::ZonedDateTime;
 
-    use super::{same_events, violated, write};
+    use super::{references, same_events, violated, write};
     use crate::postgres::statement::Bind;
     use crate::postgres::tables::ContextTables;
 
@@ -481,7 +498,7 @@ mod tests {
             next: Position::new(6),
         };
 
-        let statement = write(&tables(), &append, appended, &now(), None).unwrap();
+        let statement = write(&tables(), &append, &references(&append), appended, &now(), None).unwrap();
 
         assert_eq!(
             statement.sql,
@@ -535,7 +552,7 @@ mod tests {
             next: Position::new(1),
         };
 
-        let statement = write(&tables(), &append, appended, &now(), None).unwrap();
+        let statement = write(&tables(), &append, &references(&append), appended, &now(), None).unwrap();
 
         assert_eq!(
             statement.sql,

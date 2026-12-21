@@ -11,6 +11,7 @@ use laravel::db::FromRow;
 use laravel::time::Timestamp;
 use serde_json::value::RawValue;
 
+use super::personal::fetch_apart;
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -62,7 +63,13 @@ impl PersonalRow {
 
 /// Returns the SQL expression of the personal data of the event aliased `event`, as `personal`:
 /// a JSON array of `[key, value, fields]`, one per subject, or `NULL` for an event without any.
+///
+/// Personal data on another connection can't be joined: the expression is then the event's
+/// reference, which [`fetch_apart`] replaces with the data.
 pub(super) fn personal_of(tables: &ContextTables, event: &str) -> String {
+    if tables.personal_apart().is_some() {
+        return format!("{event}.reference::text AS personal");
+    }
     // ponytail: one index lookup per event with personal data, about 1 µs each: reading 10,000
     // such events takes 14.8 ms of SQL against 5.3 ms without (measured in Phase 17). Join the selected
     // events' references in one hash join if reads that long ever matter more than snapshots.
@@ -84,11 +91,12 @@ pub(crate) async fn read(
     from: Position,
     limit: Option<usize>,
 ) -> Result<Selection> {
-    let rows = statement(tables, criteria, from, limit)
+    let mut rows = statement(tables, criteria, from, limit)
         .on(&connection(tables)?)
         .select_as::<Row>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     selection(rows)
 }
 
@@ -170,11 +178,12 @@ pub(crate) async fn at(tables: &ContextTables, positions: &[Position]) -> Result
             tables.events
         ),
     );
-    let rows = read
+    let mut rows = read
         .on(&connection(tables)?)
         .select_as::<Row>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     Ok(selection(rows)?.events)
 }
 

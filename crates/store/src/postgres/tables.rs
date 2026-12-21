@@ -106,6 +106,13 @@ pub struct ContextTables {
     pub personal: TableName,
     /// The erased subjects, one row per subject, with when each was erased.
     pub erasures: TableName,
+    /// The database connection of [`personal`](Self::personal) and
+    /// [`erasures`](Self::erasures), when it is not [`connection`](Self::connection). `None`
+    /// keeps them with the events, where an append writes its personal data in its own
+    /// transaction and a read joins it. On another connection, an append writes the personal
+    /// data first and commits it, a read fetches it in one more query, and
+    /// [`Store::prune_personal`](crate::Store::prune_personal) removes what no event refers to.
+    pub personal_connection: Option<String>,
 }
 
 impl ContextTables {
@@ -133,16 +140,48 @@ impl ContextTables {
             snapshots: table("snapshots")?,
             personal: table("personal")?,
             erasures: table("erasures")?,
+            personal_connection: None,
         })
     }
 
-    /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 11] {
-        self.all()
+    /// Returns each table name, events first, with the connection it is on: `None` for the
+    /// default one.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (Option<&String>, &TableName)> {
+        let personal = self.personal_apart().or(self.connection.as_ref());
+        let events = self.events_tables().map(|table| (self.connection.as_ref(), table));
+        events
+            .into_iter()
+            .chain(self.personal_tables().map(|table| (personal, table)))
+    }
+
+    /// Returns the connection of the personal data, if it is not the events' one.
+    pub(crate) fn personal_apart(&self) -> Option<&String> {
+        self.personal_connection
+            .as_ref()
+            .filter(|personal| Some(*personal) != self.connection.as_ref())
+    }
+
+    /// Returns the tables on the events' connection, events first.
+    fn on_events_connection(&self) -> impl Iterator<Item = &TableName> {
+        let personal = match self.personal_apart() {
+            Some(_) => None,
+            None => Some(self.personal_tables()),
+        };
+        self.events_tables().into_iter().chain(personal.into_iter().flatten())
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 11] {
+    fn all(&self) -> impl Iterator<Item = &TableName> {
+        self.events_tables().into_iter().chain(self.personal_tables())
+    }
+
+    /// Returns the tables of personal data.
+    fn personal_tables(&self) -> [&TableName; 2] {
+        [&self.personal, &self.erasures]
+    }
+
+    /// Returns the tables that are always on the events' connection, events first.
+    fn events_tables(&self) -> [&TableName; 9] {
         [
             &self.events,
             &self.tags,
@@ -153,8 +192,6 @@ impl ContextTables {
             &self.checkpoints,
             &self.parked,
             &self.snapshots,
-            &self.personal,
-            &self.erasures,
         ]
     }
 
@@ -164,7 +201,7 @@ impl ContextTables {
     ///
     /// Returns [`Error::Invalid`] naming a table used twice.
     fn check_distinct(&self) -> Result<()> {
-        let all = self.all();
+        let all: Vec<&TableName> = self.all().collect();
         for (index, table) in all.iter().enumerate() {
             if all.iter().skip(index + 1).any(|other| other == table) {
                 return Err(Error::Invalid(format!(
@@ -179,7 +216,9 @@ impl ContextTables {
 /// Creates a context's tables, as the [`migration!`] macro does under their default names.
 ///
 /// Call it from a migration of your own when you rename a context's tables. It runs on the
-/// migration's connection, whatever [`ContextTables::connection`] says.
+/// migration's connection, whatever [`ContextTables::connection`] says. With a
+/// [`personal_connection`](ContextTables::personal_connection) of their own, the tables of
+/// personal data are left out: create them on that connection with [`create_personal_tables`].
 ///
 /// # Errors
 ///
@@ -224,6 +263,8 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
         format!(r#"CREATE INDEX ON "{events}" (name, position)"#),
+        // What pruning personal data kept on another connection looks events up by.
+        format!(r#"CREATE INDEX ON "{events}" (reference) WHERE reference IS NOT NULL"#),
         format!(
             r#"CREATE TABLE "{tags}" (
                 key text NOT NULL,
@@ -288,11 +329,21 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         .into_iter()
         .chain(processor_tables(&tables.checkpoints, &tables.parked))
         .chain(snapshot_tables(&tables.snapshots))
-        .chain(personal_tables(&tables.personal, &tables.erasures))
+        .chain(beside_the_events(tables))
     {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
     Ok(())
+}
+
+/// Returns the statements that create the tables of personal data, if they are on the events'
+/// connection.
+fn beside_the_events(tables: &ContextTables) -> impl Iterator<Item = String> {
+    let beside = tables.personal_apart().is_none();
+    beside
+        .then(|| personal_tables(&tables.personal, &tables.erasures))
+        .into_iter()
+        .flatten()
 }
 
 /// Returns the statements that create the tables of a context's event processors.
@@ -373,19 +424,58 @@ fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
     ]
 }
 
+/// Creates the tables of a context's personal data kept on a connection of its own.
+///
+/// Call it from a migration that runs on the
+/// [`personal_connection`](ContextTables::personal_connection), since [`create_context_tables`]
+/// leaves these tables out when the personal data has a connection of its own. It runs on the
+/// transaction's connection.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses a statement, such as when a table already exists.
+pub async fn create_personal_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    for statement in personal_tables(&tables.personal, &tables.erasures) {
+        tx.query(AssertSqlSafe(statement)).statement().await?;
+    }
+    Ok(())
+}
+
 /// Drops a context's tables, those that exist.
 ///
 /// Use it in a test that created a context's tables with [`create_context_tables`], to remove
-/// them again. It runs on the transaction's connection.
+/// them again. It runs on the transaction's connection, and leaves out the tables of personal
+/// data kept on a connection of their own, which [`drop_personal_tables`] drops.
 ///
 /// # Errors
 ///
 /// Returns an error if the database refuses the statement.
 pub async fn drop_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
-    // Names are checked, so quoting them is enough; dead letters reference commands, and
-    // dropping them together drops the reference too.
-    let names = tables.all().map(|table| format!(r#""{table}""#)).join(", ");
-    tx.query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {names}")))
+    // Dead letters reference commands, and dropping them together drops the reference too.
+    drop_tables(tx, tables.on_events_connection()).await
+}
+
+/// Drops the tables of a context's personal data, those that exist.
+///
+/// Use it in a test that created them with [`create_personal_tables`], to remove them again. It
+/// runs on the transaction's connection.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses the statement.
+pub async fn drop_personal_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    drop_tables(tx, tables.personal_tables().into_iter()).await
+}
+
+/// Drops `tables`, those that exist, in one statement.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses the statement.
+async fn drop_tables(tx: &mut Transaction<'_>, tables: impl Iterator<Item = &TableName>) -> laravel::Result<()> {
+    // Names are checked, so quoting them is enough.
+    let names: Vec<String> = tables.map(|table| format!(r#""{table}""#)).collect();
+    tx.query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {}", names.join(", "))))
         .statement()
         .await?;
     Ok(())

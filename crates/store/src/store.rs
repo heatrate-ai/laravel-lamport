@@ -180,8 +180,8 @@ impl Store {
             if configured.contains_key(&context) {
                 return Err(Error::Invalid(format!("the context `{context}` is given twice")));
             }
-            for table in tables.names() {
-                let connection = tables.connection.as_ref().or(default.as_ref());
+            for (connection, table) in tables.names() {
+                let connection = connection.or(default.as_ref());
                 if !claimed.insert((connection.cloned(), table.clone())) {
                     return Err(Error::Invalid(format!(
                         "the table `{table}` is used by two contexts, or twice by one"
@@ -838,6 +838,49 @@ impl Store {
                 let mut pruned = 0;
                 for tables in contexts.values() {
                     pruned += postgres::prune_snapshots(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
+        }
+    }
+}
+
+impl Store {
+    /// Removes, from every context, the personal data written more than `window` ago that no
+    /// event refers to, and returns how many rows, one per event and subject.
+    ///
+    /// Only personal data kept on a [connection of its
+    /// own](crate::ContextTables::personal_connection) can lose its event: it is written and
+    /// committed before the append, which may then fail or roll back. Keep the window longer than
+    /// an append takes, durable commands' included. Beside the events, and on the memory engine,
+    /// personal data commits with its events, and none is removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time Laravel's clock holds, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.prune_personal", skip_all)]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine prunes")
+    )]
+    pub async fn prune_personal(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(_) => Ok(0),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the personal data window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_personal(tables, before.clone()).await?;
                 }
                 Ok(pruned)
             }

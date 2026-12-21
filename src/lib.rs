@@ -36,7 +36,7 @@ pub use actor::actor;
 #[doc(inline)]
 pub use execute::{Execution, execute};
 #[doc(inline)]
-pub use foundation::{LamportServiceProvider, prune_receipts, prune_snapshots};
+pub use foundation::{LamportServiceProvider, prune_personal, prune_receipts, prune_snapshots};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
@@ -66,7 +66,9 @@ pub use lamport_macros::{Command, Event, command, event};
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]
 #[doc(inline)]
-pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_context_tables};
+pub use lamport_store::{
+    ContextTables, TableName, create_context_tables, create_personal_tables, drop_context_tables, drop_personal_tables,
+};
 
 /// Defines the migration that creates a context's tables, as Lamport's config names them.
 ///
@@ -75,7 +77,9 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_co
 /// tables. The names come from the [`config::Lamport`] section, `lamport_events` and so on by
 /// default. The tables are created on the migration's connection, the default one. The migration
 /// fails for a context the config does not declare, and for one configured on another
-/// connection, whose tables [`create_context_tables`] creates on that connection.
+/// connection, whose tables [`create_context_tables`] creates on that connection. A context
+/// whose personal data has a connection of its own (`LAMPORT_PERSONAL_CONNECTION`) gets its
+/// other tables here; [`create_personal_tables`] creates the personal data's on that connection.
 ///
 /// Because the migration follows the config, a test application whose config names other
 /// tables must not use `refresh_database`: it would build a shared test database with those

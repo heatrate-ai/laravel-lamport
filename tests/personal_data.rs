@@ -41,7 +41,7 @@ fn appending(events: &[StudentRegistered]) -> Append {
 }
 
 /// Appends Ada's and Bob's registrations, with the definition of the course between them.
-async fn ada_and_bob(store: &Store, context: &ContextName) {
+pub async fn ada_and_bob(store: &Store, context: &ContextName) {
     let defined = Append {
         events: vec![event("CourseDefined", &[("course", "c1")])],
         ..Append::default()
@@ -153,6 +153,18 @@ macro_rules! on_both_engines {
                     super::$name(crate::support::postgres()).await;
                 }
             )*
+        }
+
+        mod on_another_connection {
+            mod slow {
+                $(
+                    #[laravel::test(app = crate::support::create)]
+                    async fn $name(app: laravel::Application) {
+                        super::super::$name(crate::personal_apart::slow::store(&app).await).await;
+                        crate::personal_apart::slow::drop_personal_tables().await;
+                    }
+                )*
+            }
         }
     };
 }

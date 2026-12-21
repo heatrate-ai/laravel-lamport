@@ -25,6 +25,7 @@ fn defaults(context: &str) -> ContextConfig {
         snapshots_table: format!("{context}_snapshots"),
         personal_table: format!("{context}_personal"),
         erasures_table: format!("{context}_erasures"),
+        personal_connection: None,
     }
 }
 
@@ -67,6 +68,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_SNAPSHOTS_TABLE", "shop_shortcuts"),
         ("LAMPORT_PERSONAL_TABLE", "shop_people"),
         ("LAMPORT_ERASURES_TABLE", "shop_forgotten"),
+        ("LAMPORT_PERSONAL_CONNECTION", "vault"),
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
         ("LAMPORT_COMMAND_LEASE", "300"),
@@ -109,6 +111,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
                     snapshots_table: "shop_shortcuts".to_owned(),
                     personal_table: "shop_people".to_owned(),
                     erasures_table: "shop_forgotten".to_owned(),
+                    personal_connection: Some("vault".to_owned()),
                     ..defaults("shop")
                 },
             )]),
