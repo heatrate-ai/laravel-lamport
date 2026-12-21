@@ -271,6 +271,8 @@ mod postgres {
             checkpoints: TableName::new(context.checkpoints_table.as_str())?,
             parked: TableName::new(context.parked_table.as_str())?,
             snapshots: TableName::new(context.snapshots_table.as_str())?,
+            personal: TableName::new(context.personal_table.as_str())?,
+            erasures: TableName::new(context.erasures_table.as_str())?,
         })
     }
 }

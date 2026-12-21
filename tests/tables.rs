@@ -6,7 +6,7 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 9] {
+fn names(tables: &ContextTables) -> [&str; 11] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
@@ -17,6 +17,8 @@ fn names(tables: &ContextTables) -> [&str; 9] {
         tables.checkpoints.as_str(),
         tables.parked.as_str(),
         tables.snapshots.as_str(),
+        tables.personal.as_str(),
+        tables.erasures.as_str(),
     ]
 }
 
@@ -35,7 +37,9 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "billing_dead_letters",
             "billing_checkpoints",
             "billing_parked",
-            "billing_snapshots"
+            "billing_snapshots",
+            "billing_personal",
+            "billing_erasures"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -50,7 +54,9 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "lamport_dead_letters",
             "lamport_checkpoints",
             "lamport_parked",
-            "lamport_snapshots"
+            "lamport_snapshots",
+            "lamport_personal",
+            "lamport_erasures"
         ]
     );
 }
@@ -127,9 +133,11 @@ mod slow {
                 "lamport_checkpoints",
                 "lamport_commands",
                 "lamport_dead_letters",
+                "lamport_erasures",
                 "lamport_events",
                 "lamport_head",
                 "lamport_parked",
+                "lamport_personal",
                 "lamport_snapshots",
                 "lamport_tags"
             ]
@@ -141,9 +149,11 @@ mod slow {
                 "billing_checkpoints",
                 "billing_commands",
                 "billing_dead_letters",
+                "billing_erasures",
                 "billing_events",
                 "billing_head",
                 "billing_parked",
+                "billing_personal",
                 "billing_snapshots",
                 "billing_tags"
             ]
@@ -176,7 +186,8 @@ mod slow {
                 "causation",
                 "causation_id",
                 "trace",
-                "recorded_at"
+                "recorded_at",
+                "reference"
             ]
         );
     }
@@ -401,7 +412,7 @@ mod slow {
         db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
             .await
             .unwrap();
-        assert_eq!(tables_like("courses\\_%").await.len(), 9);
+        assert_eq!(tables_like("courses\\_%").await.len(), 11);
 
         db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
             .await

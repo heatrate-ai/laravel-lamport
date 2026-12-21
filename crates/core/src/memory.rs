@@ -9,12 +9,13 @@ use crate::Result;
 use crate::checkpoint::{Batch, ProcessorStatus};
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
-use crate::event::{Appended, NewEvent, StoredEvent};
+use crate::event::{Appended, NewEvent, Payload, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
 use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
+use crate::personal::{PersonalEntry, merge};
 use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
 
 /// The events a read selected, with the head of the context when it was read.
@@ -35,6 +36,9 @@ struct Context {
     receipts: HashMap<(Option<Actor>, AppendId), Appended>,
     /// Commands' snapshots, by key, with when each was written.
     snapshots: HashMap<SnapshotKey, (StoredSnapshot, SystemTime)>,
+    /// The events with personal data, by index: their payload without it, and the data. Their
+    /// stored payload has it merged back.
+    personal: HashMap<usize, (Payload, Vec<PersonalEntry>)>,
 }
 
 impl Context {
@@ -70,8 +74,14 @@ impl Context {
         let end = usize::try_from(appended.next.value()).unwrap_or(usize::MAX);
         self.events.get(start..end).is_some_and(|stored| {
             stored.len() == events.len()
-                && stored.iter().zip(events).all(|(stored, event)| {
-                    stored.name == event.name && stored.tags == event.tags && stored.payload == event.payload
+                && stored.iter().zip(start..).zip(events).all(|((stored, index), event)| {
+                    let parts = match self.personal.get(&index) {
+                        Some((payload, personal)) => (payload, personal.as_slice()),
+                        None => (&stored.payload, [].as_slice()),
+                    };
+                    stored.name == event.name
+                        && stored.tags == event.tags
+                        && parts == (&event.payload, event.personal.as_slice())
                 })
         })
     }
@@ -436,11 +446,19 @@ impl MemoryEngine {
         let decision = decide(head, earlier, violated, append, limits)?;
         if let Decision::Accept(appended) = decision {
             for (position, event) in (appended.first.value()..).zip(&append.events) {
+                let payload = if event.personal.is_empty() {
+                    event.payload.clone()
+                } else {
+                    stored
+                        .personal
+                        .insert(stored.events.len(), (event.payload.clone(), event.personal.clone()));
+                    merge(&event.payload, &event.personal, &[])?
+                };
                 stored.events.push(StoredEvent {
                     position: Position::new(position),
                     name: event.name.clone(),
                     tags: event.tags.clone(),
-                    payload: event.payload.clone(),
+                    payload,
                     metadata: append.metadata.clone(),
                     recorded_at: now,
                 });

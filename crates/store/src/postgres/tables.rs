@@ -101,13 +101,18 @@ pub struct ContextTables {
     pub parked: TableName,
     /// Commands' snapshots, one row per key: a state and the head it was folded up to.
     pub snapshots: TableName,
+    /// The events' personal data, one row per event and subject, found by the reference the
+    /// event keeps. An erased subject's row keeps the reference without the data.
+    pub personal: TableName,
+    /// The erased subjects, one row per subject, with when each was erased.
+    pub erasures: TableName,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
     /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
-    /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`, and
-    /// `<context>_snapshots`.
+    /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`,
+    /// `<context>_snapshots`, `<context>_personal`, and `<context>_erasures`.
     ///
     /// # Errors
     ///
@@ -126,16 +131,18 @@ impl ContextTables {
             checkpoints: table("checkpoints")?,
             parked: table("parked")?,
             snapshots: table("snapshots")?,
+            personal: table("personal")?,
+            erasures: table("erasures")?,
         })
     }
 
     /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 9] {
+    pub(crate) fn names(&self) -> [&TableName; 11] {
         self.all()
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 9] {
+    fn all(&self) -> [&TableName; 11] {
         [
             &self.events,
             &self.tags,
@@ -146,6 +153,8 @@ impl ContextTables {
             &self.checkpoints,
             &self.parked,
             &self.snapshots,
+            &self.personal,
+            &self.erasures,
         ]
     }
 
@@ -187,9 +196,6 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         head,
         commands,
         dead_letters,
-        checkpoints,
-        parked,
-        snapshots,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -213,7 +219,8 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 causation text,
                 causation_id bigint,
                 trace text,
-                recorded_at timestamptz NOT NULL
+                recorded_at timestamptz NOT NULL,
+                reference uuid
             )"#
         ),
         format!(r#"CREATE INDEX ON "{events}" (name, position)"#),
@@ -279,8 +286,9 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
     ];
     for statement in statements
         .into_iter()
-        .chain(processor_tables(checkpoints, parked))
-        .chain(snapshot_tables(snapshots))
+        .chain(processor_tables(&tables.checkpoints, &tables.parked))
+        .chain(snapshot_tables(&tables.snapshots))
+        .chain(personal_tables(&tables.personal, &tables.erasures))
     {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
@@ -334,6 +342,34 @@ fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
             )"#
         ),
         format!(r#"CREATE INDEX ON "{snapshots}" (written_at)"#),
+    ]
+}
+
+/// Returns the statements that create the tables of the events' personal data.
+fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
+    [
+        // One row per event and subject, under the reference the event keeps, a UUID ordered by
+        // time so the key's index grows at its end. Erasing a subject clears its rows' fields,
+        // so a read tells erased data from data that is lost.
+        format!(
+            r#"CREATE TABLE "{personal}" (
+                reference uuid NOT NULL,
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                fields json,
+                written_at timestamptz NOT NULL,
+                PRIMARY KEY (reference, subject_key)
+            )"#
+        ),
+        format!(r#"CREATE INDEX ON "{personal}" (subject_key, subject_value)"#),
+        format!(
+            r#"CREATE TABLE "{erasures}" (
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                erased_at timestamptz NOT NULL,
+                PRIMARY KEY (subject_key, subject_value)
+            )"#
+        ),
     ]
 }
 

@@ -285,20 +285,25 @@ impl Store {
     ///
     /// The events get consecutive positions from the context's head. An append with an
     /// identifier is made at most once while its receipt is kept: repeated by the same actor, it is
-    /// answered with the positions it got the first time. See [`Store::prune_receipts`].
+    /// answered with the positions it got the first time, if it holds the same personal data or
+    /// that data was erased since. See [`Store::prune_receipts`].
+    ///
+    /// An event's [personal data](lamport_core::NewEvent::personal) is kept apart from it, in the
+    /// same transaction, and merged back into its payload by every read.
     ///
     /// # Errors
     ///
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
     /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head, an event is
-    /// over the store's [limits](Store::limits), or the actor used the identifier before for other
-    /// events.
+    /// over the store's [limits](Store::limits), an event with personal data has a payload other
+    /// than a JSON object, or the actor used the identifier before for other events.
     ///
     /// # Panics
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
-    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    /// spawned with `tokio::spawn`, since it reaches the database through the application, and
+    /// if the operating system gives no random bytes for an event's personal data reference.
     #[tracing::instrument(name = "lamport.append", skip_all, fields(context = %context, events = append.events.len()))]
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         let started = Instant::now();

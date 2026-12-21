@@ -55,6 +55,10 @@ required-features = ["database-postgres", "opentelemetry"]
 name = "execute"
 harness = false
 
+[[bench]]
+name = "read"
+harness = false
+
 # The application of the suite `workbench`, as a binary: `cargo workbench serve`.
 [[example]]
 name = "workbench"

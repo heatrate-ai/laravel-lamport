@@ -18,12 +18,13 @@ use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
 
 use super::listen::Channel;
-use super::read::matches;
+use super::read::{PersonalRow, matches, personal_of};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
-/// A stored event as an earlier append left it: its name, its tags as stored, its payload.
-type StoredRow = (String, String, String);
+/// A stored event as an earlier append left it: its name, its tags as stored, its payload, and
+/// its personal data as a read returns it.
+type StoredRow = (String, String, String, Option<String>);
 
 /// Appends to a context, in one transaction on its connection.
 ///
@@ -179,13 +180,14 @@ async fn earlier(
     let mut stored = Statement::default();
     let (from, before) = (stored.integer(first), stored.integer(next));
     stored.sql = format!(
-        r#"SELECT name, tags::text, payload::text FROM "{}" WHERE position >= {from} AND position < {before} ORDER BY position"#,
+        r#"SELECT e.name, e.tags::text, e.payload::text, {} FROM "{}" e WHERE e.position >= {from} AND e.position < {before} ORDER BY e.position"#,
+        personal_of(tables, "e"),
         tables.events
     );
     let rows = stored.within(tx).select_as::<StoredRow>().await.map_err(storage)?;
     Ok(Some(Earlier {
         appended: appended(first, next)?,
-        same_events: same_events(&rows, &append.events),
+        same_events: same_events(&rows, &append.events)?,
     }))
 }
 
@@ -228,6 +230,7 @@ fn write(
 
     let mut events = Vec::with_capacity(append.events.len());
     let mut positions = Vec::with_capacity(append.events.len());
+    let mut personal = Vec::new();
     for (offset, event) in append.events.iter().enumerate() {
         let offset = u64::try_from(offset).map_err(|error| Error::Internal(format!("too many events: {error}")))?;
         let at_position = appended
@@ -241,17 +244,40 @@ fn write(
         let tags = statement.text(tags_json(&event.tags)?);
         let at = at.get_or_insert_with(|| statement.timestamp(now.clone()));
         let metadata = metadata.get_or_insert_with(|| bind_metadata(&mut statement, &append.metadata));
+        let reference = if event.personal.is_empty() {
+            "NULL".to_owned()
+        } else {
+            // Panics only if the operating system gives no random bytes, as Laravel's sessions do.
+            let reference = format!("{}::uuid", statement.text(laravel::str::uuid7().to_string()));
+            for entry in &event.personal {
+                let (key, value) = (
+                    statement.text(entry.subject.key.as_str()),
+                    statement.text(entry.subject.value.as_str()),
+                );
+                let fields = statement.text(entry.fields.as_json());
+                personal.push(format!("({reference}, {key}, {value}, {fields}::json, {at})"));
+            }
+            reference
+        };
         events.push(format!(
-            "({position}, {name}, {payload}::json, {tags}::jsonb, {metadata}, {at})"
+            "({position}, {name}, {payload}::json, {tags}::jsonb, {metadata}, {at}, {reference})"
         ));
         positions.push(position);
     }
     if !events.is_empty() {
         let _ = write!(
             sql,
-            r#", e AS (INSERT INTO "{}" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES {})"#,
+            r#", e AS (INSERT INTO "{}" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at, reference) VALUES {})"#,
             tables.events,
             events.join(", ")
+        );
+    }
+    if !personal.is_empty() {
+        let _ = write!(
+            sql,
+            r#", p AS (INSERT INTO "{}" (reference, subject_key, subject_value, fields, written_at) VALUES {})"#,
+            tables.personal,
+            personal.join(", ")
         );
     }
 
@@ -332,20 +358,44 @@ fn tags_json(tags: &[Tag]) -> Result<String> {
     serde_json::to_string(&pairs).map_err(|error| Error::Internal(format!("tags do not serialize: {error}")))
 }
 
-/// Returns whether the events an earlier append stored are `events`: the same names, tags in
-/// the same order, and payloads written the same, as `json` keeps their text.
-fn same_events(stored: &[StoredRow], events: &[NewEvent]) -> bool {
-    stored.len() == events.len()
-        && stored.iter().zip(events).all(|((name, tags, payload), event)| {
-            let tags_match = serde_json::from_str::<Vec<(String, String)>>(tags).is_ok_and(|tags| {
-                tags.len() == event.tags.len()
-                    && tags
-                        .iter()
-                        .zip(&event.tags)
-                        .all(|((key, value), tag)| key == tag.key.as_str() && value == tag.value.as_str())
+/// Returns whether the events an earlier append stored are `events`.
+///
+/// They are if they have the same names, tags in the same order, payloads written the same, as
+/// `json` keeps their text, and the same personal data, of which an erased subject's matches
+/// whatever the event holds.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`] if stored personal data does not decode.
+fn same_events(stored: &[StoredRow], events: &[NewEvent]) -> Result<bool> {
+    if stored.len() != events.len() {
+        return Ok(false);
+    }
+    for ((name, tags, payload, personal), event) in stored.iter().zip(events) {
+        let tags_match = serde_json::from_str::<Vec<(String, String)>>(tags).is_ok_and(|tags| {
+            tags.len() == event.tags.len()
+                && tags
+                    .iter()
+                    .zip(&event.tags)
+                    .all(|((key, value), tag)| key == tag.key.as_str() && value == tag.value.as_str())
+        });
+        let personal = PersonalRow::parse(personal.as_deref())?;
+        let personal_match = personal.len() == event.personal.len()
+            && event.personal.iter().all(|entry| {
+                personal.iter().any(|row| {
+                    row.key == entry.subject.key.as_str()
+                        && row.value == entry.subject.value.as_str()
+                        && row
+                            .fields
+                            .as_ref()
+                            .is_none_or(|fields| fields.get() == entry.fields.as_json())
+                })
             });
-            name == event.name.as_str() && tags_match && payload == event.payload.as_json()
-        })
+        if !(name == event.name.as_str() && tags_match && payload == event.payload.as_json() && personal_match) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Returns a stored position as a [`Position`].
@@ -436,9 +486,9 @@ mod tests {
         assert_eq!(
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
-             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz), \
-             ($12::bigint, $13::text, $14::text::json, $15::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz)), \
+             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at, reference) VALUES \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz, NULL), \
+             ($12::bigint, $13::text, $14::text::json, $15::text::jsonb, $7::text, $8::text, $9::text, $10::bigint, $11::text, $6::timestamptz, NULL)), \
              t AS (INSERT INTO \"billing_tags\" (key, value, position) VALUES \
              ($16::text, $17::text, $2::bigint), ($18::text, $19::text, $2::bigint) ON CONFLICT DO NOTHING), \
              r AS (INSERT INTO \"billing_append_receipts\" (actor, append_id, first_position, next_position, written_at) VALUES \
@@ -490,8 +540,8 @@ mod tests {
         assert_eq!(
             statement.sql,
             "WITH h AS (UPDATE \"billing_head\" SET next_position = $1::bigint), \
-             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at) VALUES \
-             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::text, $6::timestamptz)) \
+             e AS (INSERT INTO \"billing_events\" (position, name, payload, tags, actor, correlation, causation, causation_id, trace, recorded_at, reference) VALUES \
+             ($2::bigint, $3::text, $4::text::json, $5::text::jsonb, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::text, $6::timestamptz, NULL)) \
              SELECT 1"
         );
     }
@@ -534,29 +584,67 @@ mod tests {
         // `json` keeps a payload's text; `jsonb` keeps tags with its own spacing.
         let stored = |payload: &str, tags: &str| {
             vec![
-                ("A".to_owned(), tags.to_owned(), payload.to_owned()),
-                ("B".to_owned(), "[]".to_owned(), "{}".to_owned()),
+                ("A".to_owned(), tags.to_owned(), payload.to_owned(), None),
+                ("B".to_owned(), "[]".to_owned(), "{}".to_owned(), None),
             ]
         };
 
-        assert!(same_events(
-            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#),
-            &events
-        ));
-        assert!(!same_events(
-            &stored(r#"{"a": 2, "b": 1}"#, r#"[["course", "c1"]]"#),
-            &events
-        ));
-        assert!(!same_events(
-            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c2"]]"#),
-            &events
-        ));
-        assert!(!same_events(
-            &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#)
-                .into_iter()
-                .take(1)
-                .collect::<Vec<_>>(),
-            &events
-        ));
+        assert_eq!(
+            same_events(&stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#), &events),
+            Ok(true)
+        );
+        assert_eq!(
+            same_events(&stored(r#"{"a": 2, "b": 1}"#, r#"[["course", "c1"]]"#), &events),
+            Ok(false)
+        );
+        assert_eq!(
+            same_events(&stored(r#"{"b":1,"a":2}"#, r#"[["course", "c2"]]"#), &events),
+            Ok(false)
+        );
+        assert_eq!(
+            same_events(
+                &stored(r#"{"b":1,"a":2}"#, r#"[["course", "c1"]]"#)
+                    .into_iter()
+                    .take(1)
+                    .collect::<Vec<_>>(),
+                &events
+            ),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn stored_events_are_the_same_if_their_personal_data_matches_or_was_erased() {
+        let events = [NewEvent {
+            personal: vec![lamport_core::PersonalEntry {
+                subject: Tag::new("student", "ada").unwrap(),
+                fields: Payload::from_json(r#"{"email":"ada@example.com"}"#).unwrap(),
+            }],
+            ..event("Registered", &[("student", "ada")], "{}")
+        }];
+        let stored = |personal: Option<&str>| {
+            vec![(
+                "Registered".to_owned(),
+                r#"[["student", "ada"]]"#.to_owned(),
+                "{}".to_owned(),
+                personal.map(str::to_owned),
+            )]
+        };
+
+        let same = |personal| same_events(&stored(personal), &events);
+        assert_eq!(
+            same(Some(r#"[["student", "ada", {"email":"ada@example.com"}]]"#)),
+            Ok(true)
+        );
+        assert_eq!(same(Some(r#"[["student", "ada", null]]"#)), Ok(true), "erased");
+        assert_eq!(
+            same(Some(r#"[["student", "ada", {"email":"ada@example.org"}]]"#)),
+            Ok(false)
+        );
+        assert_eq!(
+            same(Some(r#"[["student", "bob", {"email":"ada@example.com"}]]"#)),
+            Ok(false)
+        );
+        assert_eq!(same(None), Ok(false));
     }
 }

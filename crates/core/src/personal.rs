@@ -140,7 +140,7 @@ pub(crate) fn split(
 ) -> Result<(Payload, Vec<PersonalEntry>)> {
     let mut event = Vec::new();
     let mut personal: Vec<(&Tag, Vec<(String, &RawValue)>)> = Vec::new();
-    for (key, value) in entries(payload, name)? {
+    for (key, value) in entries(payload, &format!("the payload of `{name}`"))? {
         let Some(field) = fields.iter().find(|field| field.key == key) else {
             event.push((key, value));
             continue;
@@ -173,6 +173,9 @@ pub(crate) fn split(
 /// split it, with the `known` personal fields put back and the subjects in `erased` marked as
 /// erased.
 ///
+/// Both engines check with it that an append's events with personal data can be merged, before
+/// they store any.
+///
 /// A personal field whose subject is erased then decodes as [`Personal::Erased`]; one that is
 /// missing although its subject is not erased fails to decode.
 ///
@@ -181,9 +184,9 @@ pub(crate) fn split(
 /// Returns [`Error::Invalid`] if the payload or an entry's fields are not a JSON object or
 /// `null`. The message never quotes them.
 pub fn merge(payload: &Payload, known: &[PersonalEntry], erased: &[TagKey]) -> Result<Payload> {
-    let mut fields = entries(payload, "a stored event")?;
+    let mut fields = entries(payload, "the payload of an event with personal data")?;
     for entry in known {
-        fields.extend(entries(&entry.fields, "a stored event's personal data")?);
+        fields.extend(entries(&entry.fields, "an event's personal data")?);
     }
     Ok(Payload::merged(object(&fields)?, erased.to_vec()))
 }
@@ -193,11 +196,11 @@ pub fn merge(payload: &Payload, known: &[PersonalEntry], erased: &[TagKey]) -> R
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] naming `name` if the payload is neither, without quoting it.
-fn entries<'a>(payload: &'a Payload, name: &str) -> Result<Vec<(String, &'a RawValue)>> {
+/// Returns [`Error::Invalid`] naming `what` the payload is if it is neither, without quoting it.
+fn entries<'a>(payload: &'a Payload, what: &str) -> Result<Vec<(String, &'a RawValue)>> {
     serde_json::from_str::<Entries<'a>>(payload.as_json())
         .map(|Entries(entries)| entries)
-        .map_err(|_quotes_the_payload| Error::Invalid(format!("the payload of `{name}` is not a JSON object")))
+        .map_err(|_quotes_the_payload| Error::Invalid(format!("{what} must be a JSON object")))
 }
 
 /// Returns the JSON object holding `fields`, in order.

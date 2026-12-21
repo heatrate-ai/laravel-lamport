@@ -23,6 +23,8 @@ fn defaults(context: &str) -> ContextConfig {
         checkpoints_table: format!("{context}_checkpoints"),
         parked_table: format!("{context}_parked"),
         snapshots_table: format!("{context}_snapshots"),
+        personal_table: format!("{context}_personal"),
+        erasures_table: format!("{context}_erasures"),
     }
 }
 
@@ -63,6 +65,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_CHECKPOINTS_TABLE", "shop_positions"),
         ("LAMPORT_PARKED_TABLE", "shop_waiting"),
         ("LAMPORT_SNAPSHOTS_TABLE", "shop_shortcuts"),
+        ("LAMPORT_PERSONAL_TABLE", "shop_people"),
+        ("LAMPORT_ERASURES_TABLE", "shop_forgotten"),
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
         ("LAMPORT_COMMAND_LEASE", "300"),
@@ -103,6 +107,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
                     checkpoints_table: "shop_positions".to_owned(),
                     parked_table: "shop_waiting".to_owned(),
                     snapshots_table: "shop_shortcuts".to_owned(),
+                    personal_table: "shop_people".to_owned(),
+                    erasures_table: "shop_forgotten".to_owned(),
                     ..defaults("shop")
                 },
             )]),

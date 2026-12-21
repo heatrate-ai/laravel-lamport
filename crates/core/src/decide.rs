@@ -17,6 +17,7 @@ use crate::event::{Appended, NewEvent};
 use crate::limits::Limits;
 use crate::metadata::Metadata;
 use crate::names::{AppendId, Position};
+use crate::personal::merge;
 use crate::{Error, Result};
 
 /// An append: events to add to a context, unless the condition fails.
@@ -102,8 +103,8 @@ pub fn decide(
         return Ok(Decision::Repeat(earlier.appended));
     }
     limits.check(&append.events)?;
-    if append.events.iter().any(|event| !event.personal.is_empty()) {
-        crate::unsupported!("the stores keep no personal data yet");
+    for event in append.events.iter().filter(|event| !event.personal.is_empty()) {
+        merge(&event.payload, &event.personal, &[])?;
     }
     if let Some(Condition { marker, criteria }) = &append.condition {
         if *marker > head {
@@ -138,6 +139,7 @@ mod tests {
     use crate::event::{Appended, NewEvent, Payload};
     use crate::limits::Limits;
     use crate::names::{AppendId, EventName, Position, Tag};
+    use crate::personal::PersonalEntry;
 
     const HEAD: Position = Position::new(10);
 
@@ -191,6 +193,29 @@ mod tests {
                 Limits::default()
             ),
             Ok(Decision::Accept(appended(10, 13)))
+        );
+    }
+
+    #[test]
+    fn an_event_with_personal_data_needs_a_payload_its_data_can_be_merged_into() {
+        let numbered = NewEvent {
+            payload: Payload::from_json("7").unwrap(),
+            personal: vec![PersonalEntry {
+                subject: Tag::new("course", "c1").unwrap(),
+                fields: Payload::from_json(r#"{"email":"ada@example.com"}"#).unwrap(),
+            }],
+            ..event()
+        };
+        let append = Append {
+            events: vec![event(), numbered],
+            ..Append::default()
+        };
+
+        assert_eq!(
+            decide(HEAD, None, false, &append, Limits::default()),
+            Err(Error::Invalid(
+                "the payload of an event with personal data must be a JSON object".to_owned()
+            ))
         );
     }
 

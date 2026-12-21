@@ -6,7 +6,7 @@ use lamport_core::{
 use laravel::db::FromRow;
 use laravel::time::Timestamp;
 
-use super::read::{Row, selected, selection};
+use super::read::{Row, personal_of, selected, selection};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -26,6 +26,7 @@ struct SnapshotRow {
     causation_id: Option<i64>,
     trace: Option<String>,
     recorded_at: Option<Timestamp>,
+    personal: Option<String>,
 }
 
 impl SnapshotRow {
@@ -44,6 +45,7 @@ impl SnapshotRow {
             causation_id: self.causation_id,
             trace: self.trace,
             recorded_at: self.recorded_at,
+            personal: self.personal,
         };
         (snapshot, row)
     }
@@ -68,9 +70,10 @@ pub(crate) async fn read_from_snapshot(
     let key = read.text(key.to_string());
     let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", None);
     read.sql = format!(
-        r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at, {personal} FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
         head = tables.head,
         snapshots = tables.snapshots,
+        personal = personal_of(tables, "e"),
     );
     let rows = read
         .on(&connection(tables)?)

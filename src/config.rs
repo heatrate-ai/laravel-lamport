@@ -134,6 +134,10 @@ pub struct ContextConfig {
     pub parked_table: String,
     /// The table of commands' snapshots.
     pub snapshots_table: String,
+    /// The table of the events' personal data.
+    pub personal_table: String,
+    /// The table of erased subjects.
+    pub erasures_table: String,
 }
 
 impl fmt::Debug for ContextConfig {
@@ -150,6 +154,8 @@ impl fmt::Debug for ContextConfig {
             .field("checkpoints_table", &self.checkpoints_table)
             .field("parked_table", &self.parked_table)
             .field("snapshots_table", &self.snapshots_table)
+            .field("personal_table", &self.personal_table)
+            .field("erasures_table", &self.erasures_table)
             .finish()
     }
 }
@@ -174,6 +180,8 @@ impl ContextConfig {
             checkpoints_table: table("CHECKPOINTS_TABLE", "checkpoints"),
             parked_table: table("PARKED_TABLE", "parked"),
             snapshots_table: table("SNAPSHOTS_TABLE", "snapshots"),
+            personal_table: table("PERSONAL_TABLE", "personal"),
+            erasures_table: table("ERASURES_TABLE", "erasures"),
         }
     }
 }
@@ -184,9 +192,10 @@ impl ContextConfig {
 /// of them in code. Each context's settings come from variables named after it: the default
 /// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
 /// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`,
-/// `LAMPORT_DEAD_LETTERS_TABLE`, and `LAMPORT_CHECKPOINTS_TABLE`; a declared context reads the
-/// same names with its own name after `LAMPORT_`, in uppercase with each character other than a
-/// letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
+/// `LAMPORT_DEAD_LETTERS_TABLE`, `LAMPORT_CHECKPOINTS_TABLE`, `LAMPORT_PARKED_TABLE`,
+/// `LAMPORT_SNAPSHOTS_TABLE`, `LAMPORT_PERSONAL_TABLE`, and `LAMPORT_ERASURES_TABLE`; a declared
+/// context reads the same names with its own name after `LAMPORT_`, in uppercase with each
+/// character other than a letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lamport {
     /// The engine that keeps the events (`LAMPORT_STORE`, by default `postgres`).
