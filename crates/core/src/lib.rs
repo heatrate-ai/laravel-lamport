@@ -28,6 +28,7 @@ mod metadata;
 pub mod metrics;
 mod names;
 mod park;
+mod snapshot;
 
 pub use checkpoint::{Batch, ProcessorStatus};
 pub use command::{Decider, Events};
@@ -53,3 +54,4 @@ pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };
 pub use park::{Parked, ParkedFailure, Parking, Walk, Walked, check_tag, failures};
+pub use snapshot::{SnapshotKey, Snapshots};
