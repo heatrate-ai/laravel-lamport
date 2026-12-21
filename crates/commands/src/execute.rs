@@ -12,7 +12,8 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use lamport_core::{
-    Append, AppendId, Appended, Condition, ContextName, Decider, Error, Metadata, NewEvent, Position, Selection,
+    Append, AppendId, Appended, CommandName, Condition, ContextName, Criterion, Decider, Error, Events, FromSnapshot,
+    Metadata, NewSnapshot, Position, Selection, SnapshotKey, Snapshots,
 };
 use lamport_store::Store;
 use laravel::http::StatusCode;
@@ -113,6 +114,11 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 ///
 /// The events are stored with `metadata`, and with the trace of this run in place of its own.
 ///
+/// A decider with [snapshots](Decider::snapshots) starts from its snapshot and folds only the
+/// events after it. The span `lamport.execute` says how its last run started, as `snapshot`:
+/// `none` for a decider without snapshots, `hit` from a snapshot, `miss` without one, or
+/// `ignored` for one whose state no longer decodes; and how many events it folded, as `folded`.
+///
 /// Under `key`, a run whose actor, as `metadata` has them, already has a receipt for the key is
 /// answered with its positions, without deciding: the key names one request of that actor, which
 /// runs once.
@@ -123,7 +129,12 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// condition fails on every run, [`CommandError::Invalid`] if the command's criteria or events
 /// break a rule for names, or an event is over the store's limits, and
 /// [`CommandError::Failed`] if the store fails or a stored event does not decode.
-#[tracing::instrument(name = "lamport.execute", skip_all, fields(command = C::NAME, context = %context))]
+#[tracing::instrument(name = "lamport.execute", skip_all, fields(
+    command = C::NAME,
+    context = %context,
+    snapshot = tracing::field::Empty,
+    folded = tracing::field::Empty,
+))]
 pub async fn execute<C>(
     store: &Store,
     context: &ContextName,
@@ -153,74 +164,236 @@ where
     // commands ever waste their runs.
     for attempt in 1..=attempts {
         let criteria = command.criteria().map_err(CommandError::Invalid)?;
-        let Selection { head, events } = store.read(context, &criteria, Position::ZERO, None).await?;
-        let decided = decide(command, &events)?;
-        if decided.is_empty() && key.is_none() {
-            return Ok(Executed {
-                appended: Appended {
-                    first: head,
-                    next: head,
-                },
-                deduplicated: false,
-            });
-        }
-        let append = Append {
-            events: decided,
-            condition: Some(Condition { marker: head, criteria }),
-            metadata: metadata.clone(),
-            id: key.cloned(),
+        // The state is only held between awaits, so the run's future is `Send` whatever it is.
+        let (head, decided, snapshot) = {
+            let Folded { head, state, snapshot } = fold(store, context, command, &criteria).await?;
+            (head, command.decide(&state), snapshot)
         };
-        // ponytail: a run racing another under the same key that decided the same events gets
-        // the first run's positions with `deduplicated` false; report repeats from the store if
-        // that ever matters.
-        match store.append(context, &append).await {
-            Ok(appended) => {
-                #[cfg(feature = "failure_injection")]
-                fail::fail_point!(lamport_core::failpoints::AFTER_APPEND);
-                return Ok(Executed {
-                    appended,
-                    deduplicated: false,
-                });
-            }
-            Err(Error::ConditionFailed) => {
-                tracing::debug!(attempt, "the condition failed; running the command again");
-            }
-            // With a receipt by now, a run of the same request appended other events under the
-            // key since the check above: the key names one request, so its run answers this one.
-            // Without one, an event is over the store's limits: the read above found the context,
-            // and its head is the marker.
-            Err(error @ Error::Invalid(_)) => {
-                let earlier = match key {
-                    Some(key) => store.receipt(context, actor, key).await?,
-                    None => None,
-                };
-                return match earlier {
-                    Some(appended) => Ok(Executed {
-                        appended,
-                        deduplicated: true,
-                    }),
-                    None => Err(CommandError::Invalid(error)),
-                };
-            }
-            Err(error) => return Err(CommandError::Failed(error)),
+        let ran = run(store, context, head, decided, criteria, &metadata, key).await;
+        keep(store, context, snapshot).await;
+        if let Some(executed) = ran? {
+            return Ok(executed);
         }
+        tracing::debug!(attempt, "the condition failed; running the command again");
     }
     Err(CommandError::Conflict { attempts })
 }
 
-/// Folds `events` into the command's state and returns the events it decides.
+/// What a run folded: the context's head when it read, the state, and the snapshot to keep of
+/// it, if the decider has snapshots and the run folded enough events to write one.
+struct Folded<S> {
+    head: Position,
+    state: S,
+    snapshot: Option<NewSnapshot>,
+}
+
+/// Reads the events `criteria` select and folds them into the command's state.
+///
+/// A decider with [snapshots](Decider::snapshots) starts from its snapshot, if there is one
+/// that decodes, and folds only the events after it; one that doesn't decode is logged and
+/// ignored, and every event is read again. A run that folds at least the decider's threshold of
+/// events, or else the store's, returns a snapshot of its state to keep.
 ///
 /// # Errors
 ///
-/// Returns the command's rejection, or the error of an event it cannot decode or decided
-/// events that break a rule.
-fn decide<C: Decider>(
+/// Returns [`CommandError::Failed`] if the store fails or a stored event does not decode, and
+/// [`CommandError::Invalid`] if the command's name breaks the rule for names.
+async fn fold<C: Decider>(
+    store: &Store,
+    context: &ContextName,
     command: &C,
+    criteria: &[Criterion],
+) -> Result<Folded<C::State>, CommandError<C::Rejection>> {
+    let Some(snapshots) = C::snapshots() else {
+        tracing::Span::current().record("snapshot", "none");
+        let Selection { head, events } = store.read(context, criteria, Position::ZERO, None).await?;
+        let state = evolve(command, C::State::default(), &events)?;
+        return Ok(Folded {
+            head,
+            state,
+            snapshot: None,
+        });
+    };
+    let key = snapshots.key(context, C::NAME, criteria);
+    let read = store.read_from_snapshot(context, criteria, &key).await?;
+    if let Some(folded) = from_snapshot(store, command, snapshots, key, criteria, read)? {
+        return Ok(folded);
+    }
+    let selection = store.read(context, criteria, Position::ZERO, None).await?;
+    folded(store, command, snapshots, key, criteria, C::State::default(), selection)
+}
+
+/// Folds what a read from a snapshot found onto the snapshot's state, or onto the default.
+///
+/// Returns `None` if the snapshot's state no longer decodes, which is logged, so that every
+/// event is read again.
+///
+/// # Errors
+///
+/// As [`fold`].
+fn from_snapshot<C: Decider>(
+    store: &Store,
+    command: &C,
+    snapshots: Snapshots<C::State>,
+    key: SnapshotKey,
+    criteria: &[Criterion],
+    read: FromSnapshot,
+) -> Result<Option<Folded<C::State>>, CommandError<C::Rejection>> {
+    let FromSnapshot { snapshot, selection } = read;
+    let span = tracing::Span::current();
+    let start = match snapshot.map(|kept| snapshots.decode(&kept.state)) {
+        Some(Ok(state)) => {
+            span.record("snapshot", "hit");
+            state
+        }
+        Some(Err(error)) => {
+            span.record("snapshot", "ignored");
+            tracing::warn!(command = C::NAME, %error, "ignored the command's snapshot");
+            return Ok(None);
+        }
+        None => {
+            span.record("snapshot", "miss");
+            C::State::default()
+        }
+    };
+    folded(store, command, snapshots, key, criteria, start, selection).map(Some)
+}
+
+/// Folds `selection`'s events onto `start`, with a snapshot of the state to keep if there were
+/// at least the decider's threshold of them, or else the store's.
+///
+/// # Errors
+///
+/// As [`fold`].
+fn folded<C: Decider>(
+    store: &Store,
+    command: &C,
+    snapshots: Snapshots<C::State>,
+    key: SnapshotKey,
+    criteria: &[Criterion],
+    start: C::State,
+    selection: Selection,
+) -> Result<Folded<C::State>, CommandError<C::Rejection>> {
+    let Selection { head, events } = selection;
+    let state = evolve(command, start, &events)?;
+    let threshold = snapshots.threshold().unwrap_or_else(|| store.snapshot_every());
+    if u32::try_from(events.len()).unwrap_or(u32::MAX) < threshold {
+        return Ok(Folded {
+            head,
+            state,
+            snapshot: None,
+        });
+    }
+    let snapshot = match snapshots.encode(&state) {
+        Ok(json) => Some(NewSnapshot {
+            key,
+            command: CommandName::new(C::NAME).map_err(CommandError::Invalid)?,
+            version: snapshots.number(),
+            criteria: criteria.to_vec(),
+            head,
+            state: json,
+        }),
+        Err(error) => {
+            tracing::warn!(command = C::NAME, %error, "the command's snapshot was not written");
+            None
+        }
+    };
+    Ok(Folded { head, state, snapshot })
+}
+
+/// Keeps `snapshot`, if there is one; a failure is logged, since a snapshot only saves time.
+///
+/// It is written whatever the run decided, but in a durable command's attempt on PostgreSQL it
+/// joins the attempt's transaction, which a rejection or a failure rolls back.
+// ponytail: a durable command that is always rejected never keeps a snapshot; write it after
+// the attempt's transaction if such commands ever fold enough to matter.
+async fn keep(store: &Store, context: &ContextName, snapshot: Option<NewSnapshot>) {
+    if let Some(snapshot) = snapshot
+        && let Err(error) = store.write_snapshot(context, &snapshot).await
+    {
+        tracing::warn!(command = %snapshot.command, %error, "the command's snapshot was not written");
+    }
+}
+
+/// Appends what the command `decided` on the state read at `head`, on condition that nothing
+/// `criteria` select was appended since; `None` when the condition failed.
+///
+/// # Errors
+///
+/// As [`execute`], but for a failed condition.
+async fn run<R>(
+    store: &Store,
+    context: &ContextName,
+    head: Position,
+    decided: Result<Events, R>,
+    criteria: Vec<Criterion>,
+    metadata: &Metadata,
+    key: Option<&AppendId>,
+) -> Result<Option<Executed>, CommandError<R>> {
+    let decided = decided.map_err(CommandError::Rejected)?;
+    let decided = decided.into_new_events().map_err(CommandError::Invalid)?;
+    if decided.is_empty() && key.is_none() {
+        return Ok(Some(Executed {
+            appended: Appended {
+                first: head,
+                next: head,
+            },
+            deduplicated: false,
+        }));
+    }
+    let append = Append {
+        events: decided,
+        condition: Some(Condition { marker: head, criteria }),
+        metadata: metadata.clone(),
+        id: key.cloned(),
+    };
+    // ponytail: a run racing another under the same key that decided the same events gets
+    // the first run's positions with `deduplicated` false; report repeats from the store if
+    // that ever matters.
+    match store.append(context, &append).await {
+        Ok(appended) => {
+            #[cfg(feature = "failure_injection")]
+            fail::fail_point!(lamport_core::failpoints::AFTER_APPEND);
+            Ok(Some(Executed {
+                appended,
+                deduplicated: false,
+            }))
+        }
+        Err(Error::ConditionFailed) => Ok(None),
+        // With a receipt by now, a run of the same request appended other events under the
+        // key since the check above: the key names one request, so its run answers this one.
+        // Without one, an event is over the store's limits: the read above found the context,
+        // and its head is the marker.
+        Err(error @ Error::Invalid(_)) => {
+            let earlier = match key {
+                Some(key) => store.receipt(context, metadata.actor.as_ref(), key).await?,
+                None => None,
+            };
+            match earlier {
+                Some(appended) => Ok(Some(Executed {
+                    appended,
+                    deduplicated: true,
+                })),
+                None => Err(CommandError::Invalid(error)),
+            }
+        }
+        Err(error) => Err(CommandError::Failed(error)),
+    }
+}
+
+/// Returns `state` with `events` folded into it, in order, and records on the run's span how
+/// many events it folded.
+///
+/// # Errors
+///
+/// Returns the error of an event the command cannot decode.
+fn evolve<C: Decider>(
+    command: &C,
+    state: C::State,
     events: &[lamport_core::StoredEvent],
-) -> Result<Vec<NewEvent>, CommandError<C::Rejection>> {
-    let state = events
+) -> Result<C::State, CommandError<C::Rejection>> {
+    tracing::Span::current().record("folded", u64::try_from(events.len()).unwrap_or(u64::MAX));
+    Ok(events
         .iter()
-        .try_fold(C::State::default(), |state, event| command.evolve(state, event))?;
-    let decided = command.decide(&state).map_err(CommandError::Rejected)?;
-    decided.into_new_events().map_err(CommandError::Invalid)
+        .try_fold(state, |state, event| command.evolve(state, event))?)
 }

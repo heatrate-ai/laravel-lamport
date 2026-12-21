@@ -14,6 +14,7 @@
 #[allow(dead_code, reason = "each suite uses some of the shared commands")]
 mod courses;
 mod idle;
+mod snapshot_spans;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 mod traces;

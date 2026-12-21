@@ -17,6 +17,9 @@ use crate::console;
 /// The name `schedule:list` shows for the daily pruning of append receipts.
 const PRUNE_TASK: &str = "lamport:prune-receipts";
 
+/// The name `schedule:list` shows for the daily pruning of snapshots.
+const PRUNE_SNAPSHOTS_TASK: &str = "lamport:prune-snapshots";
+
 /// Installs Lamport: its config section, the [`Store`], its console commands, and its background work.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
@@ -55,6 +58,7 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        app.schedule().call(prune_snapshots).name(PRUNE_SNAPSHOTS_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
         // A memory store's inbox lives in its own process, which queue workers are not.
         if app.config().section::<Lamport>().store == StoreKind::Postgres {
@@ -123,6 +127,27 @@ pub async fn prune_receipts() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Removes the snapshots not written within the configured snapshot window, from every context.
+///
+/// The provider schedules it daily. A command whose snapshot was pruned folds every event once
+/// more, and writes a new one.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be built or fails to prune.
+///
+/// # Panics
+///
+/// Panics outside an application context, or when the [`Lamport`] section is not set, as it is
+/// once [`LamportServiceProvider`] is installed.
+pub async fn prune_snapshots() -> laravel::Result<()> {
+    let window = laravel::config().section::<Lamport>().snapshot_window;
+    let store = laravel::container::resolve::<Store>().await?;
+    let pruned = store.prune_snapshots(window).await?;
+    tracing::info!(pruned, "pruned snapshots");
+    Ok(())
+}
+
 /// Returns the time by Laravel's clock inside an application, travel included, and by the
 /// system's outside one, for the memory store.
 pub(crate) fn laravel_clock() -> SystemTime {
@@ -159,6 +184,9 @@ fn build_store(config: &Lamport) -> Result<Store> {
     if config.limits.max_tags == 0 {
         return Err(Error::Invalid("LAMPORT_MAX_TAGS must be at least 1".to_owned()));
     }
+    if config.snapshot_every == 0 {
+        return Err(Error::Invalid("LAMPORT_SNAPSHOT_EVERY must be at least 1".to_owned()));
+    }
     if !config.contexts.contains_key(&config.default_context) {
         return Err(Error::Invalid(format!(
             "the default context `{}` is not declared",
@@ -167,7 +195,8 @@ fn build_store(config: &Lamport) -> Result<Store> {
     }
     Ok(engine(config)?
         .with_limits(config.limits)
-        .with_notifications(config.notify))
+        .with_notifications(config.notify)
+        .with_snapshot_every(config.snapshot_every))
 }
 
 /// Returns a store on the engine `config` chooses, after checking every declared context.
@@ -241,6 +270,7 @@ mod postgres {
             dead_letters: TableName::new(context.dead_letters_table.as_str())?,
             checkpoints: TableName::new(context.checkpoints_table.as_str())?,
             parked: TableName::new(context.parked_table.as_str())?,
+            snapshots: TableName::new(context.snapshots_table.as_str())?,
         })
     }
 }

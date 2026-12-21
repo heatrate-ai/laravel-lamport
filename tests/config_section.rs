@@ -22,6 +22,7 @@ fn defaults(context: &str) -> ContextConfig {
         dead_letters_table: format!("{context}_dead_letters"),
         checkpoints_table: format!("{context}_checkpoints"),
         parked_table: format!("{context}_parked"),
+        snapshots_table: format!("{context}_snapshots"),
     }
 }
 
@@ -44,6 +45,8 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
                 max_tags: 32,
             },
             notify: true,
+            snapshot_every: 100,
+            snapshot_window: 30 * DAY,
             contexts: BTreeMap::from([("lamport".to_owned(), defaults("lamport"))]),
         }
     );
@@ -59,6 +62,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_COMMANDS_TABLE", "shop_inbox"),
         ("LAMPORT_CHECKPOINTS_TABLE", "shop_positions"),
         ("LAMPORT_PARKED_TABLE", "shop_waiting"),
+        ("LAMPORT_SNAPSHOTS_TABLE", "shop_shortcuts"),
         ("LAMPORT_CONFLICT_RETRIES", "5"),
         ("LAMPORT_RECEIPT_WINDOW", "30"),
         ("LAMPORT_COMMAND_LEASE", "300"),
@@ -67,6 +71,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
         ("LAMPORT_MAX_PAYLOAD_BYTES", "1024"),
         ("LAMPORT_MAX_TAGS", "4"),
         ("LAMPORT_NOTIFY", "false"),
+        ("LAMPORT_SNAPSHOT_EVERY", "500"),
+        ("LAMPORT_SNAPSHOT_WINDOW", "7"),
     ]);
 
     let lamport = Lamport::from_env(&env);
@@ -86,6 +92,8 @@ fn the_environment_sets_the_store_and_the_default_context() {
                 max_tags: 4,
             },
             notify: false,
+            snapshot_every: 500,
+            snapshot_window: 7 * DAY,
             contexts: BTreeMap::from([(
                 "shop".to_owned(),
                 ContextConfig {
@@ -94,6 +102,7 @@ fn the_environment_sets_the_store_and_the_default_context() {
                     commands_table: "shop_inbox".to_owned(),
                     checkpoints_table: "shop_positions".to_owned(),
                     parked_table: "shop_waiting".to_owned(),
+                    snapshots_table: "shop_shortcuts".to_owned(),
                     ..defaults("shop")
                 },
             )]),

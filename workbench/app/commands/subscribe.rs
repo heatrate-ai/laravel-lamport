@@ -1,12 +1,14 @@
 //! Subscribing a student to a course.
 
-use lamport::{Criterion, Decider, Event, EventName, Events, StoredEvent, Tag};
+use lamport::{Criterion, Decider, Event, EventName, Events, Snapshots, StoredEvent, Tag};
+use serde::{Deserialize, Serialize};
 
 use crate::workbench::events::{CourseDefined, StudentSubscribed};
 
 /// Subscribes a student to a defined course that has a seat left, once.
 ///
-/// It runs at once, or durably from Lamport's inbox.
+/// It runs at once, or durably from Lamport's inbox. It keeps snapshots of a course's seats, so a
+/// popular course's run folds only the subscriptions since the last one.
 #[lamport::command]
 pub struct Subscribe {
     pub course: String,
@@ -14,7 +16,7 @@ pub struct Subscribe {
 }
 
 /// What `Subscribe` knows of a course: its seats and who took them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Seats {
     capacity: Option<u32>,
     students: Vec<String>,
@@ -73,5 +75,9 @@ impl Decider for Subscribe {
             course: self.course.clone(),
             student: self.student.clone(),
         }))
+    }
+
+    fn snapshots() -> Option<Snapshots<Seats>> {
+        Some(Snapshots::version(1))
     }
 }

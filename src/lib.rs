@@ -36,7 +36,7 @@ pub use actor::actor;
 #[doc(inline)]
 pub use execute::{Execution, execute};
 #[doc(inline)]
-pub use foundation::{LamportServiceProvider, prune_receipts};
+pub use foundation::{LamportServiceProvider, prune_receipts, prune_snapshots};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
@@ -56,8 +56,9 @@ pub use lamport_core::metrics;
 pub use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
     CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
-    Events, Failure, Limits, Metadata, NewCommand, NewEvent, Parked, ParkedFailure, Payload, Position, ProcessorName,
-    ProcessorStatus, Result, Selection, StoredEvent, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
+    Events, Failure, FromSnapshot, Limits, Metadata, NewCommand, NewEvent, NewSnapshot, Parked, ParkedFailure, Payload,
+    Position, ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, Snapshots, StoredEvent, StoredSnapshot,
+    Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};

@@ -117,8 +117,12 @@ async fn boot_refuses_a_listen_url_that_is_not_postgresql_without_quoting_it() {
 }
 
 #[tokio::test]
-async fn boot_refuses_a_zero_payload_or_tag_limit() {
-    for variable in ["LAMPORT_MAX_PAYLOAD_BYTES", "LAMPORT_MAX_TAGS"] {
+async fn boot_refuses_a_zero_payload_or_tag_limit_or_snapshot_threshold() {
+    for variable in [
+        "LAMPORT_MAX_PAYLOAD_BYTES",
+        "LAMPORT_MAX_TAGS",
+        "LAMPORT_SNAPSHOT_EVERY",
+    ] {
         let app = configure(&[("LAMPORT_STORE", "memory"), (variable, "0")]).create();
 
         let message = boot_error(app).await;
@@ -187,11 +191,12 @@ async fn boot_refuses_a_default_context_that_is_not_declared() {
 }
 
 #[laravel::test(app = in_memory)]
-async fn the_provider_prunes_receipts_every_day(app: Application) {
+async fn the_provider_prunes_receipts_and_snapshots_every_day(app: Application) {
     app.command("schedule:list")
         .await
         .assert_successful()
         .assert_output_contains("lamport:prune-receipts")
+        .assert_output_contains("lamport:prune-snapshots")
         .assert_output_contains("0 0 * * *");
 }
 
@@ -211,6 +216,7 @@ mod slow {
                 providers.add(LamportServiceProvider);
             })
             .with_env("LAMPORT_RECEIPT_WINDOW", "1")
+            .with_env("LAMPORT_SNAPSHOT_WINDOW", "1")
             .with_config(|config, env| {
                 // The suite's migrations create the `billing` context's tables too.
                 config.section_mut::<Lamport>().add_context(env, "billing");
@@ -250,6 +256,29 @@ mod slow {
         );
     }
 
+    #[laravel::test(app = on_postgres)]
+    async fn pruning_removes_the_snapshots_older_than_the_configured_window(app: Application) {
+        let store = app.resolve::<Store>().await;
+        let context = ContextName::default();
+        store.append(&context, &one_event(None)).await.unwrap();
+        let key = lamport::Snapshots::<u32>::version(1).key(&context, "Count", &[]);
+        let snapshot = lamport::NewSnapshot {
+            key,
+            command: lamport::CommandName::new("Count").unwrap(),
+            version: 1,
+            criteria: Vec::new(),
+            head: Position::new(1),
+            state: "1".to_owned(),
+        };
+        store.write_snapshot(&context, &snapshot).await.unwrap();
+        app.travel(2.days());
+
+        lamport::prune_snapshots().await.unwrap();
+
+        let read = store.read_from_snapshot(&context, &[], &key).await.unwrap();
+        assert_eq!(read.snapshot, None);
+    }
+
     mod default_tables {
         lamport::migration!();
     }
@@ -269,6 +298,7 @@ mod slow {
             .with_env("LAMPORT_COMMANDS_TABLE", "shop_inbox")
             .with_env("LAMPORT_BILLING_CHECKPOINTS_TABLE", "billing_positions")
             .with_env("LAMPORT_PARKED_TABLE", "shop_waiting")
+            .with_env("LAMPORT_BILLING_SNAPSHOTS_TABLE", "billing_shortcuts")
             .with_config(|config, env| {
                 config.section_mut::<Lamport>().add_context(env, "billing");
             })
@@ -323,12 +353,14 @@ mod slow {
                 "billing_labels",
                 "billing_parked",
                 "billing_positions",
+                "billing_shortcuts",
                 "shop_append_receipts",
                 "shop_checkpoints",
                 "shop_dead_letters",
                 "shop_head",
                 "shop_inbox",
                 "shop_ledger",
+                "shop_snapshots",
                 "shop_tags",
                 "shop_waiting",
             ]

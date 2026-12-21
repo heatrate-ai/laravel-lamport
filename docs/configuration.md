@@ -10,6 +10,7 @@
 - [Conflict retries](#conflict-retries)
 - [Append receipts](#append-receipts)
 - [Input limits](#input-limits)
+- [Snapshots](#snapshots)
 - [Waking workers](#waking-workers)
 - [Checks at boot](#checks-at-boot)
 
@@ -34,6 +35,7 @@
 | `LAMPORT_DEAD_LETTERS_TABLE` | `<context>_dead_letters` | Its table of durable commands that kept failing |
 | `LAMPORT_CHECKPOINTS_TABLE` | `<context>_checkpoints` | Its event processors' positions |
 | `LAMPORT_PARKED_TABLE` | `<context>_parked` | Its events that event processors have [parked](processors.md#parked-events) |
+| `LAMPORT_SNAPSHOTS_TABLE` | `<context>_snapshots` | Its commands' [snapshots](snapshots.md) |
 | `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
 | `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
@@ -41,6 +43,8 @@
 | `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
 | `LAMPORT_MAX_PAYLOAD_BYTES` | `65536` | The longest payload of an event or a durable command, in bytes of its JSON; also the limit for the logged context values kept with a durable command |
 | `LAMPORT_MAX_TAGS` | `32` | The most tags one event may have |
+| `LAMPORT_SNAPSHOT_EVERY` | `100` | How many events a run folds before it writes a [snapshot](snapshots.md), for commands that don't set their own |
+| `LAMPORT_SNAPSHOT_WINDOW` | `30` | How many days a snapshot is kept after it was last written |
 | `LAMPORT_NOTIFY` | `true` | Whether appends and submissions [wake workers](#waking-workers) as they commit |
 | `LAMPORT_LISTEN_URL` | the connection's writer | The PostgreSQL URL workers listen on for the default context's notifications |
 
@@ -84,7 +88,7 @@ config.section_mut::<Lamport>().add_context(env, "billing").events_table = "ledg
 <a name="tables-and-connections"></a>
 ### Tables and connections
 
-A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, `<context>_dead_letters`, `<context>_checkpoints`, and `<context>_parked`, on the default connection. Durable commands live on the same connection as the events, so a command's events and its inbox update commit together. So do [event processors'](processors.md) checkpoints: a processor reads one context, and a read model on that context's connection commits with its checkpoint, so it updates exactly once. A read model on another connection updates at least once, so applying an event to it twice must change nothing. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
+A declared context's tables default to `<context>_events`, `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`, `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`, and `<context>_snapshots`, on the default connection. Durable commands live on the same connection as the events, so a command's events and its inbox update commit together. So do [event processors'](processors.md) checkpoints: a processor reads one context, and a read model on that context's connection commits with its checkpoint, so it updates exactly once. A read model on another connection updates at least once, so applying an event to it twice must change nothing. Environment variables named after the context change them: `LAMPORT_BILLING_CONNECTION`, `LAMPORT_BILLING_EVENTS_TABLE`, and so on. The context's name is uppercased, with every character other than a letter or digit written as `_`, so the context `eu-shop` reads `LAMPORT_EU_SHOP_EVENTS_TABLE`. A variable sets a declared context's settings but never declares a context.
 
 A table name starts with a lowercase letter or an underscore, holds only lowercase letters, digits, and underscores, and has at most 63 bytes. A context whose name breaks that rule, such as `eu-shop`, needs its tables named.
 
@@ -123,6 +127,11 @@ A durable command can be small enough for the inbox and still decide on an event
 
 You may change the limits at any time. If you lower them, stored events are still read and commands in the inbox still run, and a command repeated under its [idempotency key](commands.md#idempotency-keys) is still answered from its receipt. A durable command submitted again under its key is checked again, so a repeat that is now too long gets a `422`, though the first submission still runs.
 
+<a name="snapshots"></a>
+## Snapshots
+
+A command that declares [snapshots](snapshots.md) writes one once a run folds `LAMPORT_SNAPSHOT_EVERY` events, unless it sets its own threshold. The provider schedules `lamport:prune-snapshots` daily, which removes the snapshots not written within `LAMPORT_SNAPSHOT_WINDOW` days. A snapshot in use is written again as events arrive, so the window only needs to outlast the gaps between a command's runs. The memory store prunes its snapshots too.
+
 <a name="waking-workers"></a>
 ## Waking workers
 
@@ -150,7 +159,7 @@ The application refuses to boot, naming the problem, when:
 - two tables on one connection have the same name, in one context or two,
 - the default context is not declared, such as after changing `default_context` in code,
 - a listen URL, such as `LAMPORT_LISTEN_URL`, is not a PostgreSQL URL,
-- `LAMPORT_COMMAND_LEASE`, `LAMPORT_COMMAND_MAX_ATTEMPTS`, `LAMPORT_MAX_PAYLOAD_BYTES`, or `LAMPORT_MAX_TAGS` is `0`,
+- `LAMPORT_COMMAND_LEASE`, `LAMPORT_COMMAND_MAX_ATTEMPTS`, `LAMPORT_MAX_PAYLOAD_BYTES`, `LAMPORT_MAX_TAGS`, or `LAMPORT_SNAPSHOT_EVERY` is `0`,
 - `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
 - two registered commands have the same name.
 

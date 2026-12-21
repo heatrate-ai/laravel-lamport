@@ -219,7 +219,7 @@ async fn an_event_has_no_trace_while_laravel_exports_none(app: Application) {
 }
 
 /// Returns what `span` exports as its attribute `key`.
-fn attribute(span: &SpanData, key: &str) -> Option<Value> {
+pub fn attribute(span: &SpanData, key: &str) -> Option<Value> {
     let found = span.attributes.iter().find(|attribute| attribute.key.as_str() == key);
     found.map(|attribute| attribute.value.clone())
 }

@@ -49,6 +49,8 @@ If you turned the feature on for `laravel-rust` only, commands still appear in y
 | Each attempt at a durable command | The command's name, such as `Subscribe` |
 | Each batch of events a processor applies | The processor's name, such as `CourseRoster` |
 
+The span of a command records whether it started from a [snapshot](snapshots.md#tracing), as `snapshot`, and how many events it folded, as `folded`.
+
 Laravel's own spans appear among them: each query is beneath the span that made it. A command that conflicts and runs again shows a read and an append for each run.
 
 Spans carry names, contexts, and counts. They never carry an event's payload or a command's fields.

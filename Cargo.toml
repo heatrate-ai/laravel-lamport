@@ -146,6 +146,7 @@ proptest = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde = "1"
 serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
 proc-macro2 = "1"
 quote = "1"
 syn = "2"

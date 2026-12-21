@@ -35,6 +35,12 @@ const DEFAULT_CONTEXT: &str = "lamport";
 /// How many times a command runs again when its condition fails, unless configured.
 const DEFAULT_CONFLICT_RETRIES: u32 = 3;
 
+/// How many events a command folds before it writes a snapshot, unless configured.
+const DEFAULT_SNAPSHOT_EVERY: u32 = 100;
+
+/// How many days a snapshot is kept after it was last written, unless configured.
+const DEFAULT_SNAPSHOT_WINDOW_DAYS: u64 = 30;
+
 /// How many days append receipts are kept, unless configured.
 const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 
@@ -126,6 +132,8 @@ pub struct ContextConfig {
     pub checkpoints_table: String,
     /// The table of events that event processors could not apply yet.
     pub parked_table: String,
+    /// The table of commands' snapshots.
+    pub snapshots_table: String,
 }
 
 impl fmt::Debug for ContextConfig {
@@ -141,6 +149,7 @@ impl fmt::Debug for ContextConfig {
             .field("dead_letters_table", &self.dead_letters_table)
             .field("checkpoints_table", &self.checkpoints_table)
             .field("parked_table", &self.parked_table)
+            .field("snapshots_table", &self.snapshots_table)
             .finish()
     }
 }
@@ -164,6 +173,7 @@ impl ContextConfig {
             dead_letters_table: table("DEAD_LETTERS_TABLE", "dead_letters"),
             checkpoints_table: table("CHECKPOINTS_TABLE", "checkpoints"),
             parked_table: table("PARKED_TABLE", "parked"),
+            snapshots_table: table("SNAPSHOTS_TABLE", "snapshots"),
         }
     }
 }
@@ -206,6 +216,14 @@ pub struct Lamport {
     /// Whether appends and durable command submissions on PostgreSQL notify the queue workers
     /// that wait for them, when they commit (`LAMPORT_NOTIFY`, by default `true`).
     pub notify: bool,
+    /// How many events a command folds past its snapshot, or from the first event, before it
+    /// writes a snapshot, unless its decider sets its own threshold (`LAMPORT_SNAPSHOT_EVERY`,
+    /// by default 100). Only deciders that opt into snapshots write them.
+    pub snapshot_every: u32,
+    /// How long a snapshot is kept after it was last written (`LAMPORT_SNAPSHOT_WINDOW`, in days,
+    /// by default 30). A snapshot in use is written again as events arrive; one pruned is written
+    /// again by the next command that folds enough events.
+    pub snapshot_window: Duration,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -241,6 +259,12 @@ impl Lamport {
                     .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
             ),
             notify: env.get("LAMPORT_NOTIFY").unwrap_or(true),
+            snapshot_every: env.get("LAMPORT_SNAPSHOT_EVERY").unwrap_or(DEFAULT_SNAPSHOT_EVERY),
+            snapshot_window: Duration::from_secs(
+                env.get::<u64>("LAMPORT_SNAPSHOT_WINDOW")
+                    .unwrap_or(DEFAULT_SNAPSHOT_WINDOW_DAYS)
+                    .saturating_mul(SECONDS_PER_DAY),
+            ),
             limits: Limits {
                 max_payload_bytes: env.get("LAMPORT_MAX_PAYLOAD_BYTES").unwrap_or(limits.max_payload_bytes),
                 max_tags: env.get("LAMPORT_MAX_TAGS").unwrap_or(limits.max_tags),

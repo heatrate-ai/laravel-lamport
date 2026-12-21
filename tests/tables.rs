@@ -6,7 +6,7 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 8] {
+fn names(tables: &ContextTables) -> [&str; 9] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
@@ -16,6 +16,7 @@ fn names(tables: &ContextTables) -> [&str; 8] {
         tables.dead_letters.as_str(),
         tables.checkpoints.as_str(),
         tables.parked.as_str(),
+        tables.snapshots.as_str(),
     ]
 }
 
@@ -33,7 +34,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "billing_commands",
             "billing_dead_letters",
             "billing_checkpoints",
-            "billing_parked"
+            "billing_parked",
+            "billing_snapshots"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -47,7 +49,8 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
             "lamport_commands",
             "lamport_dead_letters",
             "lamport_checkpoints",
-            "lamport_parked"
+            "lamport_parked",
+            "lamport_snapshots"
         ]
     );
 }
@@ -127,6 +130,7 @@ mod slow {
                 "lamport_events",
                 "lamport_head",
                 "lamport_parked",
+                "lamport_snapshots",
                 "lamport_tags"
             ]
         );
@@ -140,6 +144,7 @@ mod slow {
                 "billing_events",
                 "billing_head",
                 "billing_parked",
+                "billing_snapshots",
                 "billing_tags"
             ]
         );
@@ -279,6 +284,37 @@ mod slow {
     }
 
     #[laravel::test(app = crate::support::create)]
+    async fn a_snapshot_has_one_row_per_32_byte_key_and_a_head_never_negative(_app: Application) {
+        let insert = |key: &str, head: i64| {
+            format!(
+                "INSERT INTO lamport_snapshots (key, command, version, criteria, head, state, written_at) \
+                 VALUES (decode('{key}', 'hex'), 'Subscribe', 1, '[]', {head}, '{{}}', '2026-12-21T00:00:00Z')"
+            )
+        };
+        let run =
+            async |sql: String| db::transaction(async |tx| Ok(tx.query(AssertSqlSafe(sql)).statement().await?)).await;
+        let key = "ab".repeat(32);
+
+        assert_eq!(
+            columns("lamport_snapshots").await,
+            ["key", "command", "version", "criteria", "head", "state", "written_at"]
+        );
+        run(insert(&key, 3)).await.unwrap();
+        let repeated = run(insert(&key, 4)).await.unwrap_err().to_string();
+        assert!(
+            repeated.contains("violates unique constraint"),
+            "one row per key: {repeated}"
+        );
+        for (row, why) in [
+            (insert(&"ab".repeat(31), 3), "a key of 31 bytes"),
+            (insert(&"cd".repeat(32), -1), "a negative head"),
+        ] {
+            let refused = run(row).await.unwrap_err().to_string();
+            assert!(refused.contains("violates check constraint"), "{why}: {refused}");
+        }
+    }
+
+    #[laravel::test(app = crate::support::create)]
     async fn a_parked_event_has_failed_or_waits_behind_one_that_did(_app: Application) {
         let insert = |processor: &str, position: i64, values: &str, failure: &str| {
             format!(
@@ -365,7 +401,7 @@ mod slow {
         db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
             .await
             .unwrap();
-        assert_eq!(tables_like("courses\\_%").await.len(), 8);
+        assert_eq!(tables_like("courses\\_%").await.len(), 9);
 
         db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
             .await

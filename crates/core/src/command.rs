@@ -5,6 +5,7 @@ use std::fmt;
 use crate::Result;
 use crate::criteria::Criterion;
 use crate::event::{Event, NewEvent, StoredEvent};
+use crate::snapshot::Snapshots;
 
 /// The events a command decided to append, in order.
 ///
@@ -93,4 +94,16 @@ pub trait Decider {
     ///
     /// Returns the command's [`Rejection`](Decider::Rejection) if it refuses.
     fn decide(&self, state: &Self::State) -> std::result::Result<Events, Self::Rejection>;
+
+    /// Returns how the command's state is kept in snapshots, or `None`, the default, to fold
+    /// every selected event on each run.
+    ///
+    /// Opt in for a state that takes hundreds of events or more to rebuild; for fewer, reading
+    /// the snapshot costs about what it saves. Commands with the same criteria share a snapshot,
+    /// so [`evolve`](Decider::evolve) must then depend only on the events. To learn more, read
+    /// [`Snapshots`].
+    #[must_use]
+    fn snapshots() -> Option<Snapshots<Self::State>> {
+        None
+    }
 }
