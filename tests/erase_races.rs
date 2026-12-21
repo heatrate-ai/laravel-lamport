@@ -6,7 +6,7 @@ mod slow {
         Append, CommandName, ContextName, ContextTables, Error, Metadata, NewEvent, NewSnapshot, PersonalDataErased,
         Position, Snapshots, Store, StoredEvent, Tag,
     };
-    use laravel::config::database::ConnectionConfig;
+    use laravel::config::database::{ConnectionConfig, Endpoint};
     use laravel::db::{self, AssertSqlSafe, DatabaseManager};
     use laravel::testing::prelude::*;
     use tokio::task::JoinHandle;
@@ -285,6 +285,40 @@ mod slow {
         erasing.await.unwrap().unwrap();
 
         assert_eq!(races.told().await, ["erased", "bob@example.com", "erasure", "erasure"]);
+        races.drop().await;
+    }
+
+    /// A database whose reads go to another, which never has the personal data's tables.
+    const REPLICATED: &str = "replicated";
+
+    /// An application that connects as one in production does: a refreshed test database has no
+    /// replicas.
+    fn connecting() -> Application {
+        Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("DATABASE_URL", database_url("postgres"))
+            .create()
+    }
+
+    #[laravel::test(app = connecting)]
+    async fn personal_data_is_never_read_from_a_replica(app: Application) {
+        app.resolve::<DatabaseManager>().await.add_connection(
+            REPLICATED,
+            ConnectionConfig::new(database_url("postgres")).read(Endpoint::new(database_url("lamport_commit"))),
+        );
+        let races = Races::new(&app, Some(REPLICATED)).await;
+        races.register("ada").await.unwrap();
+
+        // As a worker reads it: what wrote last keeps reading from the writer.
+        let read = app
+            .scope(async || races.store.read(&races.context, &[], Position::ZERO, None).await)
+            .await;
+
+        let emails = read.map(|read| {
+            let decoded = read.events.iter().map(StoredEvent::decode::<StudentRegistered>);
+            decoded.collect::<Vec<_>>()
+        });
+        assert_eq!(emails, Ok(vec![Ok(Some(registered("ada", "ada@example.com")))]));
         races.drop().await;
     }
 }

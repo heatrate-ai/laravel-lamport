@@ -125,6 +125,8 @@ pub(super) async fn fetch_apart<'a>(
     );
     let mut found: HashMap<String, String> = statement
         .on(&laravel::db::connection(name).map_err(storage)?)
+        // A replica can lack data its event was already read with, which would pass for lost data.
+        .use_write_connection()
         .select_as::<(String, String)>()
         .await
         .map_err(storage)?
