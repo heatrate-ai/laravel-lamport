@@ -321,16 +321,18 @@ mod slow {
                 "the tick never reported the lost connection"
             );
         }
+        // The five seconds count from the failure, which the tick just reported; the append
+        // below can take a while under load, so the wait is measured from here.
+        let lost = Instant::now();
         // Appended while no one listens: its notification is lost.
         store.append(&context, &noted("while away")).await.unwrap();
 
-        let started = Instant::now();
         app.tick(WAKE).await.unwrap();
 
         assert!(
-            started.elapsed() >= Duration::from_millis(4_900),
+            lost.elapsed() >= Duration::from_millis(4_900),
             "opened again after {:?}",
-            started.elapsed()
+            lost.elapsed()
         );
         assert_eq!(seen().await, ["while away"]);
         let took = ticks_until(
