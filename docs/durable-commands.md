@@ -37,6 +37,8 @@ pub struct Subscribe {
 }
 ```
 
+A field that holds personal data is marked as such, as [in an event](personal-data.md#durable-commands), so it can be erased while the command waits.
+
 The attribute also derives `Debug` and `Clone`. To leave those out, derive `lamport::Command` alone with `#[derive(lamport::Command)]`.
 
 Register it with `add_command` instead of `add`. A durable command can still be run at once with `lamport::execute`:
@@ -216,7 +218,7 @@ How an attempt that fails leaves the command depends on why it failed:
 
 A worker can't tell a passing failure from a lasting one, so every failure but a rejection is retried. With the defaults, a command that keeps failing reaches the dead letters about two and a half minutes after its first attempt.
 
-A command whose last attempt ended with its lease, because its worker stopped, is made dead without running again when it is next claimed.
+A command whose last attempt ended with its lease, because its worker stopped, is made dead without running again when it is next claimed. So is one whose personal data was [erased](personal-data.md#durable-commands) while it waited.
 
 A rejected or dead command keeps its row in the inbox, so its key stays taken: a repeat of its request answers with its status and doesn't submit it again.
 

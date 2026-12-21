@@ -14,6 +14,8 @@
 //! | Feature | Enables |
 //! | --- | --- |
 //! | `database-postgres` | The `PostgreSQL` engine, and [`migration!`] for a context's tables |
+//! | `personal-tags` | `Tag::personal` and `#[tag(personal, subject = "...")]`, for criteria on personal data, such as an email registered once |
+//! | `opentelemetry` | The OpenTelemetry trace each event records, and the traces durable commands continue |
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 //! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 

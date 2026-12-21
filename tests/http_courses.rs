@@ -60,7 +60,7 @@ on_both_stores!(
 );
 
 /// Returns the workbench keeping its events in memory, without a database.
-fn in_memory() -> Application {
+pub fn in_memory() -> Application {
     workbench::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_env("LAMPORT_STORE", "memory")
@@ -473,6 +473,7 @@ async fn the_history_says_who_did_what_and_when(app: Application) {
     history.assert_ok().assert_exact_json(json!([
         {
             "event": "CourseDefined",
+            "email": null,
             "actor": null,
             "correlation": request(&defined),
             "causation": { "command": "DefineCourse", "id": null },
@@ -481,6 +482,7 @@ async fn the_history_says_who_did_what_and_when(app: Application) {
         },
         {
             "event": "StudentSubscribed",
+            "email": "ada@example.com",
             "actor": "ada",
             "correlation": request(&direct),
             "causation": { "command": "Subscribe", "id": null },
@@ -489,6 +491,7 @@ async fn the_history_says_who_did_what_and_when(app: Application) {
         },
         {
             "event": "StudentSubscribed",
+            "email": "grace@example.com",
             "actor": "grace",
             "correlation": request(&durable),
             "causation": { "command": "Subscribe", "id": durable.json()["command"] },
@@ -506,7 +509,8 @@ async fn a_courses_history_is_for_students_and_its_own(app: Application) {
     history(&app, &"x".repeat(300)).await.assert_status(422);
 }
 
-/// A student's long name makes the payload too long, of the event and of the durable command.
+/// A student's long name makes the payload too long, of the event and of the durable command. The
+/// email, though kept apart from it, counts too.
 async fn a_request_for_something_over_the_limits_stores_nothing(app: Application) {
     let store = (*app.resolve::<Store>().await).clone();
     let limit = |limits: Limits| app.swap(store.clone().with_limits(limits));
@@ -521,13 +525,13 @@ async fn a_request_for_something_over_the_limits_stores_nothing(app: Application
         .await
         .assert_status(422)
         .assert_json(json!({
-            "message": "invalid input: the event `StudentSubscribed` has a payload of 84 bytes, over the limit of 60"
+            "message": "invalid input: the event `StudentSubscribed` has a payload of 158 bytes, over the limit of 60"
         }));
     subscribe_durably(&app, "rust-101", &long, "req-1")
         .await
         .assert_status(422)
         .assert_json(json!({
-            "message": "invalid input: the command `Subscribe` has a payload of 84 bytes, over the limit of 60"
+            "message": "invalid input: the command `Subscribe` has a payload of 158 bytes, over the limit of 60"
         }));
 
     limit(Limits {

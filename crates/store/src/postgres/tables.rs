@@ -468,10 +468,26 @@ fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
 
 /// Creates the tables of a context's personal data kept on a connection of its own.
 ///
-/// Call it from a migration that runs on the
+/// Call it in a transaction on the
 /// [`personal_connection`](ContextTables::personal_connection), since [`create_context_tables`]
-/// leaves these tables out when the personal data has a connection of its own. It runs on the
-/// transaction's connection.
+/// leaves these tables out when the personal data has a connection of its own. It creates them on
+/// the transaction's connection, whatever `tables` says.
+///
+/// # Examples
+///
+/// A migration runs on the default connection, so it opens the other one itself:
+///
+/// ```no_run
+/// use lamport::{ContextName, ContextTables};
+/// use laravel::db::{self, Transaction};
+///
+/// pub async fn migrate(_tx: &mut Transaction<'_>) -> laravel::Result<()> {
+///     let tables = ContextTables::new(&ContextName::default())?;
+///     db::connection("personal")?
+///         .transaction(async |tx| lamport::create_personal_tables(tx, &tables).await)
+///         .await
+/// }
+/// ```
 ///
 /// # Errors
 ///

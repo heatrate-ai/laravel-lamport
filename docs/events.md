@@ -5,6 +5,7 @@
     - [Event names](#event-names)
     - [Tags](#tags)
     - [Field types](#field-types)
+    - [Personal data](#personal-data)
     - [The derive beneath the attribute](#the-derive-beneath-the-attribute)
 - [Changing events](#changing-events)
 - [Reading events back](#reading-events-back)
@@ -118,6 +119,20 @@ pub struct CourseLevelSet {
 
 The event struct itself doesn't derive serde. `#[serde(..)]` attributes on it or on its fields are refused, since they wouldn't change what Lamport stores; use the `#[lamport(..)]` attributes in [Changing events](#changing-events) instead.
 
+<a name="personal-data"></a>
+### Personal data
+
+A field that holds a person's data, such as an email, is a `Personal<T>` marked with the tag that names the person:
+
+```rust
+#[tag]
+pub student: String,
+#[personal(subject = "student")]
+pub email: Personal<String>,
+```
+
+Lamport keeps it apart from the event, so you can erase the person's data later without changing the event. Mark such fields before you store the first events of a type. The [personal data guide](personal-data.md) shows how.
+
 <a name="the-derive-beneath-the-attribute"></a>
 ### The derive beneath the attribute
 
@@ -146,6 +161,7 @@ Stored events never change, so an event type must keep reading the events stored
 - **Adding a field:** make it an `Option`, which reads `None` from events stored without it, or mark it `#[lamport(default)]`, which reads `Default::default()`. Any other new field fails to decode older events. A `#[tag]` field can't be `default`, since older events have no such tag.
 - **Removing a field:** older events still decode, since keys the struct doesn't have are ignored.
 - **Changing a field's type:** every stored value must still deserialize into the new type.
+- **Personal fields** have [rules of their own](personal-data.md#changing-personal-fields): one can't be added to a type that already has stored events.
 
 This event was `CourseDefined { course, capacity }`, and still reads every `CourseDefined` stored before the change:
 

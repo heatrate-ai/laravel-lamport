@@ -46,10 +46,13 @@ If you turned the feature on for `laravel-rust` only, commands still appear in y
 | A command run by `lamport::execute`, or in a worker's attempt | `lamport.execute` |
 | A read or an append by the store | `lamport.read`, `lamport.append` |
 | A durable command's submission | `lamport.submit` |
+| An erase of a person's [personal data](personal-data.md) | `lamport.erase` |
 | Each attempt at a durable command | The command's name, such as `Subscribe` |
 | Each batch of events a processor applies | The processor's name, such as `CourseRoster` |
 
 The span of a command records whether it started from a [snapshot](snapshots.md#tracing), as `snapshot`, and how many events it folded, as `folded`.
+
+The span of an erase records the key of the person's tag, such as `student`, as `subject`, and how many events and durable commands lost data, as `erased`. It never says who was erased.
 
 Laravel's own spans appear among them: each query is beneath the span that made it. A command that conflicts and runs again shows a read and an append for each run.
 

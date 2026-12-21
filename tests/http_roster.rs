@@ -11,7 +11,7 @@ use laravel::time::Timestamp;
 use crate::http_courses::{define, subscribe};
 use crate::workbench::processors::CourseRoster;
 
-async fn assert_roster(app: &Application, course: &str, students: &[&str]) {
+pub async fn assert_roster(app: &Application, course: &str, students: &[&str]) {
     app.get(format!("/api/courses/{course}/roster"))
         .await
         .assert_ok()

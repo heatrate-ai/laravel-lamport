@@ -868,9 +868,9 @@ impl Store {
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
     /// spawned with `tokio::spawn`, since it reaches the database through the application.
-    #[tracing::instrument(name = "lamport.erase", skip_all, fields(subject = %subject.key))]
+    #[tracing::instrument(name = "lamport.erase", skip_all, fields(subject = %subject.key, erased = tracing::field::Empty))]
     pub async fn erase(&self, subject: &Tag, metadata: &Metadata) -> Result<u64> {
-        match &self.engine {
+        let erased = match &self.engine {
             Engine::Memory(engine) => {
                 let mut erased = 0;
                 for (context, events) in engine.erase(subject)? {
@@ -884,7 +884,7 @@ impl Store {
                     engine.append(&context, &append, self.limits, (self.clock)())?;
                     erased += events;
                 }
-                Ok(erased)
+                erased
             }
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => {
@@ -892,9 +892,11 @@ impl Store {
                 for (context, tables) in contexts.iter() {
                     erased += postgres::erase(tables, subject, metadata, self.limits, self.notified(context)).await?;
                 }
-                Ok(erased)
+                erased
             }
-        }
+        };
+        tracing::Span::current().record("erased", erased);
+        Ok(erased)
     }
 
     /// Removes, from every context, the personal data written more than `window` ago that no

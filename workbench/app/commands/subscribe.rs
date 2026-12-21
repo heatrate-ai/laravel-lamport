@@ -1,6 +1,6 @@
 //! Subscribing a student to a course.
 
-use lamport::{Criterion, Decider, Event, EventName, Events, Snapshots, StoredEvent, Tag};
+use lamport::{Criterion, Decider, Event, EventName, Events, Personal, Snapshots, StoredEvent, Tag};
 use serde::{Deserialize, Serialize};
 
 use crate::workbench::events::{CourseDefined, StudentSubscribed};
@@ -13,9 +13,12 @@ use crate::workbench::events::{CourseDefined, StudentSubscribed};
 pub struct Subscribe {
     pub course: String,
     pub student: String,
+    #[personal(subject = "student")]
+    pub email: Personal<String>,
 }
 
-/// What `Subscribe` knows of a course: its seats and who took them.
+/// What `Subscribe` knows of a course: its seats and who took them, by name only, since a snapshot
+/// keeps a copy of it.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Seats {
     capacity: Option<u32>,
@@ -74,6 +77,7 @@ impl Decider for Subscribe {
         Ok(Events::one(&StudentSubscribed {
             course: self.course.clone(),
             student: self.student.clone(),
+            email: self.email.clone(),
         }))
     }
 

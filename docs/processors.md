@@ -66,6 +66,8 @@ impl Processor for CourseRoster {
 }
 ```
 
+If the read model copies [personal data](personal-data.md#read-models), have the processor select `PersonalDataErased` too, and delete the copy when a person is erased.
+
 `apply` receives the events in position order, the order they were appended. Create the read model's table with a migration of your application, as you would any other table.
 
 Write the read model on the connection of the context the processor reads, the default connection unless [configured](configuration.md#contexts) otherwise. There, what `apply` writes commits in one transaction with the checkpoint, so each event changes the read model exactly once. A read model on another connection is written at least once: a worker that stops after writing it, before the checkpoint commits, leaves the event to be applied again, so applying an event twice must change nothing there.
