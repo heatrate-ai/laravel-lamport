@@ -11,9 +11,6 @@ General priorities:
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
 
-* **Snapshots**.
-  For state that's slow to rebuild from its events.
-
 * **Erasing personal data**.
   Removing personal data from events that are otherwise never changed.
 
@@ -23,6 +20,11 @@ General priorities:
 Publishing to crates.io waits until Laravel for Rust settles down.
 
 ## Past priorities
+
+Milestone 5: snapshots *✅ Done*
+
+* **Snapshots**.
+  A command keeps a snapshot of its state beside the events, and folds only the events since.
 
 Milestone 4: waking on appends *✅ Done*
 

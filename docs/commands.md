@@ -26,6 +26,8 @@ A command decides what happens next, given what has happened so far. To run one,
 
 There are no aggregates. The criteria are the consistency boundary: two commands conflict only if one appends an event the other's criteria select.
 
+A command whose criteria select many events can keep a [snapshot](snapshots.md) of its state, and fold only the events since.
+
 <a name="writing-commands"></a>
 ## Writing commands
 
