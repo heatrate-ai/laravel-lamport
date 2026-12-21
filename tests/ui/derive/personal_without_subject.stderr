@@ -1,0 +1,5 @@
+error: `#[personal]` names the tag of the person the value belongs to: `#[personal(subject = "...")]`
+ --> tests/ui/derive/personal_without_subject.rs:5:7
+  |
+5 |     #[personal]
+  |       ^^^^^^^^

@@ -5,17 +5,18 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use crate::Result;
 use crate::checkpoint::{Batch, ProcessorStatus};
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
-use crate::event::{Appended, NewEvent, StoredEvent};
+use crate::event::{Appended, Event as _, NewEvent, Payload, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
-use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
+use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, Tag, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
+use crate::personal::{PersonalDataErased, PersonalEntry, PersonalTag, merge};
 use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
+use crate::{Metadata, Result, internal_err};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,65 @@ struct Context {
     receipts: HashMap<(Option<Actor>, AppendId), Appended>,
     /// Commands' snapshots, by key, with when each was written.
     snapshots: HashMap<SnapshotKey, (StoredSnapshot, SystemTime)>,
+    /// The events with personal data, by index, apart; their stored payload has it merged back.
+    personal: HashMap<usize, Split>,
+    /// The personal tags of the events with any, by index, until their subject is erased.
+    personal_tags: HashMap<usize, Vec<PersonalTag>>,
+}
+
+/// An event's or a command's payload without its personal data, and that data: each subject's,
+/// until it is erased.
+#[derive(Debug)]
+pub(crate) struct Split {
+    pub(crate) payload: Payload,
+    known: Vec<PersonalEntry>,
+    erased: Vec<Tag>,
+}
+
+impl Split {
+    /// Returns `payload` kept apart from `personal`, which no subject's erasure has touched.
+    pub(crate) fn new(payload: Payload, personal: Vec<PersonalEntry>) -> Self {
+        Self {
+            payload,
+            known: personal,
+            erased: Vec::new(),
+        }
+    }
+
+    /// Returns the subjects whose data was erased.
+    pub(crate) fn erased(&self) -> &[Tag] {
+        &self.erased
+    }
+
+    /// Erases the data of `subject`, and returns whether there was any.
+    pub(crate) fn erase(&mut self, subject: &Tag) -> bool {
+        let before = self.known.len();
+        self.known.retain(|entry| entry.subject != *subject);
+        if self.known.len() == before {
+            return false;
+        }
+        self.erased.push(subject.clone());
+        true
+    }
+
+    /// Returns whether `entries`, an event's personal data, are this data, where an erased
+    /// subject's matches whatever it holds.
+    pub(crate) fn holds(&self, entries: &[PersonalEntry]) -> bool {
+        self.known.len() + self.erased.len() == entries.len()
+            && entries
+                .iter()
+                .all(|entry| self.known.contains(entry) || self.erased.contains(&entry.subject))
+    }
+
+    /// Returns the payload with the known data merged back and the erased subjects marked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`merge`], which an accepted append's data never meets.
+    pub(crate) fn merged(&self) -> Result<Payload> {
+        let erased: Vec<TagKey> = self.erased.iter().map(|subject| subject.key.clone()).collect();
+        merge(&self.payload, &self.known, &erased)
+    }
 }
 
 impl Context {
@@ -47,16 +107,73 @@ impl Context {
         let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
         self.events
             .iter()
+            .enumerate()
             .skip(start)
-            .filter(|event| {
-                everything
-                    || criteria
-                        .iter()
-                        .any(|criterion| criterion.matches(&event.name, &event.tags))
-            })
+            .filter(|&(index, event)| everything || self.matches(criteria, index, event))
             .take(limit.unwrap_or(usize::MAX))
-            .cloned()
+            .map(|(_, event)| event.clone())
             .collect()
+    }
+
+    /// Returns whether one of `criteria` selects `event`, the one at `index`.
+    fn matches(&self, criteria: &[Criterion], index: usize, event: &StoredEvent) -> bool {
+        let personal = self.personal_tags.get(&index).map_or(&[][..], Vec::as_slice);
+        criteria
+            .iter()
+            .any(|criterion| criterion.__matches(&event.name, &event.tags, personal))
+    }
+
+    /// Appends to the context at `now`, as [`decide`] decides under `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`decide`].
+    fn append(&mut self, append: &Append, limits: Limits, now: SystemTime) -> Result<Appended> {
+        let head = self.head();
+        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
+        let earlier = key
+            .as_ref()
+            .and_then(|key| self.receipts.get(key))
+            .map(|&appended| Earlier {
+                appended,
+                same_events: self.stored_the_same(appended, &append.events),
+            });
+        let violated = append.condition.as_ref().is_some_and(|condition| {
+            self.events
+                .iter()
+                .enumerate()
+                .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
+                .any(|(index, event)| self.matches(&condition.criteria, index, event))
+        });
+        let decision = decide(head, earlier, violated, append, limits)?;
+        if let Decision::Accept(appended) = decision {
+            for (position, event) in (appended.first.value()..).zip(&append.events) {
+                let payload = if event.personal.is_empty() {
+                    event.payload.clone()
+                } else {
+                    let split = Split::new(event.payload.clone(), event.personal.clone());
+                    let merged = split.merged()?;
+                    self.personal.insert(self.events.len(), split);
+                    merged
+                };
+                if !event.personal_tags.is_empty() {
+                    self.personal_tags
+                        .insert(self.events.len(), event.personal_tags.clone());
+                }
+                self.events.push(StoredEvent {
+                    position: Position::new(position),
+                    name: event.name.clone(),
+                    tags: event.tags.clone(),
+                    payload,
+                    metadata: append.metadata.clone(),
+                    recorded_at: now,
+                });
+            }
+            if let Some(key) = key {
+                self.receipts.insert(key, appended);
+            }
+        }
+        Ok(decision.appended())
     }
 
     fn head(&self) -> Position {
@@ -70,8 +187,12 @@ impl Context {
         let end = usize::try_from(appended.next.value()).unwrap_or(usize::MAX);
         self.events.get(start..end).is_some_and(|stored| {
             stored.len() == events.len()
-                && stored.iter().zip(events).all(|(stored, event)| {
-                    stored.name == event.name && stored.tags == event.tags && stored.payload == event.payload
+                && stored.iter().zip(start..).zip(events).all(|((stored, index), event)| {
+                    let same_data = match self.personal.get(&index) {
+                        Some(split) => split.payload == event.payload && split.holds(&event.personal),
+                        None => stored.payload == event.payload && event.personal.is_empty(),
+                    };
+                    stored.name == event.name && stored.tags == event.tags && same_data
                 })
         })
     }
@@ -377,9 +498,18 @@ impl MemoryEngine {
 
     /// Keeps `snapshot` in `context`, written at `now`, replacing the one under its key unless
     /// that one's head is past this one's.
+    ///
+    /// Nothing is kept if personal data was erased at or after the snapshot's head: its state was
+    /// read before that, so it can hold the data.
     pub fn write_snapshot(&self, context: &ContextName, snapshot: &NewSnapshot, now: SystemTime) {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let snapshots = &mut contexts.entry(context.clone()).or_default().snapshots;
+        let stored = contexts.entry(context.clone()).or_default();
+        let since = usize::try_from(snapshot.head.value()).unwrap_or(usize::MAX);
+        let erased = |event: &StoredEvent| event.name.as_str() == PersonalDataErased::NAME;
+        if stored.events.iter().skip(since).any(erased) {
+            return;
+        }
+        let snapshots = &mut stored.snapshots;
         if snapshots
             .get(&snapshot.key)
             .is_some_and(|(kept, _)| kept.head > snapshot.head)
@@ -411,45 +541,66 @@ impl MemoryEngine {
     /// Returns the errors of [`decide`].
     pub fn append(&self, context: &ContextName, append: &Append, limits: Limits, now: SystemTime) -> Result<Appended> {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let stored = contexts.entry(context.clone()).or_default();
-        let head = stored.head();
-        let key = append.id.clone().map(|id| (append.metadata.actor.clone(), id));
-        let earlier = key
-            .as_ref()
-            .and_then(|key| stored.receipts.get(key))
-            .map(|&appended| Earlier {
-                appended,
-                same_events: stored.stored_the_same(appended, &append.events),
+        contexts.entry(context.clone()).or_default().append(append, limits, now)
+    }
+
+    /// Erases the personal data of `subject` in every context at `now`, and returns how many
+    /// events' and inbox commands' data.
+    ///
+    /// A context that held some loses its snapshots, which may hold that data too, and gets a
+    /// [`PersonalDataErased`] with `metadata`, all under one lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](crate::Error::Invalid) if the erasure's event is over `limits`,
+    /// and [`Error::Internal`](crate::Error::Internal) if an event's payload no longer merges,
+    /// which an accepted append's always does.
+    pub fn erase(&self, subject: &Tag, metadata: &Metadata, limits: Limits, now: SystemTime) -> Result<u64> {
+        let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut erased: Vec<(ContextName, u64)> = inboxes
+            .iter_mut()
+            .map(|(name, inbox)| (name.clone(), inbox.erase(subject)))
+            .collect();
+        for (name, context) in contexts.iter_mut() {
+            context.personal_tags.retain(|_, tags| {
+                tags.retain(|tag| tag.subject != *subject);
+                !tags.is_empty()
             });
-        let violated = append.condition.as_ref().is_some_and(|condition| {
-            stored
-                .events
-                .iter()
-                .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
-                .any(|event| {
-                    condition
-                        .criteria
-                        .iter()
-                        .any(|criterion| criterion.matches(&event.name, &event.tags))
-                })
-        });
-        let decision = decide(head, earlier, violated, append, limits)?;
-        if let Decision::Accept(appended) = decision {
-            for (position, event) in (appended.first.value()..).zip(&append.events) {
-                stored.events.push(StoredEvent {
-                    position: Position::new(position),
-                    name: event.name.clone(),
-                    tags: event.tags.clone(),
-                    payload: event.payload.clone(),
-                    metadata: append.metadata.clone(),
-                    recorded_at: now,
-                });
+            let mut events = 0;
+            for (&index, split) in &mut context.personal {
+                if !split.erase(subject) {
+                    continue;
+                }
+                let payload = split.merged()?;
+                let event = context
+                    .events
+                    .get_mut(index)
+                    .ok_or_else(|| internal_err!("the event at index {index} with personal data is missing"))?;
+                event.payload = payload;
+                events += 1;
             }
-            if let Some(key) = key {
-                stored.receipts.insert(key, appended);
+            match erased.iter_mut().find(|(erased, _)| erased == name) {
+                Some((_, count)) => *count += events,
+                None => erased.push((name.clone(), events)),
             }
         }
-        Ok(decision.appended())
+        erased.retain(|(_, count)| *count > 0);
+        let append = Append {
+            events: vec![NewEvent::from_event(&PersonalDataErased {
+                subject: subject.clone(),
+            })?],
+            metadata: metadata.clone(),
+            ..Append::default()
+        };
+        let mut total = 0;
+        for (name, count) in erased {
+            let context = contexts.entry(name).or_default();
+            context.snapshots.clear();
+            context.append(&append, limits, now)?;
+            total += count;
+        }
+        Ok(total)
     }
 
     /// Submits `command` to the inbox of `context`, once per actor and idempotency key,
@@ -477,6 +628,12 @@ impl MemoryEngine {
     #[must_use]
     pub fn mark_done(&self, context: &ContextName, claimed: &Claimed) -> bool {
         self.inbox(context, |inbox| inbox.done(claimed))
+    }
+
+    /// Returns the subjects whose personal data in the command `claimed` of `context` was erased.
+    #[must_use]
+    pub fn erased(&self, context: &ContextName, claimed: &Claimed) -> Vec<Tag> {
+        self.inbox(context, |inbox| inbox.erased(claimed))
     }
 
     /// Records how a failed attempt at `claimed` of `context` leaves it, at `now`, and returns
@@ -540,6 +697,8 @@ mod tests {
             name: EventName::new(name).unwrap(),
             tags: vec![Tag::new("course", course).unwrap()],
             payload: Payload::from_json("{}").unwrap(),
+            personal: Vec::new(),
+            personal_tags: Vec::new(),
         }
     }
 

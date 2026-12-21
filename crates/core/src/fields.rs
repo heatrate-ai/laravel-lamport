@@ -12,6 +12,8 @@ use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::event::{Payload, category};
+use crate::names::TagKey;
+use crate::personal::PersonalValue;
 use crate::{Error, Result};
 
 /// Writes an event's or a command's payload as a JSON object, one field at a time, in the order given.
@@ -67,6 +69,22 @@ impl Writer {
         Ok(())
     }
 
+    /// Writes the personal field `value` under `key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] naming the field if `value` was erased, or as
+    /// [`field`](Self::field) does.
+    pub fn personal<P: PersonalValue>(&mut self, key: &str, value: &P) -> Result<()> {
+        value.write(self, key)
+    }
+
+    /// Returns the name of the event or command whose payload this writes.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Returns the payload written.
     #[must_use]
     pub fn finish(mut self) -> Payload {
@@ -80,6 +98,7 @@ impl Writer {
 pub struct Reader<'a> {
     name: &'static str,
     fields: HashMap<String, &'a RawValue>,
+    erased: &'a [TagKey],
 }
 
 impl<'a> Reader<'a> {
@@ -102,7 +121,24 @@ impl<'a> Reader<'a> {
                 "the payload of `{name}` holds the key `{key}` twice"
             )));
         }
-        Ok(Self { name, fields })
+        Ok(Self {
+            name,
+            fields,
+            erased: payload.erased(),
+        })
+    }
+
+    /// Returns the personal field stored under `key`, whose subject is the tag keyed `subject`:
+    /// [`Personal::Erased`](crate::Personal::Erased) if the payload lacks it because that subject
+    /// was erased.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] naming the field if it is missing although its subject was not
+    /// erased, or if its value does not fit, without the value.
+    pub fn personal<P: PersonalValue>(&self, key: &str, subject: &str) -> Result<P> {
+        let erased = self.erased.iter().any(|erased| erased.as_str() == subject);
+        P::read(self.name, key, subject, self.fields.get(key).copied(), erased)
     }
 
     /// Returns the field stored under `key`; a missing key reads as `None` for an `Option`.

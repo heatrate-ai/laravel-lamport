@@ -1,0 +1,5 @@
+error: only a personal tag has a subject: `#[tag(personal, subject = "...")]`
+ --> tests/ui/derive/personal_tag_subject_alone.rs:5:21
+  |
+5 |     #[tag(subject = "student")]
+  |                     ^^^^^^^^^

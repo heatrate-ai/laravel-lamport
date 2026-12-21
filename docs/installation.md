@@ -27,6 +27,13 @@ laravel-lamport = { version = "0.1", features = ["database-postgres"] }
 laravel-lamport = { version = "0.1", features = ["database-postgres", "testing"] }
 ```
 
+Two more features are off unless you name them:
+
+| Feature | Adds |
+| --- | --- |
+| `personal-tags` | Commands that select events by [personal data](personal-data.md#unique-personal-values), such as an email registered once |
+| `opentelemetry` | [Traces](tracing.md) of commands and event processors |
+
 The package's library is named `lamport`, so you write `lamport::execute`, `lamport::Event`, and so on.
 
 <a name="registering-the-provider"></a>
@@ -54,7 +61,7 @@ The provider reads Lamport's [configuration](configuration.md), registers the ev
 <a name="creating-the-tables"></a>
 ## Creating the tables
 
-Lamport keeps its events in four tables: `lamport_events`, `lamport_tags`, `lamport_append_receipts`, and `lamport_head`. Two more, `lamport_commands` and `lamport_dead_letters`, hold durable commands, `lamport_checkpoints` holds event processors' positions, `lamport_parked` the events they have set aside, and `lamport_snapshots` commands' snapshots. Create them all with a migration that holds one line:
+Lamport keeps its events in four tables: `lamport_events`, `lamport_tags`, `lamport_append_receipts`, and `lamport_head`. Two more, `lamport_commands` and `lamport_dead_letters`, hold durable commands, `lamport_checkpoints` holds event processors' positions, `lamport_parked` the events they have set aside, and `lamport_snapshots` commands' snapshots. The last three, `lamport_personal`, `lamport_personal_tags`, and `lamport_erasures`, keep [personal data](personal-data.md) apart from the events. Create them all with a migration that holds one line:
 
 ```rust
 // database/migrations/2026_12_13_000000_create_lamport_tables.rs
@@ -106,6 +113,7 @@ In a test, a request sent with `acting_as(&user)` is recorded as that user's.
 
 - [Events](events.md): define the events your application records.
 - [Commands](commands.md): decide on those events and append new ones.
+- [Personal data](personal-data.md): keep it apart from the events, so you can erase it.
 - [Testing](testing.md): test commands and the handlers that run them.
 - [Tracing](tracing.md): see commands in your traces, and the trace each event came from.
 - [Configuration](configuration.md): choose the store, and declare more contexts.

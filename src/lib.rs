@@ -14,12 +14,15 @@
 //! | Feature | Enables |
 //! | --- | --- |
 //! | `database-postgres` | The `PostgreSQL` engine, and [`migration!`] for a context's tables |
+//! | `personal-tags` | `Tag::personal` and `#[tag(personal, subject = "...")]`, for criteria on personal data, such as an email registered once |
+//! | `opentelemetry` | The OpenTelemetry trace each event records, and the traces durable commands continue |
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 //! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 
 mod actor;
 pub mod config;
 mod console;
+mod erase;
 mod execute;
 mod foundation;
 pub mod http;
@@ -34,9 +37,10 @@ mod work;
 #[doc(inline)]
 pub use actor::actor;
 #[doc(inline)]
+pub use erase::erase;
 pub use execute::{Execution, execute};
 #[doc(inline)]
-pub use foundation::{LamportServiceProvider, prune_receipts, prune_snapshots};
+pub use foundation::{LamportServiceProvider, prune_personal, prune_receipts, prune_snapshots};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]
@@ -57,8 +61,9 @@ pub use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
     CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
     Events, Failure, FromSnapshot, Limits, Metadata, NewCommand, NewEvent, NewSnapshot, Parked, ParkedFailure, Payload,
-    Position, ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, Snapshots, StoredEvent, StoredSnapshot,
-    Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
+    Personal, PersonalDataErased, PersonalEntry, PersonalField, PersonalTag, Position, ProcessorName, ProcessorStatus,
+    Result, Selection, SnapshotKey, Snapshots, StoredEvent, StoredSnapshot, Submitted, Tag, TagKey, TagValue,
+    TraceContext, TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};
@@ -66,7 +71,9 @@ pub use lamport_macros::{Command, Event, command, event};
 pub use lamport_store::Store;
 #[cfg(feature = "database-postgres")]
 #[doc(inline)]
-pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_context_tables};
+pub use lamport_store::{
+    ContextTables, TableName, create_context_tables, create_personal_tables, drop_context_tables, drop_personal_tables,
+};
 
 /// Defines the migration that creates a context's tables, as Lamport's config names them.
 ///
@@ -75,7 +82,9 @@ pub use lamport_store::{ContextTables, TableName, create_context_tables, drop_co
 /// tables. The names come from the [`config::Lamport`] section, `lamport_events` and so on by
 /// default. The tables are created on the migration's connection, the default one. The migration
 /// fails for a context the config does not declare, and for one configured on another
-/// connection, whose tables [`create_context_tables`] creates on that connection.
+/// connection, whose tables [`create_context_tables`] creates on that connection. A context
+/// whose personal data has a connection of its own (`LAMPORT_PERSONAL_CONNECTION`) gets its
+/// other tables here; [`create_personal_tables`] creates the personal data's on that connection.
 ///
 /// Because the migration follows the config, a test application whose config names other
 /// tables must not use `refresh_database`: it would build a shared test database with those

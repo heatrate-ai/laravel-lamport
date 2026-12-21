@@ -1,5 +1,13 @@
 //! The derives and attributes of Lamport for Laravel. Applications use them as `lamport::Event`,
 //! `lamport::Command`, `#[lamport::event]`, and `#[lamport::command]`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::missing_errors_doc,
+        clippy::missing_panics_doc,
+        reason = "test helpers are private and undocumented; the library is checked in the non-test build"
+    )
+)]
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -27,6 +35,54 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_inp
 /// Each field marked `#[tag]` becomes a tag whose key is the field's payload key, or the key
 /// `#[tag(key = "...")]` gives, and whose value is the field's `Display` output. A tag field
 /// cannot be `#[lamport(default)]`: events stored without it have no such tag.
+///
+/// A field marked `#[personal(subject = "...")]` is personal data of the person that tag names:
+/// its type is `lamport::Personal<T>`, the derive lists it in `Event::PERSONAL`, and the store
+/// keeps it apart from the event, so erasing that person deletes it. The subject is the key of
+/// exactly one `#[tag]` field. Erasing matches that key as well as the value, so use one key for a
+/// person in every event and command, or erase each key. A personal field is never a `#[tag]` itself, nor
+/// `#[lamport(default)]`; it is written with `payload.personal(key, &self.field)` and read with
+/// `fields.personal(key, subject)`, which gives `Personal::Erased` once its subject was erased.
+///
+/// ```
+/// use lamport::Personal;
+///
+/// #[derive(lamport::Event)]
+/// struct StudentRegistered {
+///     #[tag]
+///     student: String,
+///     #[personal(subject = "student")]
+///     email: Personal<String>,
+/// }
+///
+/// assert_eq!(<StudentRegistered as lamport::Event>::PERSONAL[0].subject, "student");
+/// ```
+///
+/// A field marked `#[tag(personal, subject = "...")]` is personal data too, and also a tag that
+/// criteria select the event by, with `Tag::personal(key, value)`. It needs the feature
+/// `personal-tags`. The value is kept neither with the event nor among its other tags, and erasing
+/// the subject deletes it, so a rule such as "an email registers once" lets go of the address:
+///
+/// ```
+/// use lamport::{NewEvent, Personal, Tag};
+///
+/// #[derive(lamport::Event)]
+/// struct EmailRegistered {
+///     #[tag]
+///     student: String,
+///     #[tag(personal, subject = "student")]
+///     email: Personal<String>,
+/// }
+///
+/// let event = NewEvent::from_event(&EmailRegistered {
+///     student: "42".into(),
+///     email: "ada@example.com".to_owned().into(),
+/// })?;
+///
+/// assert_eq!(event.tags, [Tag::new("student", "42")?]);
+/// assert_eq!(event.personal_tags[0].tag, Tag::personal("email", "ada@example.com")?);
+/// # Ok::<(), lamport::Error>(())
+/// ```
 ///
 /// The derive generates the `Event` impl and nothing else. A generic struct's type parameters must
 /// implement `Serialize` and `DeserializeOwned`.
@@ -82,19 +138,23 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_inp
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(Event, attributes(lamport, tag))]
+#[proc_macro_derive(Event, attributes(lamport, tag, personal))]
 pub fn derive_event(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+    expand(&input, cfg!(feature = "personal-tags"))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
-/// Returns the `Event` impl for `input`.
+/// Returns the `Event` impl for `input`; `personal_tags` says whether the feature of that name is
+/// on.
 ///
 /// # Errors
 ///
 /// Returns the error to show at the offending token: an enum, a union, a tuple struct, an
-/// unknown or repeated attribute, or a name or tag key that breaks the rule for names.
-fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
+/// unknown or repeated attribute, a name or tag key that breaks the rule for names, or a personal
+/// tag without the feature.
+fn expand(input: &DeriveInput, personal_tags: bool) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
     refuse_serde(&input.attrs, "`#[derive(Event)]`")?;
     let name = event_name(input)?;
@@ -120,12 +180,125 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         });
     };
-    let stored = stored_fields(&fields, shape.derive)?;
+    let mut stored = stored_fields(&fields, shape.derive)?;
 
+    let marks = tag_marks(&stored, personal_tags)?;
     let mut tags = Vec::new();
-    for (field, stored) in &stored {
-        let field_ident = &stored.ident;
-        for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("tag")) {
+    let mut tag_keys = Vec::new();
+    for mark in marks.iter().filter(|mark| mark.personal.is_none()) {
+        tag_keys.push(mark.key.value());
+        tags.push(mark.tag());
+    }
+
+    let mut personal = Vec::new();
+    let mut personal_tags = Vec::new();
+    let mut subjects = Vec::new();
+    for (index, (field, stored)) in stored.iter().enumerate() {
+        let tagged = marks.iter().find(|mark| mark.field == index && mark.personal.is_some());
+        let subject = match tagged.and_then(|mark| Some((mark, mark.personal.clone()?))) {
+            Some((mark, subject)) => {
+                let subject = known_subject(subject, &tag_keys, Owner::Event)?;
+                let tag = marks
+                    .iter()
+                    .find(|mark| mark.personal.is_none() && mark.key.value() == subject.value())
+                    .map(TagMark::tag);
+                personal_tags.push(mark.personal_tag(tag.as_ref()));
+                Some(subject)
+            }
+            None => personal_subject(field, stored, &tag_keys, Owner::Event)?,
+        };
+        if let Some(subject) = &subject {
+            let key = &stored.key;
+            personal.push(quote! {
+                ::lamport::PersonalField { key: #key, subject: #subject }
+            });
+        }
+        subjects.push(subject);
+    }
+    for ((_, stored), subject) in stored.iter_mut().zip(subjects) {
+        stored.subject = subject;
+    }
+    let personal = (!personal.is_empty()).then(|| {
+        quote! {
+            const PERSONAL: &'static [::lamport::PersonalField] = &[#(#personal),*];
+        }
+    });
+    let personal_tags = (!personal_tags.is_empty()).then(|| {
+        quote! {
+            fn personal_tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::PersonalTag>> {
+                let mut tags = ::std::vec::Vec::new();
+                #(#personal_tags)*
+                ::core::result::Result::Ok(tags)
+            }
+        }
+    });
+
+    let body = payload(&stored, &quote!(#name));
+    Ok(quote! {
+        impl #impl_generics ::lamport::Event for #ident #type_generics #where_clause {
+            const NAME: &'static str = #name;
+            #personal
+
+            fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
+                ::core::result::Result::Ok(::std::vec![#(#tags),*])
+            }
+
+            #personal_tags
+
+            #body
+        }
+    })
+}
+
+/// A field's `#[tag]`: the tag's key, and for a personal tag, its subject.
+struct TagMark<'a> {
+    /// The field's place among the struct's fields.
+    field: usize,
+    ident: &'a syn::Ident,
+    ty: &'a syn::Type,
+    key: LitStr,
+    personal: Option<LitStr>,
+}
+
+impl TagMark<'_> {
+    /// Returns the expression of the ordinary tag.
+    fn tag(&self) -> TokenStream2 {
+        let (key, ident) = (&self.key, self.ident);
+        // Spanned on the field's type, so a type without `Display` is reported there.
+        quote_spanned! {self.ty.span()=>
+            ::lamport::Tag::new(#key, ::std::string::ToString::to_string(&self.#ident))?
+        }
+    }
+
+    /// Returns the statement that adds the personal tag of a value not erased to `tags`, with
+    /// its `subject`.
+    fn personal_tag(&self, subject: Option<&TokenStream2>) -> TokenStream2 {
+        let (key, ident) = (&self.key, self.ident);
+        // Spanned on the field's type, so a type other than `Personal<T>` is reported there.
+        quote_spanned! {self.ty.span()=>
+            if let ::core::option::Option::Some(value) = ::lamport::Personal::known(&self.#ident) {
+                tags.push(::lamport::PersonalTag {
+                    tag: ::lamport::Tag::personal(#key, ::std::string::ToString::to_string(value))?,
+                    subject: #subject,
+                });
+            }
+        }
+    }
+}
+
+/// Returns the `#[tag]`s of `stored`'s fields, in order; `personal_tags` says whether the feature
+/// of that name is on.
+///
+/// # Errors
+///
+/// Returns an error at a `#[lamport(default)]` tag field, at an unknown attribute or a key that
+/// breaks the rule for names, and at a personal tag without the feature, without a subject, or
+/// on a field marked anything else.
+fn tag_marks<'a>(stored: &'a [(&'a Field, Stored)], personal_tags: bool) -> syn::Result<Vec<TagMark<'a>>> {
+    let mut marks = Vec::new();
+    for (index, (field, stored)) in stored.iter().enumerate() {
+        let attrs: Vec<_> = field.attrs.iter().filter(|attr| attr.path().is_ident("tag")).collect();
+        for attr in &attrs {
             if let Some(default) = stored.default {
                 return Err(syn::Error::new(
                     default,
@@ -133,35 +306,173 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 ));
             }
             let mut key = stored.key.clone();
+            let mut personal = None;
+            let mut subject: Option<LitStr> = None;
             if !matches!(attr.meta, Meta::Path(_)) {
                 attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("key") {
                         key = checked(meta.value()?.parse()?, "a tag key")?;
-                        Ok(())
+                    } else if meta.path.is_ident("personal") {
+                        personal = Some(meta.path.span());
+                    } else if meta.path.is_ident("subject") {
+                        subject = Some(meta.value()?.parse()?);
                     } else {
-                        Err(meta.error("unknown `tag` attribute; expected `key = \"...\"`"))
+                        return Err(meta.error(
+                            "unknown `tag` attribute; expected `key = \"...\"` or `personal, subject = \"...\"`",
+                        ));
                     }
+                    Ok(())
                 })?;
             }
-            // Spanned on the field's type, so a type without `Display` is reported there.
-            tags.push(quote_spanned! {field.ty.span()=>
-                ::lamport::Tag::new(#key, ::std::string::ToString::to_string(&self.#field_ident))?
+            let personal = match (personal, subject) {
+                (None, None) => None,
+                (None, Some(subject)) => {
+                    return Err(syn::Error::new(
+                        subject.span(),
+                        "only a personal tag has a subject: `#[tag(personal, subject = \"...\")]`",
+                    ));
+                }
+                (Some(span), subject) => Some(personal_tag_subject(field, attrs.len(), span, subject, personal_tags)?),
+            };
+            marks.push(TagMark {
+                field: index,
+                ident: &stored.ident,
+                ty: &field.ty,
+                key,
+                personal,
             });
         }
     }
+    Ok(marks)
+}
 
-    let body = payload(&stored, &quote!(#name));
-    Ok(quote! {
-        impl #impl_generics ::lamport::Event for #ident #type_generics #where_clause {
-            const NAME: &'static str = #name;
+/// Returns the `subject` of the personal tag at `span`, one of `tags` on `field`; `enabled` says
+/// whether the feature `personal-tags` is on.
+///
+/// # Errors
+///
+/// Returns an error if the feature is off, the subject is missing, or the field has another
+/// `#[tag]` or a `#[personal]`.
+fn personal_tag_subject(
+    field: &Field,
+    tags: usize,
+    span: proc_macro2::Span,
+    subject: Option<LitStr>,
+    enabled: bool,
+) -> syn::Result<LitStr> {
+    let refuse = |why: &str| Err(syn::Error::new(span, why));
+    if !enabled {
+        return refuse("a personal tag needs the feature `personal-tags` of `laravel-lamport`");
+    }
+    if field.attrs.iter().any(|attr| attr.path().is_ident("personal")) {
+        return refuse("a personal tag's field is personal data already: remove its `#[personal]`");
+    }
+    if tags > 1 {
+        return refuse("a personal tag is its field's only `#[tag]`: another would keep the value with the event");
+    }
+    match subject {
+        Some(subject) => Ok(subject),
+        None => refuse(
+            "a personal tag names the tag of the person the value belongs to: `#[tag(personal, subject = \"...\")]`",
+        ),
+    }
+}
 
-            fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
-                ::core::result::Result::Ok(::std::vec![#(#tags),*])
+/// What a personal field's subject names: one of an event's tags, or another of a command's
+/// fields.
+#[derive(Clone, Copy)]
+enum Owner {
+    Event,
+    Command,
+}
+
+impl Owner {
+    /// Returns what the subject must be, for an error naming a subject that isn't.
+    fn subjects(self) -> &'static str {
+        match self {
+            Self::Event => "one of the event's tags; a subject is the key of a `#[tag]` field",
+            Self::Command => {
+                "one of the command's other fields; a subject is the key of a field that identifies the person"
             }
-
-            #body
         }
-    })
+    }
+}
+
+/// Returns the subject of `field` if it is marked `#[personal(subject = "...")]`: the key, among
+/// `subject_keys`, of the person its value belongs to.
+///
+/// # Errors
+///
+/// Returns an error at a repeated or malformed `#[personal]`, at one on a `#[tag]` or
+/// `#[lamport(default)]` field, or at a subject that is not exactly one of `subject_keys`.
+fn personal_subject(
+    field: &Field,
+    stored: &Stored,
+    subject_keys: &[String],
+    owner: Owner,
+) -> syn::Result<Option<LitStr>> {
+    let mut marked = field.attrs.iter().filter(|attr| attr.path().is_ident("personal"));
+    let Some(attr) = marked.next() else { return Ok(None) };
+    if let Some(again) = marked.next() {
+        return Err(syn::Error::new(again.path().span(), "`#[personal]` is set twice"));
+    }
+    if field.attrs.iter().any(|attr| attr.path().is_ident("tag")) {
+        return Err(syn::Error::new(
+            attr.path().span(),
+            "a `#[personal]` field cannot be a `#[tag]`: a tag's value is kept with the event. To select events by \
+             the value, mark the field `#[tag(personal, subject = \"...\")]` alone, with the feature `personal-tags`",
+        ));
+    }
+    if let Some(default) = stored.default {
+        return Err(syn::Error::new(
+            default,
+            "a `#[personal]` field cannot be `#[lamport(default)]`: a personal value that is missing \
+             fails the read unless its subject was erased",
+        ));
+    }
+    let needs_subject = "`#[personal]` names the tag of the person the value belongs to: \
+                         `#[personal(subject = \"...\")]`";
+    let mut subject: Option<LitStr> = None;
+    if !matches!(attr.meta, Meta::List(_)) {
+        return Err(syn::Error::new(attr.path().span(), needs_subject));
+    }
+    attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("subject") {
+            if subject.is_some() {
+                return Err(meta.error("the subject is set twice"));
+            }
+            subject = Some(meta.value()?.parse()?);
+            Ok(())
+        } else {
+            Err(meta.error("unknown `personal` attribute; expected `subject = \"...\"`"))
+        }
+    })?;
+    let Some(subject) = subject else {
+        return Err(syn::Error::new(attr.path().span(), needs_subject));
+    };
+    known_subject(subject, subject_keys, owner).map(Some)
+}
+
+/// Returns `subject` if it is exactly one of `subject_keys`.
+///
+/// # Errors
+///
+/// Returns an error at a subject that is none of them, or more than one.
+fn known_subject(subject: LitStr, subject_keys: &[String], owner: Owner) -> syn::Result<LitStr> {
+    match subject_keys.iter().filter(|key| **key == subject.value()).count() {
+        1 => Ok(subject),
+        0 => Err(syn::Error::new(
+            subject.span(),
+            format!("the subject `{}` is not {}", subject.value(), owner.subjects()),
+        )),
+        _ => Err(syn::Error::new(
+            subject.span(),
+            format!(
+                "the subject `{}` is the key of two of the event's tags",
+                subject.value()
+            ),
+        )),
+    }
 }
 
 /// Implements [`Command`](trait@lamport::Command) for a command struct: how the inbox keeps it.
@@ -179,6 +490,11 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// never the value. The derive generates the `Command` impl and nothing else; the command still
 /// implements `Decider` itself. A generic struct's type parameters must implement `Serialize`
 /// and `DeserializeOwned`.
+///
+/// A field marked `#[personal(subject = "...")]` is kept apart as personal data, and erasing its
+/// person deletes it. The subject is the key of another field, whose value identifies the person.
+/// Erasing matches the key as well as the value, so it must be the key of the tag that names the
+/// person in events: rename a field called otherwise.
 ///
 /// # Examples
 ///
@@ -232,7 +548,34 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(Command, attributes(lamport))]
+///
+/// Erasing the student `student=42` reaches the email of this command, whose field is
+/// `student_id`:
+///
+/// ```
+/// use lamport::{Command, Personal, Tag};
+///
+/// #[derive(lamport::Command)]
+/// struct ChangeEmail {
+///     #[lamport(rename = "student")]
+///     student_id: u64,
+///     #[personal(subject = "student")]
+///     email: Personal<String>,
+/// }
+/// # impl lamport::Decider for ChangeEmail {
+/// #     const NAME: &'static str = "ChangeEmail";
+/// #     type State = ();
+/// #     type Rejection = String;
+/// #     fn criteria(&self) -> lamport::Result<Vec<lamport::Criterion>> { Ok(Vec::new()) }
+/// #     fn evolve(&self, (): (), _: &lamport::StoredEvent) -> lamport::Result<()> { Ok(()) }
+/// #     fn decide(&self, (): &()) -> Result<lamport::Events, String> { Ok(lamport::Events::none()) }
+/// # }
+///
+/// let command = ChangeEmail { student_id: 42, email: "ada@example.com".to_owned().into() };
+/// assert_eq!(command.subjects()?, [Tag::new("student", "42")?]);
+/// # Ok::<(), lamport::Error>(())
+/// ```
+#[proc_macro_derive(Command, attributes(lamport, personal))]
 pub fn derive_durable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand_durable(&input)
@@ -260,26 +603,78 @@ fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
         tuple: "payload keys come from field names",
         enumeration: "make each variant a command of its own",
     };
-    let body = match shape.named_fields(input)? {
-        Some(fields) => payload(
-            &stored_fields(&fields, shape.derive)?,
-            &quote!(<Self as ::lamport::Decider>::NAME),
-        ),
-        None => unit_payload(),
+    let (body, personal) = match shape.named_fields(input)? {
+        Some(fields) => {
+            let mut stored = stored_fields(&fields, shape.derive)?;
+            let personal = command_personal(&mut stored)?;
+            (payload(&stored, &quote!(<Self as ::lamport::Decider>::NAME)), personal)
+        }
+        None => (unit_payload(), None),
     };
     let generics = serde_bounds(input);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics ::lamport::Command for #ident #type_generics #where_clause {
+            #personal
             #body
         }
     })
 }
 
+/// Returns `PERSONAL` and `subjects` for a command's fields marked `#[personal(..)]`, whose
+/// subjects are other fields, or `None` without any.
+///
+/// # Errors
+///
+/// Returns the errors of [`personal_subject`], against the keys of the fields that aren't
+/// personal.
+fn command_personal(stored: &mut [(&Field, Stored)]) -> syn::Result<Option<TokenStream2>> {
+    let is_personal = |field: &Field| field.attrs.iter().any(|attr| attr.path().is_ident("personal"));
+    let keys: Vec<String> = stored
+        .iter()
+        .filter(|(field, _)| !is_personal(field))
+        .map(|(_, stored)| stored.key.value())
+        .collect();
+    let mut personal = Vec::new();
+    let mut subjects: Vec<String> = Vec::new();
+    for (field, stored) in stored.iter_mut() {
+        let Some(subject) = personal_subject(field, stored, &keys, Owner::Command)? else {
+            continue;
+        };
+        let key = &stored.key;
+        personal.push(quote! {
+            ::lamport::PersonalField { key: #key, subject: #subject }
+        });
+        if !subjects.contains(&subject.value()) {
+            subjects.push(subject.value());
+        }
+        stored.subject = Some(subject);
+    }
+    if personal.is_empty() {
+        return Ok(None);
+    }
+    let subject_tags = subjects.iter().filter_map(|subject| {
+        let (field, stored) = stored.iter().find(|(_, stored)| stored.key.value() == *subject)?;
+        let ident = &stored.ident;
+        // Spanned on the field's type, so a type without `Display` is reported there.
+        Some(quote_spanned! {field.ty.span()=>
+            ::lamport::Tag::new(#subject, ::std::string::ToString::to_string(&self.#ident))?
+        })
+    });
+    Ok(Some(quote! {
+        const PERSONAL: &'static [::lamport::PersonalField] = &[#(#personal),*];
+
+        fn subjects(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
+            ::core::result::Result::Ok(::std::vec![#(#subject_tags),*])
+        }
+    }))
+}
+
 /// Declares an event: derives `Debug`, `Clone`, and [`Event`](macro@Event) on a struct.
 ///
 /// Put it first among the struct's attributes. The struct's `#[lamport(name = "...")]`, its
-/// fields' `#[tag]` and `#[lamport(..)]`, and every other derive stay as written; a `Debug`,
+/// fields' `#[tag]`, `#[personal(..)]`, and `#[lamport(..)]`, and every other derive stay as
+/// written; a `Debug`,
 /// `Clone`, or `Event` derive beside it is refused, since the attribute derives them itself. A
 /// struct whose fields cannot all derive `Debug` and `Clone` uses `#[derive(lamport::Event)]`
 /// instead.
@@ -530,6 +925,14 @@ fn payload(stored: &[(&Field, Stored)], name: &TokenStream2) -> TokenStream2 {
     let mut reads = Vec::new();
     for (field, stored) in stored {
         let (ident, key) = (&stored.ident, &stored.key);
+        if let Some(subject) = &stored.subject {
+            // Spanned on the field's type, so a type other than `Personal<T>` is reported there.
+            writes.push(quote_spanned! {field.ty.span()=>
+                payload.personal(#key, &self.#ident)?;
+            });
+            reads.push(quote_spanned! {field.ty.span()=> #ident: fields.personal(#key, #subject)? });
+            continue;
+        }
         // Spanned on the field's type, so a type without serde's traits is reported there.
         writes.push(quote_spanned! {field.ty.span()=>
             payload.field(#key, &self.#ident)?;
@@ -597,11 +1000,13 @@ fn event_name(input: &DeriveInput) -> syn::Result<LitStr> {
     }
 }
 
-/// How one field is stored: its key in the payload, and whether older payloads may lack it.
+/// How one field is stored: its key in the payload, whether older payloads may lack it, and the
+/// subject it is personal data of.
 struct Stored {
     ident: syn::Ident,
     key: LitStr,
     default: Option<proc_macro2::Span>,
+    subject: Option<LitStr>,
 }
 
 impl Stored {
@@ -636,6 +1041,7 @@ impl Stored {
             ident: ident.clone(),
             key: key.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span())),
             default,
+            subject: None,
         })
     }
 }
@@ -700,4 +1106,30 @@ fn checked(literal: LitStr, kind: &str) -> syn::Result<LitStr> {
         return Ok(literal);
     };
     Err(syn::Error::new(literal.span(), format!("{kind} {problem}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand;
+
+    /// The tests of the package run with the feature, so the refusal without it is tested here.
+    #[test]
+    fn a_personal_tag_without_the_feature_names_the_feature() {
+        let input = syn::parse_quote! {
+            struct Registered {
+                #[tag]
+                student: String,
+                #[tag(personal, subject = "student")]
+                email: Personal<String>,
+            }
+        };
+
+        let refused = expand(&input, false).map(|_| ()).map_err(|error| error.to_string());
+
+        assert_eq!(
+            refused,
+            Err("a personal tag needs the feature `personal-tags` of `laravel-lamport`".to_owned())
+        );
+        expand(&input, true).unwrap();
+    }
 }

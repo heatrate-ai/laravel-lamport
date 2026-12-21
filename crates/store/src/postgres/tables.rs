@@ -85,6 +85,10 @@ pub struct ContextTables {
     pub events: TableName,
     /// Each event's tags, one row per tag, which criteria are answered from.
     pub tags: TableName,
+    /// Each event's personal tags, one row per tag and subject, which criteria naming one are
+    /// answered from. Erasing a subject deletes its rows. It is always on
+    /// [`connection`](Self::connection), and stays empty without the feature `personal-tags`.
+    pub personal_tags: TableName,
     /// The receipts of appends made under an identifier, one row per actor and identifier.
     pub append_receipts: TableName,
     /// One row: the position the next event gets, locked by each append.
@@ -101,13 +105,27 @@ pub struct ContextTables {
     pub parked: TableName,
     /// Commands' snapshots, one row per key: a state and the head it was folded up to.
     pub snapshots: TableName,
+    /// The personal data of events and durable commands, one row per event or command and
+    /// subject, found by the reference each keeps. An erased subject's row keeps the reference
+    /// without the data.
+    pub personal: TableName,
+    /// The erased subjects, one row per subject, with when each was erased.
+    pub erasures: TableName,
+    /// The database connection of [`personal`](Self::personal) and
+    /// [`erasures`](Self::erasures), when it is not [`connection`](Self::connection). `None`
+    /// keeps them with the events, where an append writes its personal data in its own
+    /// transaction and a read joins it. On another connection, an append writes the personal
+    /// data first and commits it, a read fetches it in one more query, and
+    /// [`Store::prune_personal`](crate::Store::prune_personal) removes what no event refers to.
+    pub personal_connection: Option<String>,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
-    /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
-    /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`, and
-    /// `<context>_snapshots`.
+    /// `<context>_tags`, `<context>_personal_tags`, `<context>_append_receipts`, `<context>_head`,
+    /// `<context>_commands`,
+    /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`,
+    /// `<context>_snapshots`, `<context>_personal`, and `<context>_erasures`.
     ///
     /// # Errors
     ///
@@ -119,26 +137,63 @@ impl ContextTables {
             connection: None,
             events: table("events")?,
             tags: table("tags")?,
+            // The longest suffix first, so a name too long is refused with the length it needs.
             append_receipts: table("append_receipts")?,
+            personal_tags: table("personal_tags")?,
             head: table("head")?,
             commands: table("commands")?,
             dead_letters: table("dead_letters")?,
             checkpoints: table("checkpoints")?,
             parked: table("parked")?,
             snapshots: table("snapshots")?,
+            personal: table("personal")?,
+            erasures: table("erasures")?,
+            personal_connection: None,
         })
     }
 
-    /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 9] {
-        self.all()
+    /// Returns each table name, events first, with the connection it is on: `None` for the
+    /// default one.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (Option<&String>, &TableName)> {
+        let personal = self.personal_apart().or(self.connection.as_ref());
+        let events = self.events_tables().map(|table| (self.connection.as_ref(), table));
+        events
+            .into_iter()
+            .chain(self.personal_tables().map(|table| (personal, table)))
+    }
+
+    /// Returns the connection of the personal data, if it is not the events' one.
+    pub(crate) fn personal_apart(&self) -> Option<&String> {
+        self.personal_connection
+            .as_ref()
+            .filter(|personal| Some(*personal) != self.connection.as_ref())
+    }
+
+    /// Returns the tables on the events' connection, events first.
+    fn on_events_connection(&self) -> impl Iterator<Item = &TableName> {
+        let personal = match self.personal_apart() {
+            Some(_) => None,
+            None => Some(self.personal_tables()),
+        };
+        self.events_tables().into_iter().chain(personal.into_iter().flatten())
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 9] {
+    fn all(&self) -> impl Iterator<Item = &TableName> {
+        self.events_tables().into_iter().chain(self.personal_tables())
+    }
+
+    /// Returns the tables of personal data.
+    fn personal_tables(&self) -> [&TableName; 2] {
+        [&self.personal, &self.erasures]
+    }
+
+    /// Returns the tables that are always on the events' connection, events first.
+    fn events_tables(&self) -> [&TableName; 10] {
         [
             &self.events,
             &self.tags,
+            &self.personal_tags,
             &self.append_receipts,
             &self.head,
             &self.commands,
@@ -155,7 +210,7 @@ impl ContextTables {
     ///
     /// Returns [`Error::Invalid`] naming a table used twice.
     fn check_distinct(&self) -> Result<()> {
-        let all = self.all();
+        let all: Vec<&TableName> = self.all().collect();
         for (index, table) in all.iter().enumerate() {
             if all.iter().skip(index + 1).any(|other| other == table) {
                 return Err(Error::Invalid(format!(
@@ -170,7 +225,9 @@ impl ContextTables {
 /// Creates a context's tables, as the [`migration!`] macro does under their default names.
 ///
 /// Call it from a migration of your own when you rename a context's tables. It runs on the
-/// migration's connection, whatever [`ContextTables::connection`] says.
+/// migration's connection, whatever [`ContextTables::connection`] says. With a
+/// [`personal_connection`](ContextTables::personal_connection) of their own, the tables of
+/// personal data are left out: create them on that connection with [`create_personal_tables`].
 ///
 /// # Errors
 ///
@@ -185,11 +242,6 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         tags,
         append_receipts,
         head,
-        commands,
-        dead_letters,
-        checkpoints,
-        parked,
-        snapshots,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -213,10 +265,13 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
                 causation text,
                 causation_id bigint,
                 trace text,
-                recorded_at timestamptz NOT NULL
+                recorded_at timestamptz NOT NULL,
+                reference uuid
             )"#
         ),
         format!(r#"CREATE INDEX ON "{events}" (name, position)"#),
+        // What pruning personal data kept on another connection looks events up by.
+        format!(r#"CREATE INDEX ON "{events}" (reference) WHERE reference IS NOT NULL"#),
         format!(
             r#"CREATE TABLE "{tags}" (
                 key text NOT NULL,
@@ -239,52 +294,48 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
-        // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
-        // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
-        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`.
-        format!(
-            r#"CREATE TABLE "{commands}" (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                actor text,
-                idempotency_key text NOT NULL,
-                name text NOT NULL,
-                payload json NOT NULL,
-                correlation text,
-                log_context json NOT NULL,
-                trace text,
-                trace_state text,
-                status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
-                attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-                claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
-                available_at timestamptz NOT NULL,
-                locked_until timestamptz,
-                last_error text,
-                result json,
-                created_at timestamptz NOT NULL,
-                updated_at timestamptz NOT NULL,
-                UNIQUE NULLS NOT DISTINCT (actor, idempotency_key)
-            )"#
-        ),
-        // What a claim scans: the pending commands, in the order they become available.
-        format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
-        format!(
-            r#"CREATE TABLE "{dead_letters}" (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                command_id bigint NOT NULL UNIQUE REFERENCES "{commands}" (id) ON DELETE CASCADE,
-                attempts integer NOT NULL CHECK (attempts >= 0),
-                error text NOT NULL,
-                failed_at timestamptz NOT NULL
-            )"#
-        ),
     ];
     for statement in statements
         .into_iter()
-        .chain(processor_tables(checkpoints, parked))
-        .chain(snapshot_tables(snapshots))
+        .chain(personal_tags_table(&tables.personal_tags))
+        .chain(inbox_tables(&tables.commands, &tables.dead_letters))
+        .chain(processor_tables(&tables.checkpoints, &tables.parked))
+        .chain(snapshot_tables(&tables.snapshots))
+        .chain(beside_the_events(tables))
     {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
     Ok(())
+}
+
+/// Returns the statements that create the tables of personal data, if they are on the events'
+/// connection.
+fn beside_the_events(tables: &ContextTables) -> impl Iterator<Item = String> {
+    let beside = tables.personal_apart().is_none();
+    beside
+        .then(|| personal_tables(&tables.personal, &tables.erasures))
+        .into_iter()
+        .flatten()
+}
+
+/// Returns the statements that create the table of events' personal tags.
+fn personal_tags_table(personal_tags: &TableName) -> [String; 2] {
+    [
+        // The subject is part of the key, so a value two subjects of one event share stays until
+        // both are erased.
+        format!(
+            r#"CREATE TABLE "{personal_tags}" (
+                key text NOT NULL,
+                value text NOT NULL,
+                position bigint NOT NULL,
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                PRIMARY KEY (key, value, position, subject_key, subject_value)
+            )"#
+        ),
+        // What erasing a subject finds its rows by.
+        format!(r#"CREATE INDEX ON "{personal_tags}" (subject_key, subject_value)"#),
+    ]
 }
 
 /// Returns the statements that create the tables of a context's event processors.
@@ -337,19 +388,152 @@ fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
     ]
 }
 
+/// Returns the statements that create the inbox of durable commands and its dead letters.
+fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
+    [
+        // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
+        // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
+        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`.
+        format!(
+            r#"CREATE TABLE "{commands}" (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            actor text,
+            idempotency_key text NOT NULL,
+            name text NOT NULL,
+            payload json NOT NULL,
+            correlation text,
+            log_context json NOT NULL,
+            trace text,
+            trace_state text,
+            status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
+            attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
+            available_at timestamptz NOT NULL,
+            locked_until timestamptz,
+            last_error text,
+            result json,
+            created_at timestamptz NOT NULL,
+            updated_at timestamptz NOT NULL,
+            reference uuid,
+            UNIQUE NULLS NOT DISTINCT (actor, idempotency_key)
+        )"#
+        ),
+        // What pruning personal data kept on another connection looks commands up by.
+        format!(r#"CREATE INDEX ON "{commands}" (reference) WHERE reference IS NOT NULL"#),
+        // What a claim scans: the pending commands, in the order they become available.
+        format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
+        format!(
+            r#"CREATE TABLE "{dead_letters}" (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            command_id bigint NOT NULL UNIQUE REFERENCES "{commands}" (id) ON DELETE CASCADE,
+            attempts integer NOT NULL CHECK (attempts >= 0),
+            error text NOT NULL,
+            failed_at timestamptz NOT NULL
+        )"#
+        ),
+    ]
+}
+
+/// Returns the statements that create the tables of the personal data of events and commands.
+fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
+    [
+        // One row per event and subject, under the reference the event keeps, a UUID ordered by
+        // time so the key's index grows at its end. Erasing a subject clears its rows' fields,
+        // so a read tells erased data from data that is lost.
+        format!(
+            r#"CREATE TABLE "{personal}" (
+                reference uuid NOT NULL,
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                fields json,
+                written_at timestamptz NOT NULL,
+                PRIMARY KEY (reference, subject_key)
+            )"#
+        ),
+        format!(r#"CREATE INDEX ON "{personal}" (subject_key, subject_value)"#),
+        // One row per subject whose data was erased, with when; `announced_at` stays null until
+        // the erasure's event is appended, so an erase that stopped in between finishes the next
+        // time.
+        format!(
+            r#"CREATE TABLE "{erasures}" (
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                erased_at timestamptz NOT NULL,
+                announced_at timestamptz,
+                PRIMARY KEY (subject_key, subject_value)
+            )"#
+        ),
+    ]
+}
+
+/// Creates the tables of a context's personal data kept on a connection of its own.
+///
+/// Call it in a transaction on the
+/// [`personal_connection`](ContextTables::personal_connection), since [`create_context_tables`]
+/// leaves these tables out when the personal data has a connection of its own. It creates them on
+/// the transaction's connection, whatever `tables` says.
+///
+/// # Examples
+///
+/// A migration runs on the default connection, so it opens the other one itself:
+///
+/// ```no_run
+/// use lamport::{ContextName, ContextTables};
+/// use laravel::db::{self, Transaction};
+///
+/// pub async fn migrate(_tx: &mut Transaction<'_>) -> laravel::Result<()> {
+///     let tables = ContextTables::new(&ContextName::default())?;
+///     db::connection("personal")?
+///         .transaction(async |tx| lamport::create_personal_tables(tx, &tables).await)
+///         .await
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the database refuses a statement, such as when a table already exists.
+pub async fn create_personal_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    for statement in personal_tables(&tables.personal, &tables.erasures) {
+        tx.query(AssertSqlSafe(statement)).statement().await?;
+    }
+    Ok(())
+}
+
 /// Drops a context's tables, those that exist.
 ///
 /// Use it in a test that created a context's tables with [`create_context_tables`], to remove
-/// them again. It runs on the transaction's connection.
+/// them again. It runs on the transaction's connection, and leaves out the tables of personal
+/// data kept on a connection of their own, which [`drop_personal_tables`] drops.
 ///
 /// # Errors
 ///
 /// Returns an error if the database refuses the statement.
 pub async fn drop_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
-    // Names are checked, so quoting them is enough; dead letters reference commands, and
-    // dropping them together drops the reference too.
-    let names = tables.all().map(|table| format!(r#""{table}""#)).join(", ");
-    tx.query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {names}")))
+    // Dead letters reference commands, and dropping them together drops the reference too.
+    drop_tables(tx, tables.on_events_connection()).await
+}
+
+/// Drops the tables of a context's personal data, those that exist.
+///
+/// Use it in a test that created them with [`create_personal_tables`], to remove them again. It
+/// runs on the transaction's connection.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses the statement.
+pub async fn drop_personal_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    drop_tables(tx, tables.personal_tables().into_iter()).await
+}
+
+/// Drops `tables`, those that exist, in one statement.
+///
+/// # Errors
+///
+/// Returns an error if the database refuses the statement.
+async fn drop_tables(tx: &mut Transaction<'_>, tables: impl Iterator<Item = &TableName>) -> laravel::Result<()> {
+    // Names are checked, so quoting them is enough.
+    let names: Vec<String> = tables.map(|table| format!(r#""{table}""#)).collect();
+    tx.query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {}", names.join(", "))))
         .statement()
         .await?;
     Ok(())

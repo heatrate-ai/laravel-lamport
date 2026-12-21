@@ -108,6 +108,7 @@ async fn kept(app: &Application) -> bool {
     let command = Subscribe {
         course: "rust-101".to_owned(),
         student: String::new(),
+        email: String::new().into(),
     };
     let Some(snapshots) = Subscribe::snapshots() else {
         return false;

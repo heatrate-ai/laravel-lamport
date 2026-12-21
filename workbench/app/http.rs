@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::workbench::auth::Student;
 use crate::workbench::commands::{DefineCourse, Subscribe};
+use crate::workbench::events::StudentSubscribed;
 
 /// A course to define.
 #[laravel::input]
@@ -66,6 +67,7 @@ pub async fn subscribe(
     let command = Subscribe {
         course: course.clone(),
         student: student.name.clone(),
+        email: student.email.into(),
     };
     if let Some(key) = request.header("idempotency-key") {
         let submitted = lamport::submit(command, key).await?;
@@ -103,7 +105,8 @@ pub async fn roster(Params(course): Params<String>) -> laravel::Result<Json<Vec<
 /// Lists what happened to a course, in order, with who did it: the user, their request, the
 /// command, the request's trace if Laravel exports traces, and the time.
 ///
-/// It reads the events themselves, so a subscription appears in it as soon as it is made.
+/// A subscription has its student's email, until the student's personal data is erased. It reads
+/// the events themselves, so a subscription appears in it as soon as it is made.
 ///
 /// # Errors
 ///
@@ -131,11 +134,14 @@ pub async fn history(
 ///
 /// # Errors
 ///
-/// Fails if the event's time is out of Laravel's range, which its clock never gives.
+/// Fails if a subscription does not decode, or if the event's time is out of Laravel's range, which
+/// its clock never gives.
 fn entry(event: &StoredEvent) -> laravel::Result<Value> {
     let by = &event.metadata;
+    let subscribed = event.decode::<StudentSubscribed>()?;
     Ok(json!({
         "event": event.name.as_str(),
+        "email": subscribed.and_then(|subscribed| subscribed.email.into_known()),
         "actor": by.actor.as_ref().map(Actor::as_str),
         "correlation": by.correlation.as_ref().map(CorrelationId::as_str),
         "causation": by.causation.as_ref().map(|causation| {

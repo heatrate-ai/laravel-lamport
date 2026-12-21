@@ -15,6 +15,10 @@ readme.workspace = true
 proc-macro = true
 doc = false
 
+[features]
+## Personal tags: `#[tag(personal, subject = "...")]`.
+personal-tags = []
+
 [dependencies]
 proc-macro2.workspace = true
 quote.workspace = true
@@ -22,7 +26,7 @@ syn.workspace = true
 
 [dev-dependencies]
 # The doc tests use the derive the way applications do, through the package.
-lamport = { package = "laravel-lamport", path = "../.." }
+lamport = { package = "laravel-lamport", path = "../..", features = ["personal-tags"] }
 serde = { workspace = true, features = ["derive"] }
 
 [lints]

@@ -4,7 +4,8 @@ use std::fmt;
 use std::time::SystemTime;
 
 use crate::metadata::Metadata;
-use crate::names::{EventName, Position, Tag};
+use crate::names::{EventName, Position, Tag, TagKey};
+use crate::personal::{PersonalEntry, PersonalField, PersonalTag, split};
 use crate::{Error, Result};
 
 /// An event type of the application, stored as JSON under its name with its tags.
@@ -45,12 +46,35 @@ pub trait Event: Sized {
     /// The name the event is stored under. Renaming an event type keeps it if this stays.
     const NAME: &'static str;
 
+    /// The fields kept apart from the event as personal data, with the tags of their subjects;
+    /// none by default.
+    ///
+    /// [`NewEvent::from_event`] takes these fields out of the payload [`encode`](Event::encode)
+    /// writes, and the store puts them back before [`decode`](Event::decode) reads it. Each
+    /// field's subject must be the key of exactly one of the event's tags. `#[derive(Event)]`
+    /// lists the fields marked `#[personal(subject = "...")]`.
+    const PERSONAL: &'static [PersonalField] = &[];
+
     /// Returns the tags the event is stored with, which criteria select it by.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] if a tag breaks the rule for names.
     fn tags(&self) -> Result<Vec<Tag>>;
+
+    /// Returns the event's tags whose values are personal data, each with its subject; none by
+    /// default.
+    ///
+    /// Each is a `Tag::personal`, which the feature `personal-tags` adds, and its subject is that of
+    /// one of the event's [`PERSONAL`](Event::PERSONAL) fields. `#[derive(Event)]` returns the
+    /// fields marked `#[tag(personal, subject = "...")]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a tag breaks the rule for names, without quoting its value.
+    fn personal_tags(&self) -> Result<Vec<PersonalTag>> {
+        Ok(Vec::new())
+    }
 
     /// Returns the event's payload: the JSON the store keeps for it.
     ///
@@ -70,8 +94,15 @@ pub trait Event: Sized {
 }
 
 /// An event's body: one JSON value, kept as its text.
+///
+/// A payload read back from the store also knows which subjects of the event were erased, so a
+/// personal field it lacks reads as [`Personal::Erased`](crate::Personal::Erased) rather than as
+/// missing.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Payload(Box<str>);
+pub struct Payload {
+    json: Box<str>,
+    erased: Box<[TagKey]>,
+}
 
 impl Payload {
     /// Returns the payload holding the JSON text `json`.
@@ -84,51 +115,84 @@ impl Payload {
         if serde_json::from_str::<serde::de::IgnoredAny>(&json).is_err() {
             return Err(Error::Invalid("an event payload must be one JSON value".to_owned()));
         }
-        Ok(Self(json.into_boxed_str()))
+        Ok(Self::written(json))
     }
 
     /// Returns the payload holding `json`, which a [`Writer`](crate::fields::Writer) wrote.
     pub(crate) fn written(json: String) -> Self {
-        Self(json.into_boxed_str())
+        Self::merged(json, Vec::new())
+    }
+
+    /// Returns the payload holding `json`, whose subjects with the tag keys `erased` were erased.
+    pub(crate) fn merged(json: String, erased: Vec<TagKey>) -> Self {
+        Self {
+            json: json.into_boxed_str(),
+            erased: erased.into_boxed_slice(),
+        }
     }
 
     /// Returns the payload's JSON text.
     #[must_use]
     pub fn as_json(&self) -> &str {
-        &self.0
+        &self.json
+    }
+
+    /// Returns the keys of the subjects whose personal data was erased, as a read from the store
+    /// or a claimed command gives them; empty for a payload written here.
+    #[must_use]
+    pub fn erased(&self) -> &[TagKey] {
+        &self.erased
     }
 }
 
 /// Shows the payload's length, never its content: payloads may hold personal data.
 impl fmt::Debug for Payload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Payload({} bytes)", self.0.len())
+        write!(f, "Payload({} bytes)", self.json.len())
     }
 }
 
-/// An event to append: its name, its tags, and its payload.
+/// An event to append: its name, its tags, its payload, and its personal data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEvent {
     /// The event's name.
     pub name: EventName,
     /// The event's tags, which criteria select it by.
     pub tags: Vec<Tag>,
-    /// The event's body.
+    /// The event's body, without its personal data.
     pub payload: Payload,
+    /// The event's personal fields, one entry per subject, kept apart from the event.
+    pub personal: Vec<PersonalEntry>,
+    /// The event's tags whose values are personal data, kept apart from the event and its other
+    /// tags. Each one's subject has an entry in [`personal`](Self::personal).
+    pub personal_tags: Vec<PersonalTag>,
 }
 
 impl NewEvent {
-    /// Returns `event` as the store keeps it: its name, its tags, and its JSON payload.
+    /// Returns `event` as the store keeps it: its name, its tags, its JSON payload, its
+    /// [personal fields](Event::PERSONAL) taken out of the payload, and its
+    /// [personal tags](Event::personal_tags).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] if the name or a tag breaks the rule for names, or if the
-    /// event's [`encode`](Event::encode) fails.
+    /// Returns [`Error::Invalid`] if the name or a tag breaks the rule for names, if the event's
+    /// [`encode`](Event::encode) fails, or if a personal field's subject is not exactly one of
+    /// its tags.
     pub fn from_event<E: Event>(event: &E) -> Result<Self> {
+        let name = EventName::new(E::NAME)?;
+        let tags = event.tags()?;
+        let payload = event.encode()?;
+        let (payload, personal) = if E::PERSONAL.is_empty() {
+            (payload, Vec::new())
+        } else {
+            split(E::NAME, &payload, E::PERSONAL, &tags)?
+        };
         Ok(Self {
-            name: EventName::new(E::NAME)?,
-            tags: event.tags()?,
-            payload: event.encode()?,
+            name,
+            tags,
+            payload,
+            personal,
+            personal_tags: event.personal_tags()?,
         })
     }
 }

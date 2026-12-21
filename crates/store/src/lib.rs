@@ -19,6 +19,6 @@ pub mod trace;
 #[cfg(feature = "database-postgres")]
 pub use postgres::{
     Channel, ContextTables, Listener, Notification, TableName, check_listen_url, create_context_tables,
-    drop_context_tables,
+    create_personal_tables, drop_context_tables, drop_personal_tables,
 };
 pub use store::Store;

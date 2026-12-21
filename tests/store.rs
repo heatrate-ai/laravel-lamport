@@ -81,6 +81,49 @@ fn a_postgres_store_refuses_a_table_two_contexts_share_or_a_context_given_twice(
     );
 }
 
+#[test]
+fn a_postgres_store_claims_the_tables_of_personal_data_on_their_own_connection() {
+    let billing = ContextName::new("billing").unwrap();
+    let courses = ContextName::new("courses").unwrap();
+    let apart = |context: &ContextName| ContextTables {
+        personal_connection: Some("vault".to_owned()),
+        ..ContextTables::new(context).unwrap()
+    };
+    let sharing = ContextTables {
+        personal: TableName::new("people").unwrap(),
+        ..apart(&courses)
+    };
+
+    assert_eq!(
+        Store::postgres([
+            (
+                billing.clone(),
+                ContextTables {
+                    personal: TableName::new("people").unwrap(),
+                    ..apart(&billing)
+                }
+            ),
+            (courses.clone(), sharing.clone()),
+        ])
+        .map(|_| ()),
+        Err(Error::Invalid(
+            "the table `people` is used by two contexts, or twice by one".to_owned()
+        ))
+    );
+    // Beside the events, the same name is another table.
+    Store::postgres([
+        (
+            billing.clone(),
+            ContextTables {
+                personal: TableName::new("people").unwrap(),
+                ..ContextTables::new(&billing).unwrap()
+            },
+        ),
+        (courses, sharing),
+    ])
+    .unwrap();
+}
+
 #[laravel::test(app = crate::support::committing)]
 #[expect(clippy::unused_async, reason = "`laravel::test` runs async tests in the application")]
 async fn in_an_application_a_table_on_the_default_connection_named_outright_is_refused(_app: laravel::Application) {

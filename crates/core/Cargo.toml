@@ -17,6 +17,10 @@ readme.workspace = true
 name = "lamport"
 doc = false
 
+[features]
+## Personal tags: `Tag::personal`.
+personal-tags = []
+
 [dependencies]
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

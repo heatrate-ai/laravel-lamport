@@ -4,12 +4,14 @@ use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use lamport_core::{
-    Actor, Causation, CommandId, CommandName, CorrelationId, Criterion, Error, EventName, Metadata, Payload, Position,
-    Result, Selection, StoredEvent, Tag, TraceParent,
+    Actor, Causation, CommandId, CommandName, CorrelationId, Criterion, Error, EventName, Metadata, Payload,
+    PersonalEntry, Position, Result, Selection, StoredEvent, Tag, TagKey, TraceParent, merge,
 };
 use laravel::db::FromRow;
 use laravel::time::Timestamp;
+use serde_json::value::RawValue;
 
+use super::personal::fetch_apart;
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -27,6 +29,54 @@ pub(super) struct Row {
     pub(super) causation_id: Option<i64>,
     pub(super) trace: Option<String>,
     pub(super) recorded_at: Option<Timestamp>,
+    pub(super) personal: Option<String>,
+}
+
+/// One subject's personal data of an event, as [`personal_of`] returns it: the subject's tag, and
+/// the fields as JSON, or `None` once the subject was erased.
+pub(super) struct PersonalRow {
+    pub(super) key: String,
+    pub(super) value: String,
+    pub(super) fields: Option<Box<RawValue>>,
+}
+
+impl PersonalRow {
+    /// Returns the rows `json` holds, a JSON array of `[key, value, fields]`; `None` holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Internal`] if `json` does not decode, without quoting it.
+    pub(super) fn parse(json: Option<&str>) -> Result<Vec<Self>> {
+        let Some(json) = json else { return Ok(Vec::new()) };
+        let rows: Vec<(String, String, Option<Box<RawValue>>)> = serde_json::from_str(json).map_err(|error| {
+            Error::Internal(format!(
+                "stored personal data does not decode: {}",
+                error.classify() as u8
+            ))
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, value, fields)| Self { key, value, fields })
+            .collect())
+    }
+}
+
+/// Returns the SQL expression of the personal data of the event aliased `event`, as `personal`:
+/// a JSON array of `[key, value, fields]`, one per subject, or `NULL` for an event without any.
+///
+/// Personal data on another connection can't be joined: the expression is then the event's
+/// reference, which [`fetch_apart`] replaces with the data.
+pub(super) fn personal_of(tables: &ContextTables, event: &str) -> String {
+    if tables.personal_apart().is_some() {
+        return format!("{event}.reference::text AS personal");
+    }
+    // ponytail: one index lookup per event with personal data, about 1 µs each: reading 10,000
+    // such events takes 14.8 ms of SQL against 5.3 ms without (measured in Phase 17). Join the selected
+    // events' references in one hash join if reads that long ever matter more than snapshots.
+    format!(
+        r#"CASE WHEN {event}.reference IS NULL THEN NULL ELSE (SELECT json_agg(json_build_array(p.subject_key, p.subject_value, p.fields))::text FROM "{}" p WHERE p.reference = {event}.reference) END AS personal"#,
+        tables.personal
+    )
 }
 
 /// Reads the events of a context that `criteria` select, from `from` on, at most `limit`.
@@ -41,11 +91,13 @@ pub(crate) async fn read(
     from: Position,
     limit: Option<usize>,
 ) -> Result<Selection> {
-    let rows = statement(tables, criteria, from, limit)
+    check_personal_tags(tables, named(criteria))?;
+    let mut rows = statement(tables, criteria, from, limit)
         .on(&connection(tables)?)
         .select_as::<Row>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     selection(rows)
 }
 
@@ -101,7 +153,8 @@ pub(super) fn selected(
 /// snapshot.
 fn select(tables: &ContextTables, inner: &str) -> String {
     format!(
-        r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at, {} FROM "{}" h LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        personal_of(tables, "e"),
         tables.head
     )
 }
@@ -126,19 +179,47 @@ pub(crate) async fn at(tables: &ContextTables, positions: &[Position]) -> Result
             tables.events
         ),
     );
-    let rows = read
+    let mut rows = read
         .on(&connection(tables)?)
         .select_as::<Row>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     Ok(selection(rows)?.events)
+}
+
+/// Returns every tag `criteria` name.
+pub(super) fn named(criteria: &[Criterion]) -> impl Iterator<Item = &Tag> {
+    criteria.iter().flat_map(|criterion| &criterion.tags)
+}
+
+/// Checks that no personal tag is among `tags` in a context that keeps its personal data on
+/// another connection, where an append could not write it, or check it, in its transaction.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] naming the first personal tag by its key.
+pub(super) fn check_personal_tags<'a>(tables: &ContextTables, mut tags: impl Iterator<Item = &'a Tag>) -> Result<()> {
+    if tables.personal_apart().is_none() {
+        return Ok(());
+    }
+    match tags.find(|tag| tag.is_personal()) {
+        None => Ok(()),
+        Some(tag) => Err(Error::Invalid(format!(
+            "the personal tag `{}` needs the context's personal data on the context's own connection, so an \
+             append can check it: remove the context's PERSONAL_CONNECTION, or use another context",
+            tag.key
+        ))),
+    }
 }
 
 /// Returns a parenthesized subquery of the positions from `from` on that `criterion` selects,
 /// in position order and at most `limit` of them; `from` and `limit` are placeholders.
 ///
 /// It starts from an index that holds the matches in position order: the tags of the
-/// criterion's first tag, or the events of its names. The criterion must ask for something.
+/// criterion's first tag, or the events of its names. A personal tag is looked up in the table
+/// of personal tags, which no other criterion reads; it holds a row per subject, hence the
+/// `DISTINCT`. The criterion must ask for something.
 pub(super) fn matches(
     statement: &mut Statement,
     tables: &ContextTables,
@@ -146,17 +227,27 @@ pub(super) fn matches(
     from: &str,
     limit: Option<&str>,
 ) -> String {
-    let (events, tags) = (&tables.events, &tables.tags);
+    let events = &tables.events;
+    let table = |tag: &Tag| {
+        if tag.is_personal() {
+            &tables.personal_tags
+        } else {
+            &tables.tags
+        }
+    };
     let (mut sql, alias) = if let Some((first, others)) = criterion.tags.split_first() {
         let (key, value) = (statement.text(first.key.as_str()), statement.text(first.value.as_str()));
+        let distinct = if first.is_personal() { "DISTINCT " } else { "" };
         let mut sql = format!(
-            r#"(SELECT t.position FROM "{tags}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#
+            r#"(SELECT {distinct}t.position FROM "{}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#,
+            table(first)
         );
         for tag in others {
             let (key, value) = (statement.text(tag.key.as_str()), statement.text(tag.value.as_str()));
             let _ = write!(
                 sql,
-                r#" AND EXISTS (SELECT 1 FROM "{tags}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#
+                r#" AND EXISTS (SELECT 1 FROM "{}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#,
+                table(tag)
             );
         }
         if !criterion.names.is_empty() {
@@ -238,7 +329,11 @@ fn stored(row: Row) -> Result<Option<StoredEvent>> {
             .map(|(key, value)| Tag::new(key, value))
             .collect::<Result<_>>()
             .map_err(|error| internal("tags", &error))?,
-        payload: Payload::from_json(payload).map_err(|error| internal("payload", &error))?,
+        payload: merged(
+            Payload::from_json(payload).map_err(|error| internal("payload", &error))?,
+            row.personal.as_deref(),
+        )
+        .map_err(|error| internal("personal data", &error))?,
         metadata: Metadata {
             actor: row.actor.map(Actor::new).transpose().map_err(metadata)?,
             correlation: row.correlation.map(CorrelationId::new).transpose().map_err(metadata)?,
@@ -256,6 +351,30 @@ fn stored(row: Row) -> Result<Option<StoredEvent>> {
         },
         recorded_at: SystemTime::try_from(recorded_at).map_err(|error| internal("time", &error))?,
     }))
+}
+
+/// Returns `payload` with the personal data `personal` holds merged back, as [`personal_of`]
+/// returned it.
+///
+/// # Errors
+///
+/// Returns an error if the personal data does not decode or merge.
+pub(super) fn merged(payload: Payload, personal: Option<&str>) -> Result<Payload> {
+    let rows = PersonalRow::parse(personal)?;
+    if rows.is_empty() {
+        return Ok(payload);
+    }
+    let (mut known, mut erased) = (Vec::new(), Vec::new());
+    for PersonalRow { key, value, fields } in rows {
+        match fields {
+            Some(fields) => known.push(PersonalEntry {
+                subject: Tag::new(key, value)?,
+                fields: Payload::from_json(fields.get())?,
+            }),
+            None => erased.push(TagKey::new(key)?),
+        }
+    }
+    merge(&payload, &known, &erased)
 }
 
 #[cfg(test)]
@@ -285,7 +404,7 @@ mod tests {
         Bind::Text(value.to_owned())
     }
 
-    const HEAD: &str = r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "billing_head" h LEFT JOIN LATERAL ("#;
+    const HEAD: &str = r#"SELECT h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at, CASE WHEN e.reference IS NULL THEN NULL ELSE (SELECT json_agg(json_build_array(p.subject_key, p.subject_value, p.fields))::text FROM "billing_personal" p WHERE p.reference = e.reference) END AS personal FROM "billing_head" h LEFT JOIN LATERAL ("#;
     const TAIL: &str = ") e ON true ORDER BY e.position";
 
     #[test]
@@ -342,6 +461,37 @@ mod tests {
                 text("CourseDefined"),
                 text("StudentSubscribed"),
             ]
+        );
+    }
+
+    /// The other tests here give the whole SQL of ordinary criteria, which names no such table.
+    #[test]
+    #[cfg(feature = "personal-tags")]
+    fn a_personal_tag_is_looked_up_among_the_personal_tags_and_each_position_found_once() {
+        let mut first = criterion(&[], &[("course", "c1")]);
+        first.tags.insert(0, Tag::personal("email", "ada@example.com").unwrap());
+        let mut last = criterion(&[], &[("course", "c1")]);
+        last.tags.push(Tag::personal("email", "ada@example.com").unwrap());
+        let sql = |criterion| {
+            let sql = statement(&tables(), &[criterion], Position::ZERO, None).sql;
+            sql.split("FROM (")
+                .nth(1)
+                .unwrap()
+                .split(") u ORDER")
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+
+        assert_eq!(
+            sql(first),
+            "(SELECT DISTINCT t.position FROM \"billing_personal_tags\" t WHERE t.key = $2::text AND t.value = $3::text AND t.position >= $1::bigint \
+             AND EXISTS (SELECT 1 FROM \"billing_tags\" o WHERE o.position = t.position AND o.key = $4::text AND o.value = $5::text))"
+        );
+        assert_eq!(
+            sql(last),
+            "(SELECT t.position FROM \"billing_tags\" t WHERE t.key = $2::text AND t.value = $3::text AND t.position >= $1::bigint \
+             AND EXISTS (SELECT 1 FROM \"billing_personal_tags\" o WHERE o.position = t.position AND o.key = $4::text AND o.value = $5::text))"
         );
     }
 

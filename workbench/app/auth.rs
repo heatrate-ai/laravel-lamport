@@ -12,10 +12,11 @@ const PREFIX: &str = "token-";
 /// The longest name a student may have, in bytes.
 const MAX_NAME_BYTES: usize = 100;
 
-/// A student, known by name.
+/// A student, known by name, with the email their account would have.
 #[derive(Debug, Clone)]
 pub struct Student {
     pub name: String,
+    pub email: String,
 }
 
 impl Authenticatable for Student {
@@ -48,7 +49,10 @@ impl RequestGuard for Tokens {
         let name = request.bearer_token().and_then(|token| token.strip_prefix(PREFIX));
         let student = name
             .filter(|name| !name.is_empty() && name.len() <= MAX_NAME_BYTES)
-            .map(|name| Student { name: name.to_owned() });
+            .map(|name| Student {
+                name: name.to_owned(),
+                email: format!("{name}@example.com"),
+            });
         ready(Ok(student))
     }
 }

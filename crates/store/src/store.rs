@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, FromSnapshot, Limits, MemoryEngine, NewCommand, NewSnapshot, ParkedFailure, Position, ProcessorName,
-    ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
+    Failure, FromSnapshot, Limits, MemoryEngine, Metadata, NewCommand, NewSnapshot, ParkedFailure, Position,
+    ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent, Submitted, SubmittedCommand, Tag,
+    TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -180,8 +181,8 @@ impl Store {
             if configured.contains_key(&context) {
                 return Err(Error::Invalid(format!("the context `{context}` is given twice")));
             }
-            for table in tables.names() {
-                let connection = tables.connection.as_ref().or(default.as_ref());
+            for (connection, table) in tables.names() {
+                let connection = connection.or(default.as_ref());
                 if !claimed.insert((connection.cloned(), table.clone())) {
                     return Err(Error::Invalid(format!(
                         "the table `{table}` is used by two contexts, or twice by one"
@@ -259,6 +260,9 @@ impl Store {
 
     /// Keeps `snapshot` in `context`, replacing the one under its key unless that one is newer.
     ///
+    /// Nothing is kept if personal data was [erased](Self::erase) since the snapshot's head, which
+    /// its state can still hold.
+    ///
     /// # Errors
     ///
     /// Returns an error if the engine fails to write.
@@ -285,20 +289,25 @@ impl Store {
     ///
     /// The events get consecutive positions from the context's head. An append with an
     /// identifier is made at most once while its receipt is kept: repeated by the same actor, it is
-    /// answered with the positions it got the first time. See [`Store::prune_receipts`].
+    /// answered with the positions it got the first time, if it holds the same personal data or
+    /// that data was erased since. See [`Store::prune_receipts`].
+    ///
+    /// An event's [personal data](lamport_core::NewEvent::personal) is kept apart from it, in the
+    /// same transaction, and merged back into its payload by every read.
     ///
     /// # Errors
     ///
     /// Returns [`Error::ConditionFailed`](lamport_core::Error::ConditionFailed) if an event the
     /// condition's criteria select was appended at or after its marker, and
     /// [`Error::Invalid`](lamport_core::Error::Invalid) if the marker is past the head, an event is
-    /// over the store's [limits](Store::limits), or the actor used the identifier before for other
-    /// events.
+    /// over the store's [limits](Store::limits), an event with personal data has a payload other
+    /// than a JSON object, or the actor used the identifier before for other events.
     ///
     /// # Panics
     ///
     /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
-    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    /// spawned with `tokio::spawn`, since it reaches the database through the application, and
+    /// if the operating system gives no random bytes for an event's personal data reference.
     #[tracing::instrument(name = "lamport.append", skip_all, fields(context = %context, events = append.events.len()))]
     pub async fn append(&self, context: &ContextName, append: &Append) -> Result<Appended> {
         let started = Instant::now();
@@ -418,7 +427,10 @@ impl Store {
     /// store joins it, so the command's events and its completion commit together or not at
     /// all. The command is marked done only where its id and claims still match the claim: if
     /// its lease ran out and another worker claimed it again, everything rolls back, and that
-    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending.
+    /// worker's attempt stands. A failed attempt rolls back too, leaving the command pending. So
+    /// does one whose command had [personal data erased](Self::erase) while it ran, since what it
+    /// wrote can hold that data; the memory engine, which has no transactions, erases it from what
+    /// the attempt appended.
     ///
     /// # Errors
     ///
@@ -439,12 +451,20 @@ impl Store {
         match &self.engine {
             // ponytail: the memory engine has no transactions, so an attempt whose lease ran out
             // and was claimed again meanwhile keeps what it appended, and the next attempt
-            // appends again; leases run out only when a test moves the clock mid-attempt.
-            Engine::Memory(engine) => Ok(match attempt().await {
-                Err(error) => Attempted::Failed(error),
-                Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
-                Ok(_) => Attempted::LeaseLost,
-            }),
+            // appends again; leases run out only when a test moves the clock mid-attempt. For the
+            // same reason, an attempt whose command had personal data erased meanwhile stays, and
+            // the subject is erased again instead, from what it appended.
+            Engine::Memory(engine) => {
+                let attempted = match attempt().await {
+                    Err(error) => Attempted::Failed(error),
+                    Ok(value) if engine.mark_done(context, claimed) => Attempted::Done(value),
+                    Ok(_) => Attempted::LeaseLost,
+                };
+                for subject in engine.erased(context, claimed) {
+                    engine.erase(&subject, &Metadata::default(), self.limits, (self.clock)())?;
+                }
+                Ok(attempted)
+            }
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
         }
@@ -833,6 +853,87 @@ impl Store {
                 let mut pruned = 0;
                 for tables in contexts.values() {
                     pruned += postgres::prune_snapshots(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
+        }
+    }
+}
+
+impl Store {
+    /// Erases the personal data of `subject` in every context, and returns how many events' and
+    /// durable commands' data it erased.
+    ///
+    /// Each event keeps its other fields and its tags, so the subject's tag still selects it, and
+    /// its personal fields of that subject read as [`Personal::Erased`](lamport_core::Personal).
+    /// A durable command that had not run yet settles as dead when a worker claims it, without
+    /// running, since it can't run as it was submitted.
+    /// In each context that held some of the subject's data, every snapshot is deleted, since a
+    /// state can hold the data of people its criteria don't name, and
+    /// [`PersonalDataErased`](lamport_core::PersonalDataErased) is appended with `metadata`, so
+    /// processors can delete their copies. Erasing again erases only data written since, and
+    /// appends nothing when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.erase", skip_all, fields(subject = %subject.key, erased = tracing::field::Empty))]
+    pub async fn erase(&self, subject: &Tag, metadata: &Metadata) -> Result<u64> {
+        let erased = match &self.engine {
+            Engine::Memory(engine) => engine.erase(subject, metadata, self.limits, (self.clock)())?,
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let mut erased = 0;
+                for (context, tables) in contexts.iter() {
+                    erased += postgres::erase(tables, subject, metadata, self.limits, self.notified(context)).await?;
+                }
+                erased
+            }
+        };
+        tracing::Span::current().record("erased", erased);
+        Ok(erased)
+    }
+
+    /// Removes, from every context, the personal data written more than `window` ago that no
+    /// event refers to, and returns how many rows, one per event and subject.
+    ///
+    /// Only personal data kept on a [connection of its
+    /// own](crate::ContextTables::personal_connection) can lose its event: it is written and
+    /// committed before the append, which may then fail or roll back. Keep the window longer than
+    /// an append takes, durable commands' included. Beside the events, and on the memory engine,
+    /// personal data commits with its events, and none is removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time Laravel's clock holds, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.prune_personal", skip_all)]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine prunes")
+    )]
+    pub async fn prune_personal(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(_) => Ok(0),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the personal data window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_personal(tables, before.clone()).await?;
                 }
                 Ok(pruned)
             }

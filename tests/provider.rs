@@ -191,12 +191,13 @@ async fn boot_refuses_a_default_context_that_is_not_declared() {
 }
 
 #[laravel::test(app = in_memory)]
-async fn the_provider_prunes_receipts_and_snapshots_every_day(app: Application) {
+async fn the_provider_prunes_receipts_snapshots_and_personal_data_every_day(app: Application) {
     app.command("schedule:list")
         .await
         .assert_successful()
         .assert_output_contains("lamport:prune-receipts")
         .assert_output_contains("lamport:prune-snapshots")
+        .assert_output_contains("lamport:prune-personal")
         .assert_output_contains("0 0 * * *");
 }
 
@@ -348,18 +349,24 @@ mod slow {
                 "billing_append_receipts",
                 "billing_commands",
                 "billing_dead_letters",
+                "billing_erasures",
                 "billing_events",
                 "billing_head",
                 "billing_labels",
                 "billing_parked",
+                "billing_personal",
+                "billing_personal_tags",
                 "billing_positions",
                 "billing_shortcuts",
                 "shop_append_receipts",
                 "shop_checkpoints",
                 "shop_dead_letters",
+                "shop_erasures",
                 "shop_head",
                 "shop_inbox",
                 "shop_ledger",
+                "shop_personal",
+                "shop_personal_tags",
                 "shop_snapshots",
                 "shop_tags",
                 "shop_waiting",

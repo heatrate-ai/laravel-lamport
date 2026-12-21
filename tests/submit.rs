@@ -158,6 +158,7 @@ pub async fn a_repeat_is_the_same_command_when_its_payload_is_the_same_json_valu
         name: lamport::CommandName::new("Tally").unwrap(),
         payload: lamport::Payload::from_json(payload).unwrap(),
         correlation: None,
+        personal: Vec::new(),
         log_context: serde_json::Map::new(),
         trace: None,
     };

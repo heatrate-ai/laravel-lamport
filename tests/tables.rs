@@ -6,10 +6,11 @@ fn context(name: &str) -> ContextName {
     ContextName::new(name).unwrap()
 }
 
-fn names(tables: &ContextTables) -> [&str; 9] {
+fn names(tables: &ContextTables) -> [&str; 12] {
     [
         tables.events.as_str(),
         tables.tags.as_str(),
+        tables.personal_tags.as_str(),
         tables.append_receipts.as_str(),
         tables.head.as_str(),
         tables.commands.as_str(),
@@ -17,6 +18,8 @@ fn names(tables: &ContextTables) -> [&str; 9] {
         tables.checkpoints.as_str(),
         tables.parked.as_str(),
         tables.snapshots.as_str(),
+        tables.personal.as_str(),
+        tables.erasures.as_str(),
     ]
 }
 
@@ -29,13 +32,16 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
         [
             "billing_events",
             "billing_tags",
+            "billing_personal_tags",
             "billing_append_receipts",
             "billing_head",
             "billing_commands",
             "billing_dead_letters",
             "billing_checkpoints",
             "billing_parked",
-            "billing_snapshots"
+            "billing_snapshots",
+            "billing_personal",
+            "billing_erasures"
         ]
     );
     assert_eq!(billing.connection, None);
@@ -44,13 +50,16 @@ fn a_contexts_tables_are_named_after_it_on_the_default_connection() {
         [
             "lamport_events",
             "lamport_tags",
+            "lamport_personal_tags",
             "lamport_append_receipts",
             "lamport_head",
             "lamport_commands",
             "lamport_dead_letters",
             "lamport_checkpoints",
             "lamport_parked",
-            "lamport_snapshots"
+            "lamport_snapshots",
+            "lamport_personal",
+            "lamport_erasures"
         ]
     );
 }
@@ -127,9 +136,12 @@ mod slow {
                 "lamport_checkpoints",
                 "lamport_commands",
                 "lamport_dead_letters",
+                "lamport_erasures",
                 "lamport_events",
                 "lamport_head",
                 "lamport_parked",
+                "lamport_personal",
+                "lamport_personal_tags",
                 "lamport_snapshots",
                 "lamport_tags"
             ]
@@ -141,9 +153,12 @@ mod slow {
                 "billing_checkpoints",
                 "billing_commands",
                 "billing_dead_letters",
+                "billing_erasures",
                 "billing_events",
                 "billing_head",
                 "billing_parked",
+                "billing_personal",
+                "billing_personal_tags",
                 "billing_snapshots",
                 "billing_tags"
             ]
@@ -176,7 +191,8 @@ mod slow {
                 "causation",
                 "causation_id",
                 "trace",
-                "recorded_at"
+                "recorded_at",
+                "reference"
             ]
         );
     }
@@ -203,7 +219,8 @@ mod slow {
                 "last_error",
                 "result",
                 "created_at",
-                "updated_at"
+                "updated_at",
+                "reference"
             ]
         );
         assert_eq!(
@@ -401,7 +418,7 @@ mod slow {
         db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
             .await
             .unwrap();
-        assert_eq!(tables_like("courses\\_%").await.len(), 9);
+        assert_eq!(tables_like("courses\\_%").await.len(), 12);
 
         db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
             .await
@@ -411,6 +428,30 @@ mod slow {
             .unwrap();
 
         assert_eq!(tables_like("courses\\_%").await, Vec::<String>::new());
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn personal_data_on_its_own_connection_gets_its_tables_there_and_not_with_the_events(_app: Application) {
+        let courses = ContextTables {
+            personal_connection: Some("vault".to_owned()),
+            ..ContextTables::new(&ContextName::new("courses").unwrap()).unwrap()
+        };
+
+        db::transaction(async |tx| lamport::create_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        let with_the_events = tables_like("courses\\_%").await;
+        db::transaction(async |tx| lamport::create_personal_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        db::transaction(async |tx| lamport::drop_context_tables(tx, &courses).await)
+            .await
+            .unwrap();
+        let left = tables_like("courses\\_%").await;
+
+        assert_eq!(with_the_events.len(), 10);
+        assert!(!with_the_events.contains(&"courses_personal".to_owned()));
+        assert_eq!(left, ["courses_erasures", "courses_personal"]);
     }
 
     #[laravel::test(app = crate::support::create)]

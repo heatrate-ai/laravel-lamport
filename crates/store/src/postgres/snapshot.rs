@@ -1,12 +1,15 @@
 //! Snapshots: read with the events after them in one statement, and written by upsert.
 
 use lamport_core::{
-    Criterion, Error, EventName, FromSnapshot, NewSnapshot, Position, Result, SnapshotKey, StoredSnapshot,
+    Criterion, Error, Event, EventName, FromSnapshot, NewSnapshot, PersonalDataErased, Position, Result, SnapshotKey,
+    StoredSnapshot,
 };
 use laravel::db::FromRow;
 use laravel::time::Timestamp;
 
-use super::read::{Row, selected, selection};
+use super::append::{HeadLock, lock_head};
+use super::personal::fetch_apart;
+use super::read::{Row, check_personal_tags, named, personal_of, selected, selection};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -26,6 +29,7 @@ struct SnapshotRow {
     causation_id: Option<i64>,
     trace: Option<String>,
     recorded_at: Option<Timestamp>,
+    personal: Option<String>,
 }
 
 impl SnapshotRow {
@@ -44,6 +48,7 @@ impl SnapshotRow {
             causation_id: self.causation_id,
             trace: self.trace,
             recorded_at: self.recorded_at,
+            personal: self.personal,
         };
         (snapshot, row)
     }
@@ -64,19 +69,22 @@ pub(crate) async fn read_from_snapshot(
     criteria: &[Criterion],
     key: &SnapshotKey,
 ) -> Result<FromSnapshot> {
+    check_personal_tags(tables, named(criteria))?;
     let mut read = Statement::default();
     let key = read.text(key.to_string());
     let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", None);
     read.sql = format!(
-        r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at, {personal} FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
         head = tables.head,
         snapshots = tables.snapshots,
+        personal = personal_of(tables, "e"),
     );
-    let rows = read
+    let mut rows = read
         .on(&connection(tables)?)
         .select_as::<SnapshotRow>()
         .await
         .map_err(storage)?;
+    fetch_apart(tables, rows.iter_mut().map(|row| &mut row.personal)).await?;
     let mut snapshot = None;
     let rows = rows
         .into_iter()
@@ -103,13 +111,17 @@ pub(crate) async fn read_from_snapshot(
 /// Keeps `snapshot` in a context, at `now`, replacing the one under its key unless that one's
 /// head is past this one's.
 ///
+/// Nothing is written if personal data was erased at or after the snapshot's head: its state was
+/// read before that, so it can hold the data. The head's lock keeps an erase from committing
+/// between this check and the write.
+///
 /// The write is a transaction of its own, or a savepoint in one already open on the context's
 /// connection, so a failed write leaves that transaction usable.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the criteria do
-/// not serialize, which names and tags always do.
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the head's row is
+/// missing, or if the criteria do not serialize, which names and tags always do.
 pub(crate) async fn write_snapshot(
     tables: &ContextTables,
     snapshot: &NewSnapshot,
@@ -126,23 +138,29 @@ pub(crate) async fn write_snapshot(
         write.timestamp(now),
     ]
     .join(", ");
+    let (erased, head) = (
+        write.text(PersonalDataErased::NAME),
+        write.integer(bigint(snapshot.head.value())),
+    );
     write.sql = format!(
-        r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) VALUES ({values}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
+        r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) SELECT {values} WHERE NOT EXISTS (SELECT 1 FROM "{events}" e WHERE e.name = {erased} AND e.position >= {head}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
         snapshots = tables.snapshots,
+        events = tables.events,
     );
     // A transaction of its own: inside a durable command's attempt that makes it a savepoint,
     // so a write that fails never aborts the attempt's transaction.
     connection(tables)?
         .transaction(async move |tx| {
+            lock_head(tx, tables, HeadLock::Snapshot).await?;
             write.within(tx).statement().await?;
             Ok(())
         })
         .await
-        .map_err(storage)
+        .map_err(|error| error.downcast_ref::<Error>().cloned().unwrap_or_else(|| storage(error)))
 }
 
 /// Returns criteria as a snapshot keeps them: `[{"names": [..], "tags": [[key, value], ..]}, ..]`,
-/// tags as the events table keeps them.
+/// tags as the events table keeps them, but a personal tag without its value: `[key, null]`.
 ///
 /// # Errors
 ///
@@ -152,10 +170,15 @@ fn criteria_json(criteria: &[Criterion]) -> Result<String> {
         .iter()
         .map(|criterion| {
             let names: Vec<&str> = criterion.names.iter().map(EventName::as_str).collect();
-            let tags: Vec<[&str; 2]> = criterion
+            let tags: Vec<[Option<&str>; 2]> = criterion
                 .tags
                 .iter()
-                .map(|tag| [tag.key.as_str(), tag.value.as_str()])
+                .map(|tag| {
+                    [
+                        Some(tag.key.as_str()),
+                        (!tag.is_personal()).then_some(tag.value.as_str()),
+                    ]
+                })
                 .collect();
             serde_json::json!({ "names": names, "tags": tags })
         })

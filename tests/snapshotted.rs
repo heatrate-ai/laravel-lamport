@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use lamport::config::Lamport;
 use lamport::{
     Append, CommandError, CommandName, CommandStatus, ContextName, Criterion, Decider, Events, LamportServiceProvider,
-    NewSnapshot, Position, RegistersCommands, Snapshots, Store, StoredEvent,
+    NewEvent, NewSnapshot, Personal, Position, RegistersCommands, Snapshots, Store, StoredEvent, Tag,
 };
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -199,6 +199,74 @@ async fn a_durable_command_starts_from_its_snapshot_too(app: Application) {
     assert_eq!(worked("second").await, 0);
 }
 
+/// A student's registration, with their email as personal data.
+#[lamport::event]
+struct Registered {
+    #[tag]
+    course: String,
+    #[tag]
+    student: String,
+    #[personal(subject = "student")]
+    email: Personal<String>,
+}
+
+/// How many events `Emails` has folded; each test runs in a process of its own.
+static EMAILS_FOLDS: AtomicU32 = AtomicU32::new(0);
+
+/// Refuses with the emails of the course `c1`, which its snapshotted state holds.
+struct Emails;
+
+impl Decider for Emails {
+    const NAME: &'static str = "Emails";
+    type State = Vec<Personal<String>>;
+    type Rejection = String;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(course())
+    }
+
+    fn evolve(&self, mut state: Self::State, event: &StoredEvent) -> lamport::Result<Self::State> {
+        EMAILS_FOLDS.fetch_add(1, Ordering::SeqCst);
+        state.extend(event.decode::<Registered>()?.map(|registered| registered.email));
+        Ok(state)
+    }
+
+    fn decide(&self, state: &Self::State) -> Result<Events, String> {
+        let emails = state.iter().map(|email| email.known().map_or("erased", String::as_str));
+        Err(emails.collect::<Vec<_>>().join(", "))
+    }
+
+    fn snapshots() -> Option<Snapshots<Self::State>> {
+        Some(Snapshots::version(1).after(1))
+    }
+}
+
+async fn a_state_with_an_erased_value_is_kept_in_a_snapshot(app: Application) {
+    let registered = |student: &str| {
+        NewEvent::from_event(&Registered {
+            course: "c1".to_owned(),
+            student: student.to_owned(),
+            email: format!("{student}@example.com").into(),
+        })
+        .unwrap()
+    };
+    let append = Append {
+        events: vec![registered("ada"), registered("bob")],
+        ..Append::default()
+    };
+    let store = app.resolve::<Store>().await;
+    store.append(&ContextName::default(), &append).await.unwrap();
+    lamport::erase(Tag::new("student", "ada").unwrap()).await.unwrap();
+    let emails = async || {
+        let refused = lamport::execute(Emails).await.unwrap_err();
+        (refused.to_string(), EMAILS_FOLDS.swap(0, Ordering::SeqCst))
+    };
+
+    let expected = "erased, bob@example.com".to_owned();
+    assert_eq!(emails().await, (expected.clone(), 2));
+    assert_eq!(emails().await, (expected, 0), "the second run starts from the snapshot");
+}
+
 pub fn in_memory() -> Application {
     installed(Application::configure().for_testing(env!("CARGO_MANIFEST_DIR")))
         .with_env("LAMPORT_STORE", "memory")
@@ -237,6 +305,7 @@ on_both_engines!(
     a_raised_version_ignores_the_snapshots_of_the_last,
     a_state_that_no_longer_decodes_is_ignored_and_written_again,
     a_durable_command_starts_from_its_snapshot_too,
+    a_state_with_an_erased_value_is_kept_in_a_snapshot,
 );
 
 mod failing {

@@ -51,6 +51,9 @@ GET {{host}}/api/courses/{{course}}/roster
 Accept: application/json
 
 ### List what happened to the course, and who did it: 200, and 401 without a token
+# Each subscription has its student's email. Erase Ada's in a terminal, with the DATABASE_URL that
+# `cargo workbench start` prints, and send this again: the email is null, and the seat is kept.
+#   DATABASE_URL=... cargo workbench lamport:erase student ada
 GET {{host}}/api/courses/{{course}}/history
 Accept: application/json
 Authorization: Bearer token-ada

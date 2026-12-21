@@ -13,6 +13,10 @@ pub const AFTER_CLAIM: &str = "lamport::after-claim";
 /// durable command.
 pub const AFTER_APPEND: &str = "lamport::after-append";
 
+/// Fires in an append whose personal data is kept on another connection, right after that data
+/// was written there and before the events' transaction begins.
+pub const AFTER_PERSONAL_WRITE: &str = "lamport::after-personal-write";
+
 /// Fires in a worker's transaction after the command ran, right before it is marked done.
 pub const BEFORE_DONE: &str = "lamport::before-done";
 

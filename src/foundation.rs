@@ -20,12 +20,19 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// The name `schedule:list` shows for the daily pruning of snapshots.
 const PRUNE_SNAPSHOTS_TASK: &str = "lamport:prune-snapshots";
 
+/// The name `schedule:list` shows for the daily pruning of personal data no event refers to.
+const PRUNE_PERSONAL_TASK: &str = "lamport:prune-personal";
+
+/// How long personal data written on another connection waits for the append that refers to it.
+const PERSONAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(1);
+
 /// Installs Lamport: its config section, the [`Store`], its console commands, and its background work.
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
-/// [`prune_receipts`] daily. It adds the console commands `lamport:work`, which works durable
-/// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:replay`,
+/// [`prune_receipts`], [`prune_snapshots`], and [`prune_personal`] daily. It adds the console commands `lamport:work`, which works durable
+/// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:erase`, which
+/// erases a subject's personal data, `lamport:replay`,
 /// which builds an event processor's read model again, `lamport:processors`, which shows where
 /// each one is, and `lamport:parked` and `lamport:retry-parked`, for the events a processor parked. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
@@ -59,6 +66,7 @@ impl ServiceProvider for LamportServiceProvider {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
         app.schedule().call(prune_snapshots).name(PRUNE_SNAPSHOTS_TASK).daily();
+        app.schedule().call(prune_personal).name(PRUNE_PERSONAL_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
         // A memory store's inbox lives in its own process, which queue workers are not.
         if app.config().section::<Lamport>().store == StoreKind::Postgres {
@@ -145,6 +153,26 @@ pub async fn prune_snapshots() -> laravel::Result<()> {
     let store = laravel::container::resolve::<Store>().await?;
     let pruned = store.prune_snapshots(window).await?;
     tracing::info!(pruned, "pruned snapshots");
+    Ok(())
+}
+
+/// Removes the personal data that no event refers to an hour after it was written, from every
+/// context that keeps its personal data on a connection of its own.
+///
+/// The provider schedules it daily. Such data is written before its append, which can then fail;
+/// what it leaves is never read, and this removes it.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be built or fails to prune.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn prune_personal() -> laravel::Result<()> {
+    let store = laravel::container::resolve::<Store>().await?;
+    let pruned = store.prune_personal(PERSONAL_WINDOW).await?;
+    tracing::info!(pruned, "pruned personal data no event refers to");
     Ok(())
 }
 
@@ -264,6 +292,7 @@ mod postgres {
             connection: context.connection.clone(),
             events: TableName::new(context.events_table.as_str())?,
             tags: TableName::new(context.tags_table.as_str())?,
+            personal_tags: TableName::new(context.personal_tags_table.as_str())?,
             append_receipts: TableName::new(context.append_receipts_table.as_str())?,
             head: TableName::new(context.head_table.as_str())?,
             commands: TableName::new(context.commands_table.as_str())?,
@@ -271,6 +300,9 @@ mod postgres {
             checkpoints: TableName::new(context.checkpoints_table.as_str())?,
             parked: TableName::new(context.parked_table.as_str())?,
             snapshots: TableName::new(context.snapshots_table.as_str())?,
+            personal: TableName::new(context.personal_table.as_str())?,
+            erasures: TableName::new(context.erasures_table.as_str())?,
+            personal_connection: context.personal_connection.clone(),
         })
     }
 }

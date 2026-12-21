@@ -1,0 +1,55 @@
+error[E0308]: mismatched types
+ --> tests/ui/derive/personal_tag_not_personal.rs:6:5
+  |
+6 |     email: String,
+  |     ^^^^^^^------
+  |     |      |
+  |     |      arguments to this function are incorrect
+  |     expected `&Personal<_>`, found `&String`
+  |
+  = note: expected reference `&Personal<_>`
+             found reference `&String`
+note: method defined here
+ --> crates/core/src/personal.rs
+  |
+  |     pub fn known(&self) -> Option<&T> {
+  |            ^^^^^
+
+error[E0277]: a `#[personal]` field must be a `lamport::Personal<T>`, not `String`
+ --> tests/ui/derive/personal_tag_not_personal.rs:6:5
+  |
+6 |     email: String,
+  |     ^^^^^^^------
+  |     |      |
+  |     |      required by a bound introduced by this call
+  |     not a `Personal<T>`
+  |
+  = help: the trait `lamport::__private::PersonalValue` is not implemented for `String`
+help: the trait `lamport::__private::PersonalValue` is implemented for `Personal<T>`
+ --> crates/core/src/personal.rs
+  |
+  | impl<T: Serialize + DeserializeOwned> PersonalValue for Personal<T> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `lamport::__private::Writer::personal`
+ --> crates/core/src/fields.rs
+  |
+  |     pub fn personal<P: PersonalValue>(&mut self, key: &str, value: &P) -> Result<()> {
+  |                        ^^^^^^^^^^^^^ required by this bound in `Writer::personal`
+
+error[E0277]: a `#[personal]` field must be a `lamport::Personal<T>`, not `String`
+ --> tests/ui/derive/personal_tag_not_personal.rs:6:12
+  |
+6 |     email: String,
+  |            ^^^^^^ not a `Personal<T>`
+  |
+  = help: the trait `lamport::__private::PersonalValue` is not implemented for `String`
+help: the trait `lamport::__private::PersonalValue` is implemented for `Personal<T>`
+ --> crates/core/src/personal.rs
+  |
+  | impl<T: Serialize + DeserializeOwned> PersonalValue for Personal<T> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `lamport::__private::Reader::<'a>::personal`
+ --> crates/core/src/fields.rs
+  |
+  |     pub fn personal<P: PersonalValue>(&self, key: &str, subject: &str) -> Result<P> {
+  |                        ^^^^^^^^^^^^^ required by this bound in `Reader::<'a>::personal`

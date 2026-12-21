@@ -1,0 +1,5 @@
+error: a personal tag names the tag of the person the value belongs to: `#[tag(personal, subject = "...")]`
+ --> tests/ui/derive/personal_tag_without_subject.rs:5:11
+  |
+5 |     #[tag(personal)]
+  |           ^^^^^^^^

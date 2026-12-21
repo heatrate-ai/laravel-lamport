@@ -146,12 +146,19 @@ impl Default for ContextName {
 }
 
 /// A key/value label on an event. Criteria select events by their tags.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// A tag's value is an identifier, kept with the event for good. With the feature
+/// `personal-tags`, `Tag::personal` returns a tag whose value is personal data, such as an email
+/// address: it is kept apart, and erasing its subject deletes it. The two kinds never match each
+/// other, even with the same key and value.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Tag {
     /// The tag's key.
     pub key: TagKey,
     /// The tag's value.
     pub value: TagValue,
+    /// Whether the value is personal data.
+    personal: bool,
 }
 
 impl Tag {
@@ -165,6 +172,62 @@ impl Tag {
         Ok(Self {
             key: TagKey::new(key)?,
             value: TagValue::new(value)?,
+            personal: false,
         })
+    }
+
+    /// Returns the personal tag `key`=`value`, whose value is personal data.
+    ///
+    /// A criterion names one to select the events that carry it, such as the registration of an
+    /// email address, and an event carries one through a field marked
+    /// `#[tag(personal, subject = "...")]`. The value is matched as written: normalize it first,
+    /// such as by lowercasing an address, wherever it is tagged or looked up.
+    ///
+    /// Personal tags need the context's personal data on the context's own connection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lamport::{Criterion, Tag};
+    ///
+    /// let registered = Criterion {
+    ///     tags: vec![Tag::personal("email", "ada@example.com")?],
+    ///     ..Criterion::default()
+    /// };
+    ///
+    /// assert_ne!(registered.tags, [Tag::new("email", "ada@example.com")?]);
+    /// # Ok::<(), lamport::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the key or the value breaks the rule for names, without
+    /// quoting the value.
+    #[cfg(feature = "personal-tags")]
+    pub fn personal(key: impl Into<String>, value: impl Into<String>) -> Result<Self> {
+        Ok(Self {
+            personal: true,
+            ..Self::new(key, value)?
+        })
+    }
+
+    /// Returns whether the tag's value is personal data.
+    #[must_use]
+    pub fn is_personal(&self) -> bool {
+        self.personal
+    }
+}
+
+/// Shows the key and the value, but for a personal tag never its value.
+impl fmt::Debug for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut tag = f.debug_struct("Tag");
+        tag.field("key", &self.key);
+        if self.personal {
+            tag.field("value", &format_args!("<personal>"));
+        } else {
+            tag.field("value", &self.value);
+        }
+        tag.finish()
     }
 }

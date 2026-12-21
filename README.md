@@ -11,6 +11,7 @@ Lamport gives you:
 - [Durable commands](docs/durable-commands.md), accepted into an inbox and run exactly once by a worker, with dead letters for the ones that keep failing.
 - [Event processors](docs/processors.md) that keep your read models up to date, within milliseconds of an append on PostgreSQL, set a failing event aside without holding up the rest, show where each one is, and rebuild them from the first event when their shape changes.
 - [Snapshots](docs/snapshots.md) of a command's state, so a long history doesn't slow it down.
+- [Personal data](docs/personal-data.md) kept apart from the events, so you can erase a person's without changing an event.
 - [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
 - A record of [who did what](docs/events.md#who-did-what): the user, the request, and the command behind each event.
 - [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, processor lag, and parked events, and OpenTelemetry [traces](docs/tracing.md).
@@ -122,10 +123,11 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 3. [Durable commands](docs/durable-commands.md)
 4. [Event processors](docs/processors.md)
 5. [Snapshots](docs/snapshots.md)
-6. [Testing](docs/testing.md)
-7. [Metrics](docs/metrics.md)
-8. [Tracing](docs/tracing.md)
-9. [Configuration](docs/configuration.md)
+6. [Personal data](docs/personal-data.md)
+7. [Testing](docs/testing.md)
+8. [Metrics](docs/metrics.md)
+9. [Tracing](docs/tracing.md)
+10. [Configuration](docs/configuration.md)
 
 [ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 

@@ -1,0 +1,5 @@
+error: a `#[personal]` field cannot be a `#[tag]`: a tag's value is kept with the event. To select events by the value, mark the field `#[tag(personal, subject = "...")]` alone, with the feature `personal-tags`
+ --> tests/ui/derive/personal_tag.rs:6:7
+  |
+6 |     #[personal(subject = "student")]
+  |       ^^^^^^^^

@@ -11,15 +11,21 @@ General priorities:
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
 
-* **Erasing personal data**.
-  Removing personal data from events that are otherwise never changed.
-
 * **Append-only tables**.
   Database roles, so the application itself can't change or delete events.
 
 Publishing to crates.io waits until Laravel for Rust settles down.
 
 ## Past priorities
+
+Milestone 6: personal data *✅ Done*
+
+* **Erasing personal data**.
+  Personal fields are kept apart from the events, so erasing a person deletes their data and
+  leaves every event as it was.
+
+* **Personal tags**.
+  An email registers once, and can register again after its owner is erased.
 
 Milestone 5: snapshots *✅ Done*
 

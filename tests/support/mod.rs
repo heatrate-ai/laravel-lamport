@@ -13,6 +13,8 @@ pub fn event(name: &str, tags: &[(&str, &str)]) -> NewEvent {
             .map(|(key, value)| Tag::new(*key, *value).unwrap())
             .collect(),
         payload: Payload::from_json("{}").unwrap(),
+        personal: Vec::new(),
+        personal_tags: Vec::new(),
     }
 }
 

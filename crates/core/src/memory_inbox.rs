@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value};
 
 use crate::inbox::{Claimed, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
-use crate::{Actor, AppendId, CommandName, CorrelationId, Error, Payload, Result, TraceContext};
+use crate::memory::Split;
+use crate::{Actor, AppendId, CommandName, CorrelationId, Error, Payload, Result, Tag, TraceContext};
 
 /// One command in the inbox.
 #[derive(Debug)]
@@ -23,7 +24,8 @@ struct Row {
     actor: Option<Actor>,
     key: AppendId,
     name: CommandName,
-    payload: Payload,
+    /// The command's payload, kept apart from its personal data.
+    data: Split,
     correlation: Option<CorrelationId>,
     log_context: Map<String, Value>,
     trace: Option<TraceContext>,
@@ -62,7 +64,10 @@ impl Inbox {
             .iter()
             .find(|row| row.actor == command.actor && row.key == command.key);
         if let Some(earlier) = earlier {
-            if earlier.name != command.name || !same_json(&earlier.payload, &command.payload) {
+            if earlier.name != command.name
+                || !same_json(&earlier.data.payload, &command.payload)
+                || !earlier.data.holds(&command.personal)
+            {
                 return Err(Error::Invalid(format!(
                     "the idempotency key {} was submitted before for another command",
                     command.key
@@ -80,7 +85,7 @@ impl Inbox {
             actor: command.actor.clone(),
             key: command.key.clone(),
             name: command.name.clone(),
-            payload: command.payload.clone(),
+            data: Split::new(command.payload.clone(), command.personal.clone()),
             correlation: command.correlation.clone(),
             log_context: command.log_context.clone(),
             trace: command.trace.clone(),
@@ -130,7 +135,7 @@ impl Inbox {
             actor: row.actor.clone(),
             key: row.key.clone(),
             name: row.name.clone(),
-            payload: row.payload.clone(),
+            payload: row.data.merged()?,
             correlation: row.correlation.clone(),
             log_context: row.log_context.clone(),
             trace: row.trace.clone(),
@@ -226,11 +231,29 @@ impl Inbox {
                 actor: row.actor.clone(),
                 key: row.key.clone(),
                 name: row.name.clone(),
-                payload: row.payload.clone(),
+                // A test reads the command as submitted; its stored data always merges.
+                payload: row.data.merged().unwrap_or_else(|_| row.data.payload.clone()),
                 status: row.status,
                 attempts: row.attempts,
             })
             .collect()
+    }
+
+    /// Erases the personal data of `subject` in every command, and returns how many had some.
+    pub(crate) fn erase(&mut self, subject: &Tag) -> u64 {
+        let erased = self
+            .commands
+            .iter_mut()
+            .map(|row| row.data.erase(subject))
+            .filter(|erased| *erased)
+            .count();
+        u64::try_from(erased).unwrap_or(u64::MAX)
+    }
+
+    /// Returns the subjects erased from the command `claimed` claimed.
+    pub(crate) fn erased(&self, claimed: &Claimed) -> Vec<Tag> {
+        let row = self.commands.iter().find(|row| row.id == claimed.id);
+        row.map(|row| row.data.erased().to_vec()).unwrap_or_default()
     }
 
     fn claimed(&mut self, claimed: &Claimed) -> Option<&mut Row> {
