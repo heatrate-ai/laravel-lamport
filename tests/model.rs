@@ -122,6 +122,7 @@ mod slow {
                             .map(|&(key, value)| Tag::new(KEYS[key], VALUES[value]).unwrap())
                             .collect(),
                         payload: Payload::from_json(PAYLOADS[*payload]).unwrap(),
+                        personal: Vec::new(),
                     })
                     .collect(),
                 condition,

@@ -28,6 +28,7 @@ mod metadata;
 pub mod metrics;
 mod names;
 mod park;
+mod personal;
 mod snapshot;
 
 pub use checkpoint::{Batch, ProcessorStatus};
@@ -43,6 +44,7 @@ pub mod __private {
     pub use serde;
 
     pub use crate::fields::{Reader, Writer};
+    pub use crate::personal::PersonalValue;
 }
 pub use inbox::{
     Attempted, Claimed, Command, CommandId, CommandStatus, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand,
@@ -54,4 +56,5 @@ pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };
 pub use park::{Parked, ParkedFailure, Parking, Walk, Walked, check_tag, failures};
+pub use personal::{Personal, PersonalEntry, PersonalField, merge};
 pub use snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, Snapshots, StoredSnapshot};

@@ -393,6 +393,7 @@ mod tests {
                 .map(|(key, value)| Tag::new(*key, *value).unwrap())
                 .collect(),
             payload: Payload::from_json(payload).unwrap(),
+            personal: Vec::new(),
         }
     }
 

@@ -102,6 +102,9 @@ pub fn decide(
         return Ok(Decision::Repeat(earlier.appended));
     }
     limits.check(&append.events)?;
+    if append.events.iter().any(|event| !event.personal.is_empty()) {
+        crate::unsupported!("the stores keep no personal data yet");
+    }
     if let Some(Condition { marker, criteria }) = &append.condition {
         if *marker > head {
             return Err(Error::Invalid(format!(
@@ -143,6 +146,7 @@ mod tests {
             name: EventName::new("StudentSubscribed").unwrap(),
             tags: vec![Tag::new("course", "c1").unwrap()],
             payload: Payload::from_json("{}").unwrap(),
+            personal: Vec::new(),
         }
     }
 

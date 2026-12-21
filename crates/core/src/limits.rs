@@ -49,8 +49,15 @@ impl Limits {
     /// Returns [`Error::Invalid`] for the first event over one. The message gives the event's name
     /// and size, never its content.
     pub(crate) fn check(self, events: &[NewEvent]) -> Result<()> {
-        for NewEvent { name, tags, payload } in events {
-            let bytes = payload.as_json().len();
+        for NewEvent {
+            name,
+            tags,
+            payload,
+            personal,
+        } in events
+        {
+            let bytes =
+                payload.as_json().len() + personal.iter().map(|entry| entry.fields.as_json().len()).sum::<usize>();
             if bytes > self.max_payload_bytes {
                 return Err(Error::Invalid(format!(
                     "the event `{name}` has a payload of {bytes} bytes, over the limit of {}",
@@ -92,5 +99,35 @@ impl Limits {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EventName, Payload, PersonalEntry, Tag};
+
+    #[test]
+    fn an_events_personal_data_counts_toward_its_payload_limit() {
+        let event = NewEvent {
+            name: EventName::new("Registered").unwrap(),
+            tags: vec![Tag::new("student", "42").unwrap()],
+            payload: Payload::from_json(r#"{"student":"42"}"#).unwrap(),
+            personal: vec![PersonalEntry {
+                subject: Tag::new("student", "42").unwrap(),
+                fields: Payload::from_json(r#"{"email":"ada@example.com"}"#).unwrap(),
+            }],
+        };
+        let limits = Limits {
+            max_payload_bytes: 30,
+            ..Limits::default()
+        };
+
+        assert_eq!(
+            limits.check(&[event]),
+            Err(Error::Invalid(
+                "the event `Registered` has a payload of 43 bytes, over the limit of 30".to_owned()
+            ))
+        );
     }
 }

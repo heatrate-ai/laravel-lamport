@@ -540,6 +540,7 @@ mod tests {
             name: EventName::new(name).unwrap(),
             tags: vec![Tag::new("course", course).unwrap()],
             payload: Payload::from_json("{}").unwrap(),
+            personal: Vec::new(),
         }
     }
 

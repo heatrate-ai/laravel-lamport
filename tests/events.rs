@@ -2,7 +2,10 @@
 
 use std::time::SystemTime;
 
-use lamport::{Error, Event, Events, Metadata, NewEvent, Payload, Position, StoredEvent, Tag};
+use lamport::{
+    Error, Event, Events, Metadata, NewEvent, Payload, Personal, PersonalEntry, PersonalField, Position, StoredEvent,
+    Tag,
+};
 use serde::{Deserialize, Serialize};
 
 /// The hand-written implementation the derive must match.
@@ -247,6 +250,94 @@ fn a_derived_event_is_named_after_its_type_and_tags_with_display() {
 
     assert_eq!(new.name.as_str(), "CourseRenamed");
     assert_eq!(new.tags, [Tag::new("course", "42").unwrap()]);
+}
+
+/// A student's registration, with personal data of the student.
+#[lamport::event]
+#[derive(PartialEq)]
+struct StudentRegistered {
+    #[tag]
+    course: String,
+    #[tag(key = "student")]
+    student_id: u64,
+    #[personal(subject = "student")]
+    email: Personal<String>,
+    #[personal(subject = "student")]
+    #[lamport(rename = "name")]
+    full_name: Personal<String>,
+    seats_left: u32,
+}
+
+fn ada() -> StudentRegistered {
+    StudentRegistered {
+        course: "c1".into(),
+        student_id: 42,
+        email: "ada@example.com".to_owned().into(),
+        full_name: "Ada Lovelace".to_owned().into(),
+        seats_left: 3,
+    }
+}
+
+#[test]
+fn a_derived_event_lists_its_personal_fields_with_their_subjects() {
+    assert_eq!(
+        StudentRegistered::PERSONAL,
+        [
+            PersonalField {
+                key: "email",
+                subject: "student",
+            },
+            PersonalField {
+                key: "name",
+                subject: "student",
+            },
+        ]
+    );
+    assert_eq!(StudentSubscribed::PERSONAL, []);
+}
+
+#[test]
+fn a_derived_event_keeps_its_personal_fields_out_of_its_payload() {
+    let new = NewEvent::from_event(&ada()).unwrap();
+
+    assert_eq!(
+        new.payload.as_json(),
+        r#"{"course":"c1","student_id":42,"seats_left":3}"#
+    );
+    assert_eq!(
+        new.personal,
+        [PersonalEntry {
+            subject: Tag::new("student", "42").unwrap(),
+            fields: Payload::from_json(r#"{"email":"ada@example.com","name":"Ada Lovelace"}"#).unwrap(),
+        }]
+    );
+    assert!(!format!("{new:?}").contains("ada@"));
+    assert!(!format!("{:?}", ada()).contains("ada@"));
+}
+
+#[test]
+fn a_derived_event_reads_its_personal_fields_from_a_whole_payload() {
+    let whole = Payload::from_json(
+        r#"{"course":"c1","student_id":42,"email":"ada@example.com","name":"Ada Lovelace","seats_left":3}"#,
+    )
+    .unwrap();
+
+    assert_eq!(StudentRegistered::decode(&whole), Ok(ada()));
+}
+
+#[test]
+fn a_derived_event_with_an_erased_value_is_never_stored() {
+    let erased = StudentRegistered {
+        email: Personal::Erased,
+        ..ada()
+    };
+
+    assert_eq!(
+        NewEvent::from_event(&erased),
+        Err(Error::Invalid(
+            "the personal field `email` of `StudentRegistered` was erased, so the event can't be stored".to_owned()
+        ))
+    );
 }
 
 mod slow {

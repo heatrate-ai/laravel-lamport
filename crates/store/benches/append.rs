@@ -75,6 +75,7 @@ fn append(entity: u64, marker: Option<Position>) -> Append {
             name: EventName::new("Registered").expect("the name is valid"),
             tags: vec![tag.clone()],
             payload: Payload::from_json(r#"{"plan":"pro","seats":5}"#).expect("the payload is JSON"),
+            personal: Vec::new(),
         }],
         condition: marker.map(|marker| Condition {
             marker,

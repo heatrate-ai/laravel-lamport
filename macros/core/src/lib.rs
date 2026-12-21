@@ -28,6 +28,27 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_inp
 /// `#[tag(key = "...")]` gives, and whose value is the field's `Display` output. A tag field
 /// cannot be `#[lamport(default)]`: events stored without it have no such tag.
 ///
+/// A field marked `#[personal(subject = "...")]` is personal data of the person that tag names:
+/// its type is `lamport::Personal<T>`, the derive lists it in `Event::PERSONAL`, and the store
+/// keeps it apart from the event, so erasing that person deletes it. The subject is the key of
+/// exactly one `#[tag]` field. A personal field is never a `#[tag]` itself, nor
+/// `#[lamport(default)]`; it is written with `payload.personal(key, &self.field)` and read with
+/// `fields.personal(key, subject)`, which gives `Personal::Erased` once its subject was erased.
+///
+/// ```
+/// use lamport::Personal;
+///
+/// #[derive(lamport::Event)]
+/// struct StudentRegistered {
+///     #[tag]
+///     student: String,
+///     #[personal(subject = "student")]
+///     email: Personal<String>,
+/// }
+///
+/// assert_eq!(<StudentRegistered as lamport::Event>::PERSONAL[0].subject, "student");
+/// ```
+///
 /// The derive generates the `Event` impl and nothing else. A generic struct's type parameters must
 /// implement `Serialize` and `DeserializeOwned`.
 ///
@@ -82,7 +103,7 @@ use syn::{Data, DeriveInput, Field, Fields, LitStr, Meta, Token, parse_macro_inp
 ///     }
 /// }
 /// ```
-#[proc_macro_derive(Event, attributes(lamport, tag))]
+#[proc_macro_derive(Event, attributes(lamport, tag, personal))]
 pub fn derive_event(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
@@ -120,9 +141,10 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         });
     };
-    let stored = stored_fields(&fields, shape.derive)?;
+    let mut stored = stored_fields(&fields, shape.derive)?;
 
     let mut tags = Vec::new();
+    let mut tag_keys = Vec::new();
     for (field, stored) in &stored {
         let field_ident = &stored.ident;
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("tag")) {
@@ -143,6 +165,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     }
                 })?;
             }
+            tag_keys.push(key.value());
             // Spanned on the field's type, so a type without `Display` is reported there.
             tags.push(quote_spanned! {field.ty.span()=>
                 ::lamport::Tag::new(#key, ::std::string::ToString::to_string(&self.#field_ident))?
@@ -150,10 +173,28 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
+    let mut personal = Vec::new();
+    for (field, stored) in &mut stored {
+        let Some(subject) = personal_subject(field, stored, &tag_keys)? else {
+            continue;
+        };
+        let key = &stored.key;
+        personal.push(quote! {
+            ::lamport::PersonalField { key: #key, subject: #subject }
+        });
+        stored.subject = Some(subject);
+    }
+    let personal = (!personal.is_empty()).then(|| {
+        quote! {
+            const PERSONAL: &'static [::lamport::PersonalField] = &[#(#personal),*];
+        }
+    });
+
     let body = payload(&stored, &quote!(#name));
     Ok(quote! {
         impl #impl_generics ::lamport::Event for #ident #type_generics #where_clause {
             const NAME: &'static str = #name;
+            #personal
 
             fn tags(&self) -> ::lamport::Result<::std::vec::Vec<::lamport::Tag>> {
                 ::core::result::Result::Ok(::std::vec![#(#tags),*])
@@ -162,6 +203,71 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #body
         }
     })
+}
+
+/// Returns the subject of `field` if it is marked `#[personal(subject = "...")]`: the key of the
+/// one tag, among `tag_keys`, of the person its value belongs to.
+///
+/// # Errors
+///
+/// Returns an error at a repeated or malformed `#[personal]`, at one on a `#[tag]` or
+/// `#[lamport(default)]` field, or at a subject that is not exactly one of `tag_keys`.
+fn personal_subject(field: &Field, stored: &Stored, tag_keys: &[String]) -> syn::Result<Option<LitStr>> {
+    let mut marked = field.attrs.iter().filter(|attr| attr.path().is_ident("personal"));
+    let Some(attr) = marked.next() else { return Ok(None) };
+    if let Some(again) = marked.next() {
+        return Err(syn::Error::new(again.path().span(), "`#[personal]` is set twice"));
+    }
+    if field.attrs.iter().any(|attr| attr.path().is_ident("tag")) {
+        return Err(syn::Error::new(
+            attr.path().span(),
+            "a `#[personal]` field cannot be a `#[tag]`: a tag's value is kept with the event",
+        ));
+    }
+    if let Some(default) = stored.default {
+        return Err(syn::Error::new(
+            default,
+            "a `#[personal]` field cannot be `#[lamport(default)]`: a personal value that is missing \
+             fails the read unless its subject was erased",
+        ));
+    }
+    let needs_subject = "`#[personal]` names the tag of the person the value belongs to: \
+                         `#[personal(subject = \"...\")]`";
+    let mut subject: Option<LitStr> = None;
+    if !matches!(attr.meta, Meta::List(_)) {
+        return Err(syn::Error::new(attr.path().span(), needs_subject));
+    }
+    attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("subject") {
+            if subject.is_some() {
+                return Err(meta.error("the subject is set twice"));
+            }
+            subject = Some(meta.value()?.parse()?);
+            Ok(())
+        } else {
+            Err(meta.error("unknown `personal` attribute; expected `subject = \"...\"`"))
+        }
+    })?;
+    let Some(subject) = subject else {
+        return Err(syn::Error::new(attr.path().span(), needs_subject));
+    };
+    match tag_keys.iter().filter(|key| **key == subject.value()).count() {
+        1 => Ok(Some(subject)),
+        0 => Err(syn::Error::new(
+            subject.span(),
+            format!(
+                "the subject `{}` is not one of the event's tags; a subject is the key of a `#[tag]` field",
+                subject.value()
+            ),
+        )),
+        _ => Err(syn::Error::new(
+            subject.span(),
+            format!(
+                "the subject `{}` is the key of two of the event's tags",
+                subject.value()
+            ),
+        )),
+    }
 }
 
 /// Implements [`Command`](trait@lamport::Command) for a command struct: how the inbox keeps it.
@@ -279,7 +385,8 @@ fn expand_durable(input: &DeriveInput) -> syn::Result<TokenStream2> {
 /// Declares an event: derives `Debug`, `Clone`, and [`Event`](macro@Event) on a struct.
 ///
 /// Put it first among the struct's attributes. The struct's `#[lamport(name = "...")]`, its
-/// fields' `#[tag]` and `#[lamport(..)]`, and every other derive stay as written; a `Debug`,
+/// fields' `#[tag]`, `#[personal(..)]`, and `#[lamport(..)]`, and every other derive stay as
+/// written; a `Debug`,
 /// `Clone`, or `Event` derive beside it is refused, since the attribute derives them itself. A
 /// struct whose fields cannot all derive `Debug` and `Clone` uses `#[derive(lamport::Event)]`
 /// instead.
@@ -530,6 +637,14 @@ fn payload(stored: &[(&Field, Stored)], name: &TokenStream2) -> TokenStream2 {
     let mut reads = Vec::new();
     for (field, stored) in stored {
         let (ident, key) = (&stored.ident, &stored.key);
+        if let Some(subject) = &stored.subject {
+            // Spanned on the field's type, so a type other than `Personal<T>` is reported there.
+            writes.push(quote_spanned! {field.ty.span()=>
+                payload.personal(#key, &self.#ident)?;
+            });
+            reads.push(quote_spanned! {field.ty.span()=> #ident: fields.personal(#key, #subject)? });
+            continue;
+        }
         // Spanned on the field's type, so a type without serde's traits is reported there.
         writes.push(quote_spanned! {field.ty.span()=>
             payload.field(#key, &self.#ident)?;
@@ -597,11 +712,13 @@ fn event_name(input: &DeriveInput) -> syn::Result<LitStr> {
     }
 }
 
-/// How one field is stored: its key in the payload, and whether older payloads may lack it.
+/// How one field is stored: its key in the payload, whether older payloads may lack it, and the
+/// subject it is personal data of.
 struct Stored {
     ident: syn::Ident,
     key: LitStr,
     default: Option<proc_macro2::Span>,
+    subject: Option<LitStr>,
 }
 
 impl Stored {
@@ -636,6 +753,7 @@ impl Stored {
             ident: ident.clone(),
             key: key.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span())),
             default,
+            subject: None,
         })
     }
 }
