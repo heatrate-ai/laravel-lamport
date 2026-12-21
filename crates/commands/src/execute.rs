@@ -114,6 +114,11 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 ///
 /// The events are stored with `metadata`, and with the trace of this run in place of its own.
 ///
+/// A decider with [snapshots](Decider::snapshots) starts from its snapshot and folds only the
+/// events after it. The span `lamport.execute` says how its last run started, as `snapshot`:
+/// `none` for a decider without snapshots, `hit` from a snapshot, `miss` without one, or
+/// `ignored` for one whose state no longer decodes; and how many events it folded, as `folded`.
+///
 /// Under `key`, a run whose actor, as `metadata` has them, already has a receipt for the key is
 /// answered with its positions, without deciding: the key names one request of that actor, which
 /// runs once.
@@ -124,7 +129,12 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// condition fails on every run, [`CommandError::Invalid`] if the command's criteria or events
 /// break a rule for names, or an event is over the store's limits, and
 /// [`CommandError::Failed`] if the store fails or a stored event does not decode.
-#[tracing::instrument(name = "lamport.execute", skip_all, fields(command = C::NAME, context = %context))]
+#[tracing::instrument(name = "lamport.execute", skip_all, fields(
+    command = C::NAME,
+    context = %context,
+    snapshot = tracing::field::Empty,
+    folded = tracing::field::Empty,
+))]
 pub async fn execute<C>(
     store: &Store,
     context: &ContextName,
@@ -195,6 +205,7 @@ async fn fold<C: Decider>(
     criteria: &[Criterion],
 ) -> Result<Folded<C::State>, CommandError<C::Rejection>> {
     let Some(snapshots) = C::snapshots() else {
+        tracing::Span::current().record("snapshot", "none");
         let Selection { head, events } = store.read(context, criteria, Position::ZERO, None).await?;
         let state = evolve(command, C::State::default(), &events)?;
         return Ok(Folded {
@@ -229,13 +240,21 @@ fn from_snapshot<C: Decider>(
     read: FromSnapshot,
 ) -> Result<Option<Folded<C::State>>, CommandError<C::Rejection>> {
     let FromSnapshot { snapshot, selection } = read;
+    let span = tracing::Span::current();
     let start = match snapshot.map(|kept| snapshots.decode(&kept.state)) {
-        Some(Ok(state)) => state,
+        Some(Ok(state)) => {
+            span.record("snapshot", "hit");
+            state
+        }
         Some(Err(error)) => {
+            span.record("snapshot", "ignored");
             tracing::warn!(command = C::NAME, %error, "ignored the command's snapshot");
             return Ok(None);
         }
-        None => C::State::default(),
+        None => {
+            span.record("snapshot", "miss");
+            C::State::default()
+        }
     };
     folded(store, command, snapshots, key, criteria, start, selection).map(Some)
 }
@@ -362,7 +381,8 @@ async fn run<R>(
     }
 }
 
-/// Returns `state` with `events` folded into it, in order.
+/// Returns `state` with `events` folded into it, in order, and records on the run's span how
+/// many events it folded.
 ///
 /// # Errors
 ///
@@ -372,6 +392,7 @@ fn evolve<C: Decider>(
     state: C::State,
     events: &[lamport_core::StoredEvent],
 ) -> Result<C::State, CommandError<C::Rejection>> {
+    tracing::Span::current().record("folded", u64::try_from(events.len()).unwrap_or(u64::MAX));
     Ok(events
         .iter()
         .try_fold(state, |state, event| command.evolve(state, event))?)
