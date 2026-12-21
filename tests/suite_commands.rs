@@ -9,6 +9,7 @@ mod courses;
 mod execute;
 mod registry;
 mod scenario;
+mod snapshotted;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 mod testing;

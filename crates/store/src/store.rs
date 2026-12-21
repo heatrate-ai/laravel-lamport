@@ -36,7 +36,12 @@ pub struct Store {
     limits: Limits,
     /// Whether the PostgreSQL engine's appends and submissions notify when they commit.
     notify: bool,
+    /// How many events a command folds before it writes a snapshot, unless its decider says.
+    snapshot_every: u32,
 }
+
+/// How many events a command folds before it writes a snapshot, unless configured.
+const DEFAULT_SNAPSHOT_EVERY: u32 = 100;
 
 impl Store {
     /// Returns a store that keeps its events in this process, for tests and development.
@@ -47,6 +52,7 @@ impl Store {
             clock: SystemTime::now,
             limits: Limits::default(),
             notify: true,
+            snapshot_every: DEFAULT_SNAPSHOT_EVERY,
         }
     }
 
@@ -96,6 +102,25 @@ impl Store {
     #[must_use]
     pub const fn notifies(&self) -> bool {
         self.notify
+    }
+
+    /// Returns the store with commands writing a snapshot once they fold `events` events past
+    /// their last one, unless their decider sets its own threshold. Zero counts as one.
+    ///
+    /// Without this call, the threshold is 100. Lamport's provider gives the application's store
+    /// the configured one, `LAMPORT_SNAPSHOT_EVERY`. Only deciders that opt into snapshots write
+    /// them.
+    #[must_use]
+    pub fn with_snapshot_every(mut self, events: u32) -> Self {
+        self.snapshot_every = events.max(1);
+        self
+    }
+
+    /// Returns how many events a command folds before it writes a snapshot, unless its decider
+    /// sets its own threshold.
+    #[must_use]
+    pub const fn snapshot_every(&self) -> u32 {
+        self.snapshot_every
     }
 
     /// Returns the context the PostgreSQL engine notifies of `context`'s writes, if it notifies.
@@ -170,6 +195,7 @@ impl Store {
             clock: SystemTime::now,
             limits: Limits::default(),
             notify: true,
+            snapshot_every: DEFAULT_SNAPSHOT_EVERY,
         })
     }
 

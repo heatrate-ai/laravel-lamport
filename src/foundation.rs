@@ -159,6 +159,9 @@ fn build_store(config: &Lamport) -> Result<Store> {
     if config.limits.max_tags == 0 {
         return Err(Error::Invalid("LAMPORT_MAX_TAGS must be at least 1".to_owned()));
     }
+    if config.snapshot_every == 0 {
+        return Err(Error::Invalid("LAMPORT_SNAPSHOT_EVERY must be at least 1".to_owned()));
+    }
     if !config.contexts.contains_key(&config.default_context) {
         return Err(Error::Invalid(format!(
             "the default context `{}` is not declared",
@@ -167,7 +170,8 @@ fn build_store(config: &Lamport) -> Result<Store> {
     }
     Ok(engine(config)?
         .with_limits(config.limits)
-        .with_notifications(config.notify))
+        .with_notifications(config.notify)
+        .with_snapshot_every(config.snapshot_every))
 }
 
 /// Returns a store on the engine `config` chooses, after checking every declared context.

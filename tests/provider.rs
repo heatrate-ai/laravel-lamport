@@ -117,8 +117,12 @@ async fn boot_refuses_a_listen_url_that_is_not_postgresql_without_quoting_it() {
 }
 
 #[tokio::test]
-async fn boot_refuses_a_zero_payload_or_tag_limit() {
-    for variable in ["LAMPORT_MAX_PAYLOAD_BYTES", "LAMPORT_MAX_TAGS"] {
+async fn boot_refuses_a_zero_payload_or_tag_limit_or_snapshot_threshold() {
+    for variable in [
+        "LAMPORT_MAX_PAYLOAD_BYTES",
+        "LAMPORT_MAX_TAGS",
+        "LAMPORT_SNAPSHOT_EVERY",
+    ] {
         let app = configure(&[("LAMPORT_STORE", "memory"), (variable, "0")]).create();
 
         let message = boot_error(app).await;

@@ -103,6 +103,9 @@ pub(crate) async fn read_from_snapshot(
 /// Keeps `snapshot` in a context, at `now`, replacing the one under its key unless that one's
 /// head is past this one's.
 ///
+/// The write is a transaction of its own, or a savepoint in one already open on the context's
+/// connection, so a failed write leaves that transaction usable.
+///
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the criteria do
@@ -127,8 +130,15 @@ pub(crate) async fn write_snapshot(
         r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) VALUES ({values}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
         snapshots = tables.snapshots,
     );
-    write.on(&connection(tables)?).statement().await.map_err(storage)?;
-    Ok(())
+    // A transaction of its own: inside a durable command's attempt that makes it a savepoint,
+    // so a write that fails never aborts the attempt's transaction.
+    connection(tables)?
+        .transaction(async move |tx| {
+            write.within(tx).statement().await?;
+            Ok(())
+        })
+        .await
+        .map_err(storage)
 }
 
 /// Returns criteria as a snapshot keeps them: `[{"names": [..], "tags": [[key, value], ..]}, ..]`,

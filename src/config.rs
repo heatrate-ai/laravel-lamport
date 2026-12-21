@@ -35,6 +35,9 @@ const DEFAULT_CONTEXT: &str = "lamport";
 /// How many times a command runs again when its condition fails, unless configured.
 const DEFAULT_CONFLICT_RETRIES: u32 = 3;
 
+/// How many events a command folds before it writes a snapshot, unless configured.
+const DEFAULT_SNAPSHOT_EVERY: u32 = 100;
+
 /// How many days append receipts are kept, unless configured.
 const DEFAULT_RECEIPT_WINDOW_DAYS: u64 = 7;
 
@@ -210,6 +213,10 @@ pub struct Lamport {
     /// Whether appends and durable command submissions on PostgreSQL notify the queue workers
     /// that wait for them, when they commit (`LAMPORT_NOTIFY`, by default `true`).
     pub notify: bool,
+    /// How many events a command folds past its snapshot, or from the first event, before it
+    /// writes a snapshot, unless its decider sets its own threshold (`LAMPORT_SNAPSHOT_EVERY`,
+    /// by default 100). Only deciders that opt into snapshots write them.
+    pub snapshot_every: u32,
     /// The declared contexts by name, the default context among them.
     pub contexts: BTreeMap<String, ContextConfig>,
 }
@@ -245,6 +252,7 @@ impl Lamport {
                     .unwrap_or(DEFAULT_COMMAND_BACKOFF_SECONDS),
             ),
             notify: env.get("LAMPORT_NOTIFY").unwrap_or(true),
+            snapshot_every: env.get("LAMPORT_SNAPSHOT_EVERY").unwrap_or(DEFAULT_SNAPSHOT_EVERY),
             limits: Limits {
                 max_payload_bytes: env.get("LAMPORT_MAX_PAYLOAD_BYTES").unwrap_or(limits.max_payload_bytes),
                 max_tags: env.get("LAMPORT_MAX_TAGS").unwrap_or(limits.max_tags),
