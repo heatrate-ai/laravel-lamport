@@ -1,0 +1,154 @@
+//! Snapshots: read with the events after them in one statement, and written by upsert.
+
+use lamport_core::{
+    Criterion, Error, EventName, FromSnapshot, NewSnapshot, Position, Result, SnapshotKey, StoredSnapshot,
+};
+use laravel::db::FromRow;
+use laravel::time::Timestamp;
+
+use super::read::{Row, selected, selection};
+use super::statement::{Statement, bigint, connection, storage};
+use super::tables::ContextTables;
+
+/// A row of a read from a snapshot: the snapshot's columns, `None` without one, then a read's.
+#[derive(Debug, Clone, Default, FromRow)]
+struct SnapshotRow {
+    snapshot_head: Option<i64>,
+    snapshot_state: Option<String>,
+    head: i64,
+    position: Option<i64>,
+    name: Option<String>,
+    payload: Option<String>,
+    tags: Option<String>,
+    actor: Option<String>,
+    correlation: Option<String>,
+    causation: Option<String>,
+    causation_id: Option<i64>,
+    trace: Option<String>,
+    recorded_at: Option<Timestamp>,
+}
+
+impl SnapshotRow {
+    /// Returns the snapshot's columns and the read's row.
+    fn split(self) -> (Option<(i64, String)>, Row) {
+        let snapshot = self.snapshot_head.zip(self.snapshot_state);
+        let row = Row {
+            head: self.head,
+            position: self.position,
+            name: self.name,
+            payload: self.payload,
+            tags: self.tags,
+            actor: self.actor,
+            correlation: self.correlation,
+            causation: self.causation,
+            causation_id: self.causation_id,
+            trace: self.trace,
+            recorded_at: self.recorded_at,
+        };
+        (snapshot, row)
+    }
+}
+
+/// Reads the snapshot `key` of a context with the events `criteria` select from its head on.
+///
+/// The head row is joined to the snapshot, which counts only if its head is not past the
+/// context's, and both to the events from the snapshot's head on, or from the first position
+/// without one: all three come from one statement, so they agree.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if a stored row
+/// does not decode.
+pub(crate) async fn read_from_snapshot(
+    tables: &ContextTables,
+    criteria: &[Criterion],
+    key: &SnapshotKey,
+) -> Result<FromSnapshot> {
+    let mut read = Statement::default();
+    let key = read.text(key.to_string());
+    let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", None);
+    read.sql = format!(
+        r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
+        head = tables.head,
+        snapshots = tables.snapshots,
+    );
+    let rows = read
+        .on(&connection(tables)?)
+        .select_as::<SnapshotRow>()
+        .await
+        .map_err(storage)?;
+    let mut snapshot = None;
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let (kept, row) = row.split();
+            snapshot = snapshot.take().or(kept);
+            row
+        })
+        .collect();
+    let selection = selection(rows)?;
+    let snapshot = snapshot
+        .map(|(head, state)| {
+            let head = u64::try_from(head)
+                .map_err(|error| Error::Internal(format!("a snapshot's head is negative: {error}")))?;
+            Ok::<_, Error>(StoredSnapshot {
+                head: Position::new(head),
+                state,
+            })
+        })
+        .transpose()?;
+    Ok(FromSnapshot { snapshot, selection })
+}
+
+/// Keeps `snapshot` in a context, at `now`, replacing the one under its key unless that one's
+/// head is past this one's.
+///
+/// # Errors
+///
+/// Returns [`Error::Storage`] if the database fails, and [`Error::Internal`] if the criteria do
+/// not serialize, which names and tags always do.
+pub(crate) async fn write_snapshot(
+    tables: &ContextTables,
+    snapshot: &NewSnapshot,
+    now: laravel::time::ZonedDateTime,
+) -> Result<()> {
+    let mut write = Statement::default();
+    let values = [
+        format!("decode({}, 'hex')", write.text(snapshot.key.to_string())),
+        write.text(snapshot.command.as_str()),
+        write.integer(i64::from(snapshot.version)),
+        format!("{}::jsonb", write.text(criteria_json(&snapshot.criteria)?)),
+        write.integer(bigint(snapshot.head.value())),
+        format!("{}::json", write.text(snapshot.state.as_str())),
+        write.timestamp(now),
+    ]
+    .join(", ");
+    write.sql = format!(
+        r#"INSERT INTO "{snapshots}" AS s (key, command, version, criteria, head, state, written_at) VALUES ({values}) ON CONFLICT (key) DO UPDATE SET command = EXCLUDED.command, version = EXCLUDED.version, criteria = EXCLUDED.criteria, head = EXCLUDED.head, state = EXCLUDED.state, written_at = EXCLUDED.written_at WHERE s.head <= EXCLUDED.head"#,
+        snapshots = tables.snapshots,
+    );
+    write.on(&connection(tables)?).statement().await.map_err(storage)?;
+    Ok(())
+}
+
+/// Returns criteria as a snapshot keeps them: `[{"names": [..], "tags": [[key, value], ..]}, ..]`,
+/// tags as the events table keeps them.
+///
+/// # Errors
+///
+/// Returns [`Error::Internal`] if they do not serialize, which strings always do.
+fn criteria_json(criteria: &[Criterion]) -> Result<String> {
+    let criteria: Vec<serde_json::Value> = criteria
+        .iter()
+        .map(|criterion| {
+            let names: Vec<&str> = criterion.names.iter().map(EventName::as_str).collect();
+            let tags: Vec<[&str; 2]> = criterion
+                .tags
+                .iter()
+                .map(|tag| [tag.key.as_str(), tag.value.as_str()])
+                .collect();
+            serde_json::json!({ "names": names, "tags": tags })
+        })
+        .collect();
+    serde_json::to_string(&criteria).map_err(|error| Error::Internal(format!("criteria do not serialize: {error}")))
+}

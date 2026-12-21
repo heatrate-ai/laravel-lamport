@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, Limits, MemoryEngine, NewCommand, ParkedFailure, Position, ProcessorName, ProcessorStatus, Result,
-    Selection, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
+    Failure, FromSnapshot, Limits, MemoryEngine, NewCommand, NewSnapshot, ParkedFailure, Position, ProcessorName,
+    ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -200,6 +200,58 @@ impl Store {
             Engine::Memory(engine) => Ok(engine.read(context, criteria, from, limit)),
             #[cfg(feature = "database-postgres")]
             Engine::Postgres(contexts) => postgres::read(tables(contexts, context)?, criteria, from, limit).await,
+        }
+    }
+
+    /// Reads the snapshot `key` of `context` with the events `criteria` select from its head on.
+    ///
+    /// Without the snapshot, or with one whose head is past the context's, the events are read
+    /// from the first position. On `PostgreSQL`, the snapshot, the head, and the events come
+    /// from one statement, so they agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine fails to read.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.read_from_snapshot", skip_all, fields(context = %context, criteria = criteria.len()))]
+    pub async fn read_from_snapshot(
+        &self,
+        context: &ContextName,
+        criteria: &[Criterion],
+        key: &SnapshotKey,
+    ) -> Result<FromSnapshot> {
+        match &self.engine {
+            Engine::Memory(engine) => Ok(engine.read_from_snapshot(context, criteria, key)),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => postgres::read_from_snapshot(tables(contexts, context)?, criteria, key).await,
+        }
+    }
+
+    /// Keeps `snapshot` in `context`, replacing the one under its key unless that one is newer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine fails to write.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.write_snapshot", skip_all, fields(context = %context))]
+    pub async fn write_snapshot(&self, context: &ContextName, snapshot: &NewSnapshot) -> Result<()> {
+        match &self.engine {
+            Engine::Memory(engine) => {
+                engine.write_snapshot(context, snapshot, (self.clock)());
+                Ok(())
+            }
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                postgres::write_snapshot(tables(contexts, context)?, snapshot, laravel::now()).await
+            }
         }
     }
 

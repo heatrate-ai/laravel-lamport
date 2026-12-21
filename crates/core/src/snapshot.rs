@@ -7,7 +7,8 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 
 use crate::criteria::Criterion;
-use crate::names::{ContextName, EventName};
+use crate::memory::Selection;
+use crate::names::{CommandName, ContextName, EventName, Position};
 use crate::{Error, Result};
 
 /// How a decider's state is kept in snapshots: the state's version and when to write one.
@@ -227,6 +228,69 @@ impl fmt::Display for SnapshotKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
     }
+}
+
+/// A snapshot to keep: a command's state after every selected event before `head`.
+///
+/// Its `Debug` output leaves the state out, as it does events' payloads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewSnapshot {
+    /// The snapshot's key, from [`Snapshots::key`].
+    pub key: SnapshotKey,
+    /// The name of the command whose state it is.
+    pub command: CommandName,
+    /// The version of the state's shape.
+    pub version: u32,
+    /// The criteria the state was folded from, kept so the snapshots that mention a tag can
+    /// be found.
+    pub criteria: Vec<Criterion>,
+    /// The head of the context when the events were read: the state holds every selected event
+    /// before it.
+    pub head: Position,
+    /// The state, as JSON.
+    pub state: String,
+}
+
+impl fmt::Debug for NewSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewSnapshot")
+            .field("key", &self.key)
+            .field("command", &self.command)
+            .field("version", &self.version)
+            .field("criteria", &self.criteria)
+            .field("head", &self.head)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A kept snapshot: a state, as JSON, and the head of the context when it was folded.
+///
+/// Its `Debug` output leaves the state out, as it does events' payloads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredSnapshot {
+    /// The head of the context when the events were read: the state holds every selected event
+    /// before it.
+    pub head: Position,
+    /// The state, as JSON.
+    pub state: String,
+}
+
+impl fmt::Debug for StoredSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredSnapshot")
+            .field("head", &self.head)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a read from a snapshot found: the snapshot, if there is one, and the selected events
+/// from its head on, or from the first position without one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FromSnapshot {
+    /// The snapshot, unless there is none or its head is past the context's head.
+    pub snapshot: Option<StoredSnapshot>,
+    /// The selected events after the snapshot, with the context's head.
+    pub selection: Selection,
 }
 
 #[cfg(test)]

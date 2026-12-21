@@ -269,6 +269,7 @@ mod slow {
             .with_env("LAMPORT_COMMANDS_TABLE", "shop_inbox")
             .with_env("LAMPORT_BILLING_CHECKPOINTS_TABLE", "billing_positions")
             .with_env("LAMPORT_PARKED_TABLE", "shop_waiting")
+            .with_env("LAMPORT_BILLING_SNAPSHOTS_TABLE", "billing_shortcuts")
             .with_config(|config, env| {
                 config.section_mut::<Lamport>().add_context(env, "billing");
             })
@@ -323,12 +324,14 @@ mod slow {
                 "billing_labels",
                 "billing_parked",
                 "billing_positions",
+                "billing_shortcuts",
                 "shop_append_receipts",
                 "shop_checkpoints",
                 "shop_dead_letters",
                 "shop_head",
                 "shop_inbox",
                 "shop_ledger",
+                "shop_snapshots",
                 "shop_tags",
                 "shop_waiting",
             ]

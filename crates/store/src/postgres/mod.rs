@@ -7,6 +7,7 @@ mod listen;
 mod parked;
 mod prune;
 mod read;
+mod snapshot;
 mod statement;
 mod tables;
 
@@ -17,4 +18,5 @@ pub use listen::{Channel, Listener, Notification, check_listen_url};
 pub(crate) use parked::{list as list_parked, retry as retry_parked};
 pub(crate) use prune::prune_receipts;
 pub(crate) use read::read;
+pub(crate) use snapshot::{read_from_snapshot, write_snapshot};
 pub use tables::{ContextTables, TableName, create_context_tables, drop_context_tables};

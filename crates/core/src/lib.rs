@@ -54,4 +54,4 @@ pub use names::{
     Actor, AppendId, CommandName, ContextName, CorrelationId, EventName, Position, ProcessorName, Tag, TagKey, TagValue,
 };
 pub use park::{Parked, ParkedFailure, Parking, Walk, Walked, check_tag, failures};
-pub use snapshot::{SnapshotKey, Snapshots};
+pub use snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, Snapshots, StoredSnapshot};

@@ -15,18 +15,18 @@ use super::tables::ContextTables;
 
 /// A row of a read: the head, then the event's columns, all `None` when the read selects no event.
 #[derive(Debug, Clone, Default, FromRow)]
-struct Row {
-    head: i64,
-    position: Option<i64>,
-    name: Option<String>,
-    payload: Option<String>,
-    tags: Option<String>,
-    actor: Option<String>,
-    correlation: Option<String>,
-    causation: Option<String>,
-    causation_id: Option<i64>,
-    trace: Option<String>,
-    recorded_at: Option<Timestamp>,
+pub(super) struct Row {
+    pub(super) head: i64,
+    pub(super) position: Option<i64>,
+    pub(super) name: Option<String>,
+    pub(super) payload: Option<String>,
+    pub(super) tags: Option<String>,
+    pub(super) actor: Option<String>,
+    pub(super) correlation: Option<String>,
+    pub(super) causation: Option<String>,
+    pub(super) causation_id: Option<i64>,
+    pub(super) trace: Option<String>,
+    pub(super) recorded_at: Option<Timestamp>,
 }
 
 /// Reads the events of a context that `criteria` select, from `from` on, at most `limit`.
@@ -57,12 +57,25 @@ pub(crate) async fn read(
 /// (`MATERIALIZED`), so that the events are looked up by the few positions found and never
 /// walked in search of them.
 fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, limit: Option<usize>) -> Statement {
-    let events = &tables.events;
     let mut read = Statement::default();
     let from = read.integer(bigint(from.value()));
     let limit = limit.map(|limit| read.integer(bigint(u64::try_from(limit).unwrap_or(u64::MAX))));
+    let inner = selected(&mut read, tables, criteria, &from, limit.as_deref());
+    read.sql = select(tables, &inner);
+    read
+}
 
-    let inner = if Criterion::select_everything(criteria) {
+/// Returns the subquery of the events `criteria` select from `from` on, at most `limit`, in
+/// position order; `from` and `limit` are placeholders or expressions.
+pub(super) fn selected(
+    read: &mut Statement,
+    tables: &ContextTables,
+    criteria: &[Criterion],
+    from: &str,
+    limit: Option<&str>,
+) -> String {
+    let events = &tables.events;
+    if Criterion::select_everything(criteria) {
         let limited = match &limit {
             Some(limit) => format!(" ORDER BY position LIMIT {limit}"),
             None => " ORDER BY position".to_owned(),
@@ -71,7 +84,7 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
     } else {
         let matches: Vec<String> = criteria
             .iter()
-            .map(|criterion| matches(&mut read, tables, criterion, &from, limit.as_deref()))
+            .map(|criterion| matches(read, tables, criterion, from, limit))
             .collect();
         let ordered = match &limit {
             Some(limit) => format!(" ORDER BY u.position LIMIT {limit}"),
@@ -81,9 +94,7 @@ fn statement(tables: &ContextTables, criteria: &[Criterion], from: Position, lim
             r#"WITH matches AS MATERIALIZED (SELECT u.position FROM ({}) u{ordered}) SELECT v.* FROM matches m JOIN "{events}" v ON v.position = m.position"#,
             matches.join(" UNION ")
         )
-    };
-    read.sql = select(tables, &inner);
-    read
+    }
 }
 
 /// Returns the read of the events `inner` selects, joined to the head row, so both come from one
@@ -185,7 +196,7 @@ fn names(read: &mut Statement, names: &[EventName]) -> String {
 ///
 /// Returns [`Error::Internal`] if there is no row, as the head table always has one, or if a
 /// row does not decode.
-fn selection(rows: Vec<Row>) -> Result<Selection> {
+pub(super) fn selection(rows: Vec<Row>) -> Result<Selection> {
     let Some(&Row { head, .. }) = rows.first() else {
         return Err(Error::Internal("the context's head table has no row".to_owned()));
     };

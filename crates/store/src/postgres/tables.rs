@@ -99,12 +99,15 @@ pub struct ContextTables {
     /// The events a processor could not apply, and those waiting behind them, one row per
     /// processor and position. An event stays in the events table; here is only its position.
     pub parked: TableName,
+    /// Commands' snapshots, one row per key: a state and the head it was folded up to.
+    pub snapshots: TableName,
 }
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
     /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
-    /// `<context>_dead_letters`, `<context>_checkpoints`, and `<context>_parked`.
+    /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`, and
+    /// `<context>_snapshots`.
     ///
     /// # Errors
     ///
@@ -122,16 +125,17 @@ impl ContextTables {
             dead_letters: table("dead_letters")?,
             checkpoints: table("checkpoints")?,
             parked: table("parked")?,
+            snapshots: table("snapshots")?,
         })
     }
 
     /// Returns the table names, events first.
-    pub(crate) fn names(&self) -> [&TableName; 8] {
+    pub(crate) fn names(&self) -> [&TableName; 9] {
         self.all()
     }
 
     /// Returns the table names, events first.
-    fn all(&self) -> [&TableName; 8] {
+    fn all(&self) -> [&TableName; 9] {
         [
             &self.events,
             &self.tags,
@@ -141,6 +145,7 @@ impl ContextTables {
             &self.dead_letters,
             &self.checkpoints,
             &self.parked,
+            &self.snapshots,
         ]
     }
 
@@ -184,6 +189,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         dead_letters,
         checkpoints,
         parked,
+        snapshots,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -271,7 +277,11 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
     ];
-    for statement in statements.into_iter().chain(processor_tables(checkpoints, parked)) {
+    for statement in statements
+        .into_iter()
+        .chain(processor_tables(checkpoints, parked))
+        .chain(snapshot_tables(snapshots))
+    {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
     Ok(())
@@ -303,6 +313,27 @@ fn processor_tables(checkpoints: &TableName, parked: &TableName) -> [String; 2] 
                 CHECK ((attempts > 0) = (error IS NOT NULL) AND (error IS NULL) = (retry_at IS NULL))
             )"#
         ),
+    ]
+}
+
+/// Returns the statements that create the table of commands' snapshots.
+fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
+    [
+        // One snapshot per key: the SHA-256 of the context, command, version, and criteria. The
+        // criteria are kept as `[{"names": [..], "tags": [[key, value], ..]}, ..]`, so the
+        // snapshots that mention a tag can be found; `written_at` is what pruning reads.
+        format!(
+            r#"CREATE TABLE "{snapshots}" (
+                key bytea PRIMARY KEY CHECK (octet_length(key) = 32),
+                command text NOT NULL,
+                version bigint NOT NULL CHECK (version >= 0),
+                criteria jsonb NOT NULL,
+                head bigint NOT NULL CHECK (head >= 0),
+                state json NOT NULL,
+                written_at timestamptz NOT NULL
+            )"#
+        ),
+        format!(r#"CREATE INDEX ON "{snapshots}" (written_at)"#),
     ]
 }
 

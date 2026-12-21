@@ -126,6 +126,8 @@ pub struct ContextConfig {
     pub checkpoints_table: String,
     /// The table of events that event processors could not apply yet.
     pub parked_table: String,
+    /// The table of commands' snapshots.
+    pub snapshots_table: String,
 }
 
 impl fmt::Debug for ContextConfig {
@@ -141,6 +143,7 @@ impl fmt::Debug for ContextConfig {
             .field("dead_letters_table", &self.dead_letters_table)
             .field("checkpoints_table", &self.checkpoints_table)
             .field("parked_table", &self.parked_table)
+            .field("snapshots_table", &self.snapshots_table)
             .finish()
     }
 }
@@ -164,6 +167,7 @@ impl ContextConfig {
             dead_letters_table: table("DEAD_LETTERS_TABLE", "dead_letters"),
             checkpoints_table: table("CHECKPOINTS_TABLE", "checkpoints"),
             parked_table: table("PARKED_TABLE", "parked"),
+            snapshots_table: table("SNAPSHOTS_TABLE", "snapshots"),
         }
     }
 }

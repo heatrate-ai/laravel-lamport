@@ -19,5 +19,6 @@ mod notify;
 mod payloads;
 mod receipts;
 mod recorded_at;
+mod snapshots;
 mod store;
 mod tables;

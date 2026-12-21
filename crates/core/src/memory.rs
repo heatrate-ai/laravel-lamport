@@ -15,6 +15,7 @@ use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
 use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
+use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +33,32 @@ struct Context {
     events: Vec<StoredEvent>,
     /// The receipt of each identified append, by who made it and its identifier.
     receipts: HashMap<(Option<Actor>, AppendId), Appended>,
+    /// Commands' snapshots, by key, with when each was written.
+    snapshots: HashMap<SnapshotKey, (StoredSnapshot, SystemTime)>,
 }
 
 impl Context {
+    /// Returns the events `criteria` select, from position `from` on, at most `limit` of them.
+    fn select(&self, criteria: &[Criterion], from: Position, limit: Option<usize>) -> Vec<StoredEvent> {
+        let everything = Criterion::select_everything(criteria);
+        // ponytail: scans every event from `from`, as the condition check does, so a read costs
+        // more as the context grows (about 0.6 ms at tens of thousands of events); index events
+        // by tag if a test or development store ever holds enough for that to matter.
+        let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
+        self.events
+            .iter()
+            .skip(start)
+            .filter(|event| {
+                everything
+                    || criteria
+                        .iter()
+                        .any(|criterion| criterion.matches(&event.name, &event.tags))
+            })
+            .take(limit.unwrap_or(usize::MAX))
+            .cloned()
+            .collect()
+    }
+
     fn head(&self) -> Position {
         // A usize always fits in a u64 on the platforms Rust supports.
         Position::new(self.events.len() as u64)
@@ -301,28 +325,59 @@ impl MemoryEngine {
                 events: Vec::new(),
             };
         };
-        let everything = Criterion::select_everything(criteria);
-        // ponytail: scans every event from `from`, as the condition check does, so a read costs
-        // more as the context grows (about 0.6 ms at tens of thousands of events); index events
-        // by tag if a test or development store ever holds enough for that to matter.
-        let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
-        let events = stored
-            .events
-            .iter()
-            .skip(start)
-            .filter(|event| {
-                everything
-                    || criteria
-                        .iter()
-                        .any(|criterion| criterion.matches(&event.name, &event.tags))
-            })
-            .take(limit.unwrap_or(usize::MAX))
-            .cloned()
-            .collect();
         Selection {
             head: stored.head(),
-            events,
+            events: stored.select(criteria, from, limit),
         }
+    }
+
+    /// Returns the snapshot `key` of `context`, unless its head is past the context's, with the
+    /// events `criteria` select from its head on, or from the first position without one.
+    #[must_use]
+    pub fn read_from_snapshot(&self, context: &ContextName, criteria: &[Criterion], key: &SnapshotKey) -> FromSnapshot {
+        let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(stored) = contexts.get(context) else {
+            return FromSnapshot {
+                snapshot: None,
+                selection: Selection {
+                    head: Position::ZERO,
+                    events: Vec::new(),
+                },
+            };
+        };
+        let head = stored.head();
+        let snapshot = stored
+            .snapshots
+            .get(key)
+            .map(|(snapshot, _)| snapshot)
+            .filter(|snapshot| snapshot.head <= head)
+            .cloned();
+        let from = snapshot.as_ref().map_or(Position::ZERO, |snapshot| snapshot.head);
+        FromSnapshot {
+            selection: Selection {
+                head,
+                events: stored.select(criteria, from, None),
+            },
+            snapshot,
+        }
+    }
+
+    /// Keeps `snapshot` in `context`, written at `now`, replacing the one under its key unless
+    /// that one's head is past this one's.
+    pub fn write_snapshot(&self, context: &ContextName, snapshot: &NewSnapshot, now: SystemTime) {
+        let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let snapshots = &mut contexts.entry(context.clone()).or_default().snapshots;
+        if snapshots
+            .get(&snapshot.key)
+            .is_some_and(|(kept, _)| kept.head > snapshot.head)
+        {
+            return;
+        }
+        let kept = StoredSnapshot {
+            head: snapshot.head,
+            state: snapshot.state.clone(),
+        };
+        snapshots.insert(snapshot.key, (kept, now));
     }
 
     /// Returns the positions the append `actor` made to `context` under `id` got, if there was one.
