@@ -17,7 +17,7 @@ use crate::event::{Appended, NewEvent};
 use crate::limits::Limits;
 use crate::metadata::Metadata;
 use crate::names::{AppendId, Position};
-use crate::personal::merge;
+use crate::personal::{check_tags, merge};
 use crate::{Error, Result};
 
 /// An append: events to add to a context, unless the condition fails.
@@ -63,7 +63,8 @@ impl Decision {
 pub struct Earlier {
     /// The positions the earlier append got.
     pub appended: Appended,
-    /// Whether the earlier append stored the same events: names, tags, and payloads, in order.
+    /// Whether the earlier append stored the same events: names, tags, payloads, and personal
+    /// data, in order. Personal tags are not compared: their values are personal data already.
     pub same_events: bool,
 }
 
@@ -76,14 +77,15 @@ pub struct Earlier {
 ///
 /// The rules apply in order: a repeated identifier is answered with the earlier positions, even
 /// if the condition fails or the events are over `limits` by now, and refused if the earlier
-/// append had other events; an event over `limits` is refused; a marker past the head is refused;
+/// append had other events; an event over `limits`, or with a personal tag out of place, is
+/// refused; a marker past the head is refused;
 /// a violated condition fails the append; otherwise the events get the positions from `head` on.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ConditionFailed`] if the condition fails, [`Error::Invalid`] if its marker
-/// is past the head, an event is over `limits`, or its actor used the identifier before for other
-/// events, and [`Error::Internal`] if the positions would overflow.
+/// is past the head, an event is over `limits` or has a personal tag out of place, or its actor
+/// used the identifier before for other events, and [`Error::Internal`] if the positions would overflow.
 // ponytail: one append per decision; decide a batch here if group commit is added (Lamport's
 // append.rs).
 pub fn decide(
@@ -105,6 +107,9 @@ pub fn decide(
     limits.check(&append.events)?;
     for event in append.events.iter().filter(|event| !event.personal.is_empty()) {
         merge(&event.payload, &event.personal, &[])?;
+    }
+    for event in &append.events {
+        check_tags(event)?;
     }
     if let Some(Condition { marker, criteria }) = &append.condition {
         if *marker > head {
@@ -140,6 +145,8 @@ mod tests {
     use crate::limits::Limits;
     use crate::names::{AppendId, EventName, Position, Tag};
     use crate::personal::PersonalEntry;
+    #[cfg(feature = "personal-tags")]
+    use crate::personal::PersonalTag;
 
     const HEAD: Position = Position::new(10);
 
@@ -149,6 +156,7 @@ mod tests {
             tags: vec![Tag::new("course", "c1").unwrap()],
             payload: Payload::from_json("{}").unwrap(),
             personal: Vec::new(),
+            personal_tags: Vec::new(),
         }
     }
 
@@ -216,6 +224,67 @@ mod tests {
             Err(Error::Invalid(
                 "the payload of an event with personal data must be a JSON object".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "personal-tags")]
+    fn a_personal_tag_is_kept_apart_with_a_subject_the_event_has_personal_data_of() {
+        let tag = |key: &str, value: &str| Tag::new(key, value).unwrap();
+        let personal = || Tag::personal("email", "ada@example.com").unwrap();
+        let tagged = |tag: Tag, subject: Tag| PersonalTag { tag, subject };
+        let registered = |tags: Vec<Tag>, personal_tags: Vec<PersonalTag>| NewEvent {
+            tags,
+            personal: vec![PersonalEntry {
+                subject: tag("course", "c1"),
+                fields: Payload::from_json(r#"{"email":"ada@example.com"}"#).unwrap(),
+            }],
+            personal_tags,
+            ..event()
+        };
+        let decided = |event: NewEvent, limits: Limits| {
+            let append = Append {
+                events: vec![event],
+                ..Append::default()
+            };
+            decide(HEAD, None, false, &append, limits).map(|_| ())
+        };
+        let invalid = |message: &str| Err(Error::Invalid(message.to_owned()));
+        let good = || registered(vec![tag("course", "c1")], vec![tagged(personal(), tag("course", "c1"))]);
+
+        assert_eq!(decided(good(), Limits::default()), Ok(()));
+        assert_eq!(
+            decided(registered(vec![personal()], Vec::new()), Limits::default()),
+            invalid(
+                "the event `StudentSubscribed` has the personal tag `email` among its tags; return it from `personal_tags`"
+            )
+        );
+        assert_eq!(
+            decided(
+                registered(Vec::new(), vec![tagged(tag("email", "x"), tag("course", "c1"))]),
+                Limits::default()
+            ),
+            invalid(
+                "the event `StudentSubscribed` has the ordinary tag `email` among its personal tags; make it with `Tag::personal`"
+            )
+        );
+        assert_eq!(
+            decided(
+                registered(Vec::new(), vec![tagged(personal(), tag("student", "s1"))]),
+                Limits::default()
+            ),
+            invalid(
+                "the subject `student` of the personal tag `email` of `StudentSubscribed` has no personal data in \
+                 the event, so erasing it would leave the tag"
+            )
+        );
+        let one_tag = Limits {
+            max_tags: 1,
+            ..Limits::default()
+        };
+        assert_eq!(
+            decided(good(), one_tag),
+            invalid("the event `StudentSubscribed` has 2 tags, over the limit of 1")
         );
     }
 

@@ -1,0 +1,5 @@
+error: a personal tag is its field's only `#[tag]`: another would keep the value with the event
+ --> tests/ui/derive/personal_tag_twice.rs:5:11
+  |
+5 |     #[tag(personal, subject = "student")]
+  |           ^^^^^^^^

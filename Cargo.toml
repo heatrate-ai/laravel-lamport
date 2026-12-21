@@ -71,6 +71,9 @@ database-postgres = ["lamport_store/database-postgres", "laravel/database-postgr
 ## The OpenTelemetry trace of each event, which durable commands continue. It turns on the feature
 ## of the same name of `laravel-rust`, which exports the traces.
 opentelemetry = ["lamport_store/opentelemetry", "laravel/opentelemetry"]
+## Personal tags: `Tag::personal` and `#[tag(personal, subject = "...")]`, for a boundary on a
+## personal value, such as an email registered once.
+personal-tags = ["lamport_core/personal-tags", "lamport_macros/personal-tags", "lamport_store/personal-tags"]
 ## Test helpers for applications: `lamport::testing`. Enable it in `[dev-dependencies]` only.
 testing = ["dep:futures-util"]
 ## Failpoints in the durable worker, for Lamport's own crash tests. Not for applications.
@@ -97,7 +100,7 @@ fail = { workspace = true, features = ["failpoints"] }
 metrics-util.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "opentelemetry", "testing"] }
+laravel-lamport = { path = ".", features = ["database-postgres", "failure_injection", "opentelemetry", "personal-tags", "testing"] }
 proptest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

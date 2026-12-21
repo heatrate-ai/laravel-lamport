@@ -30,6 +30,8 @@ database-postgres = [
     "dep:url",
     "dep:webpki-roots",
 ]
+## Personal tags, for this crate's own tests: the engines match them whenever `lamport_core` has them.
+personal-tags = ["lamport_core/personal-tags"]
 ## Failpoints in the durable worker, for Lamport's own crash tests.
 failure_injection = ["dep:fail", "fail/failpoints"]
 ## The OpenTelemetry traces of commands, events, and processors.
@@ -58,7 +60,7 @@ webpki-roots = { workspace = true, optional = true }
 [dev-dependencies]
 criterion.workspace = true
 # The doc tests and benchmarks run against the facade, as applications write them (`scripts/rustdoc`).
-lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres"] }
+lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres", "personal-tags"] }
 laravel = { workspace = true, features = ["database-postgres"] }
 # Certificates for the tests of the listening connection's TLS.
 rcgen.workspace = true

@@ -180,6 +180,10 @@ fn encode_criterion(criterion: &Criterion) -> Vec<u8> {
     }
     count(&mut bytes, tags.len());
     for tag in tags {
+        // No key holds a control character, so this field never reads as an ordinary tag's key.
+        if tag.is_personal() {
+            field(&mut bytes, b"\0");
+        }
         field(&mut bytes, tag.key.as_str().as_bytes());
         field(&mut bytes, tag.value.as_str().as_bytes());
     }

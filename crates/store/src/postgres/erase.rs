@@ -96,14 +96,25 @@ impl Erasing<'_> {
     /// Clears the fields of the subject's rows that still have them, records the erasure if
     /// there were any, and returns how many.
     ///
+    /// Beside the events, the same statement deletes the subject's personal tags: an append
+    /// writes both at once, so one snapshot sees both or neither, and never frees a value that is
+    /// still stored.
+    ///
     /// # Errors
     ///
     /// Returns [`lamport_core::Error::Storage`] if the database fails.
     async fn clear(&self, tx: &mut Transaction<'_>) -> Result<u64> {
         let mut clear = Statement::default();
         let subject = self.subject(&mut clear);
+        let untag = match self.tables.personal_apart() {
+            Some(_) => String::new(),
+            None => format!(
+                r#"WITH t AS (DELETE FROM "{}" WHERE {subject}) "#,
+                self.tables.personal_tags
+            ),
+        };
         clear.sql = format!(
-            r#"UPDATE "{}" SET fields = NULL WHERE {subject} AND fields IS NOT NULL"#,
+            r#"{untag}UPDATE "{}" SET fields = NULL WHERE {subject} AND fields IS NOT NULL"#,
             self.tables.personal
         );
         let erased = clear.within(tx).statement().await.map_err(storage)?.rows_affected();

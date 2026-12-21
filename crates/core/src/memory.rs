@@ -14,7 +14,7 @@ use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
 use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, Tag, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
-use crate::personal::{PersonalEntry, merge};
+use crate::personal::{PersonalEntry, PersonalTag, merge};
 use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
 use crate::{Result, internal_err};
 
@@ -38,6 +38,8 @@ struct Context {
     snapshots: HashMap<SnapshotKey, (StoredSnapshot, SystemTime)>,
     /// The events with personal data, by index, apart; their stored payload has it merged back.
     personal: HashMap<usize, Split>,
+    /// The personal tags of the events with any, by index, until their subject is erased.
+    personal_tags: HashMap<usize, Vec<PersonalTag>>,
 }
 
 /// An event's or a command's payload without its personal data, and that data: each subject's,
@@ -100,16 +102,20 @@ impl Context {
         let start = usize::try_from(from.value()).unwrap_or(usize::MAX);
         self.events
             .iter()
+            .enumerate()
             .skip(start)
-            .filter(|event| {
-                everything
-                    || criteria
-                        .iter()
-                        .any(|criterion| criterion.matches(&event.name, &event.tags))
-            })
+            .filter(|&(index, event)| everything || self.matches(criteria, index, event))
             .take(limit.unwrap_or(usize::MAX))
-            .cloned()
+            .map(|(_, event)| event.clone())
             .collect()
+    }
+
+    /// Returns whether one of `criteria` selects `event`, the one at `index`.
+    fn matches(&self, criteria: &[Criterion], index: usize, event: &StoredEvent) -> bool {
+        let personal = self.personal_tags.get(&index).map_or(&[][..], Vec::as_slice);
+        criteria
+            .iter()
+            .any(|criterion| criterion.__matches(&event.name, &event.tags, personal))
     }
 
     fn head(&self) -> Position {
@@ -482,13 +488,9 @@ impl MemoryEngine {
             stored
                 .events
                 .iter()
+                .enumerate()
                 .skip(usize::try_from(condition.marker.value()).unwrap_or(usize::MAX))
-                .any(|event| {
-                    condition
-                        .criteria
-                        .iter()
-                        .any(|criterion| criterion.matches(&event.name, &event.tags))
-                })
+                .any(|(index, event)| stored.matches(&condition.criteria, index, event))
         });
         let decision = decide(head, earlier, violated, append, limits)?;
         if let Decision::Accept(appended) = decision {
@@ -501,6 +503,11 @@ impl MemoryEngine {
                     stored.personal.insert(stored.events.len(), split);
                     merged
                 };
+                if !event.personal_tags.is_empty() {
+                    stored
+                        .personal_tags
+                        .insert(stored.events.len(), event.personal_tags.clone());
+                }
                 stored.events.push(StoredEvent {
                     position: Position::new(position),
                     name: event.name.clone(),
@@ -535,6 +542,10 @@ impl MemoryEngine {
             .map(|(name, inbox)| (name.clone(), inbox.erase(subject)))
             .collect();
         for (name, context) in contexts.iter_mut() {
+            context.personal_tags.retain(|_, tags| {
+                tags.retain(|tag| tag.subject != *subject);
+                !tags.is_empty()
+            });
             let mut events = 0;
             for (&index, split) in &mut context.personal {
                 if !split.erase(subject) {
@@ -651,6 +662,7 @@ mod tests {
             tags: vec![Tag::new("course", course).unwrap()],
             payload: Payload::from_json("{}").unwrap(),
             personal: Vec::new(),
+            personal_tags: Vec::new(),
         }
     }
 

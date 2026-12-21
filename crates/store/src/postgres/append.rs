@@ -12,14 +12,14 @@ use std::fmt::Write as _;
 
 use lamport_core::{
     Actor, Append, AppendId, Appended, CommandId, Condition, ContextName, CorrelationId, Criterion, Decision, Earlier,
-    Error, Limits, Metadata, NewEvent, Position, Result, Tag, TraceParent, decide,
+    Error, Limits, Metadata, NewEvent, PersonalTag, Position, Result, Tag, TraceParent, decide,
 };
 use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
 
 use super::listen::Channel;
 use super::personal::{self, COLUMNS, fetch_apart, reference, same_personal, write_apart};
-use super::read::{matches, personal_of};
+use super::read::{check_personal_tags, matches, named, personal_of};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -53,6 +53,9 @@ pub(crate) async fn append(
     limits: Limits,
     notify: Option<&ContextName>,
 ) -> Result<Appended> {
+    let tags = append.events.iter().flat_map(|event| &event.personal_tags);
+    let criteria = append.condition.iter().flat_map(|condition| named(&condition.criteria));
+    check_personal_tags(tables, tags.map(|personal| &personal.tag).chain(criteria))?;
     let references = references(append);
     let data = append
         .events
@@ -325,6 +328,8 @@ fn write(
         );
     }
 
+    sql.push_str(&personal_tags(&mut statement, tables, append, &positions));
+
     if let Some(id) = &append.id {
         let actor = statement.optional_text(append.metadata.actor.as_ref().map(Actor::as_str));
         let id = statement.text(id.as_str());
@@ -350,6 +355,33 @@ fn write(
     }
     statement.sql = sql;
     Ok(statement)
+}
+
+/// Returns the part of the append's statement that inserts its events' personal tags, each under
+/// its event's placeholder in `positions`, or nothing without any.
+fn personal_tags(statement: &mut Statement, tables: &ContextTables, append: &Append, positions: &[String]) -> String {
+    let mut rows = Vec::new();
+    for (event, position) in append.events.iter().zip(positions) {
+        for PersonalTag { tag, subject } in &event.personal_tags {
+            let [key, value, subject_key, subject_value] = [
+                tag.key.as_str(),
+                tag.value.as_str(),
+                subject.key.as_str(),
+                subject.value.as_str(),
+            ]
+            .map(|text| statement.text(text));
+            rows.push(format!("({key}, {value}, {position}, {subject_key}, {subject_value})"));
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    // An event may carry a tag twice; its row is stored once.
+    format!(
+        r#", pt AS (INSERT INTO "{}" (key, value, position, subject_key, subject_value) VALUES {} ON CONFLICT DO NOTHING)"#,
+        tables.personal_tags,
+        rows.join(", ")
+    )
 }
 
 /// Binds `metadata` and returns its placeholders, in the order of the events table's columns.
@@ -460,6 +492,7 @@ mod tests {
                 .collect(),
             payload: Payload::from_json(payload).unwrap(),
             personal: Vec::new(),
+            personal_tags: Vec::new(),
         }
     }
 

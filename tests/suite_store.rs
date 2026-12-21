@@ -19,6 +19,7 @@ mod notify;
 mod payloads;
 mod personal_apart;
 mod personal_data;
+mod personal_tags;
 mod receipts;
 mod recorded_at;
 mod snapshots;

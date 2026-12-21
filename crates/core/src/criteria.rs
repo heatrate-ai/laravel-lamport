@@ -1,6 +1,7 @@
 //! Criteria that select events by name and tags, and the conditions appends carry.
 
 use crate::names::{EventName, Position, Tag};
+use crate::personal::PersonalTag;
 
 /// Selects the events that carry all of `tags` and, if `names` is not empty, one of `names`.
 ///
@@ -15,10 +16,24 @@ pub struct Criterion {
 }
 
 impl Criterion {
-    /// Returns whether an event named `name` and tagged `tags` is selected by this criterion.
+    /// Returns whether an event named `name` and tagged `tags`, without personal tags, is selected
+    /// by this criterion.
     #[must_use]
     pub fn matches(&self, name: &EventName, tags: &[Tag]) -> bool {
-        (self.names.is_empty() || self.names.contains(name)) && self.tags.iter().all(|tag| tags.contains(tag))
+        self.__matches(name, tags, &[])
+    }
+
+    /// Returns whether an event named `name`, tagged `tags` and `personal`, is selected by this
+    /// criterion. A personal tag and an ordinary one are never equal, so each is found among its
+    /// own.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __matches(&self, name: &EventName, tags: &[Tag], personal: &[PersonalTag]) -> bool {
+        (self.names.is_empty() || self.names.contains(name))
+            && self
+                .tags
+                .iter()
+                .all(|tag| tags.contains(tag) || personal.iter().any(|personal| personal.tag == *tag))
     }
 
     /// Returns whether `criteria` select every event: there are none, or one asks for nothing.

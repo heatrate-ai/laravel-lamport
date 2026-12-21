@@ -1,0 +1,5 @@
+error: a personal tag's field is personal data already: remove its `#[personal]`
+ --> tests/ui/derive/personal_tag_and_personal.rs:5:11
+  |
+5 |     #[tag(personal, subject = "student")]
+  |           ^^^^^^^^

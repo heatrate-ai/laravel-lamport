@@ -248,7 +248,7 @@ fn selects(criteria: &[Criterion], event: &NewEvent) -> bool {
     Criterion::select_everything(criteria)
         || criteria
             .iter()
-            .any(|criterion| criterion.matches(&event.name, &event.tags))
+            .any(|criterion| criterion.__matches(&event.name, &event.tags, &event.personal_tags))
 }
 
 fn describe_parts(name: &impl std::fmt::Display, tags: &[lamport_core::Tag]) -> String {

@@ -120,6 +120,9 @@ pub struct ContextConfig {
     pub events_table: String,
     /// The table of each event's tags.
     pub tags_table: String,
+    /// The table of each event's personal tags, on [`connection`](Self::connection) whatever the
+    /// [`personal_connection`](Self::personal_connection).
+    pub personal_tags_table: String,
     /// The table of append receipts.
     pub append_receipts_table: String,
     /// The table holding the context's head.
@@ -151,6 +154,7 @@ impl fmt::Debug for ContextConfig {
             .field("listen_url", &self.listen_url.as_ref().map(|_| "<set>"))
             .field("events_table", &self.events_table)
             .field("tags_table", &self.tags_table)
+            .field("personal_tags_table", &self.personal_tags_table)
             .field("append_receipts_table", &self.append_receipts_table)
             .field("head_table", &self.head_table)
             .field("commands_table", &self.commands_table)
@@ -178,6 +182,7 @@ impl ContextConfig {
             listen_url: env.get(&format!("{prefix}LISTEN_URL")),
             events_table: table("EVENTS_TABLE", "events"),
             tags_table: table("TAGS_TABLE", "tags"),
+            personal_tags_table: table("PERSONAL_TAGS_TABLE", "personal_tags"),
             append_receipts_table: table("APPEND_RECEIPTS_TABLE", "append_receipts"),
             head_table: table("HEAD_TABLE", "head"),
             commands_table: table("COMMANDS_TABLE", "commands"),
@@ -197,12 +202,12 @@ impl ContextConfig {
 /// [`Lamport::from_env`] reads it, and the fields are public, so an application may change any
 /// of them in code. Each context's settings come from variables named after it: the default
 /// context reads `LAMPORT_CONNECTION`, `LAMPORT_EVENTS_TABLE`, `LAMPORT_TAGS_TABLE`,
-/// `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`, `LAMPORT_COMMANDS_TABLE`,
-/// `LAMPORT_DEAD_LETTERS_TABLE`, `LAMPORT_CHECKPOINTS_TABLE`, `LAMPORT_PARKED_TABLE`,
-/// `LAMPORT_SNAPSHOTS_TABLE`, `LAMPORT_PERSONAL_TABLE`, `LAMPORT_ERASURES_TABLE`, and
-/// `LAMPORT_PERSONAL_CONNECTION`; a declared
-/// context reads the same names with its own name after `LAMPORT_`, in uppercase with each
-/// character other than a letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
+/// `LAMPORT_PERSONAL_TAGS_TABLE`, `LAMPORT_APPEND_RECEIPTS_TABLE`, `LAMPORT_HEAD_TABLE`,
+/// `LAMPORT_COMMANDS_TABLE`, `LAMPORT_DEAD_LETTERS_TABLE`, `LAMPORT_CHECKPOINTS_TABLE`,
+/// `LAMPORT_PARKED_TABLE`, `LAMPORT_SNAPSHOTS_TABLE`, `LAMPORT_PERSONAL_TABLE`,
+/// `LAMPORT_ERASURES_TABLE`, and `LAMPORT_PERSONAL_CONNECTION`; a declared context reads the
+/// same names with its own name after `LAMPORT_`, in uppercase with each character other than a
+/// letter or digit as `_` (`LAMPORT_EU_SHOP_EVENTS_TABLE` for `eu-shop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lamport {
     /// The engine that keeps the events (`LAMPORT_STORE`, by default `postgres`).

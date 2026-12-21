@@ -85,6 +85,10 @@ pub struct ContextTables {
     pub events: TableName,
     /// Each event's tags, one row per tag, which criteria are answered from.
     pub tags: TableName,
+    /// Each event's personal tags, one row per tag and subject, which criteria naming one are
+    /// answered from. Erasing a subject deletes its rows. It is always on
+    /// [`connection`](Self::connection), and stays empty without the feature `personal-tags`.
+    pub personal_tags: TableName,
     /// The receipts of appends made under an identifier, one row per actor and identifier.
     pub append_receipts: TableName,
     /// One row: the position the next event gets, locked by each append.
@@ -118,7 +122,8 @@ pub struct ContextTables {
 
 impl ContextTables {
     /// Returns the default tables of `context`, on the default connection: `<context>_events`,
-    /// `<context>_tags`, `<context>_append_receipts`, `<context>_head`, `<context>_commands`,
+    /// `<context>_tags`, `<context>_personal_tags`, `<context>_append_receipts`, `<context>_head`,
+    /// `<context>_commands`,
     /// `<context>_dead_letters`, `<context>_checkpoints`, `<context>_parked`,
     /// `<context>_snapshots`, `<context>_personal`, and `<context>_erasures`.
     ///
@@ -132,7 +137,9 @@ impl ContextTables {
             connection: None,
             events: table("events")?,
             tags: table("tags")?,
+            // The longest suffix first, so a name too long is refused with the length it needs.
             append_receipts: table("append_receipts")?,
+            personal_tags: table("personal_tags")?,
             head: table("head")?,
             commands: table("commands")?,
             dead_letters: table("dead_letters")?,
@@ -182,10 +189,11 @@ impl ContextTables {
     }
 
     /// Returns the tables that are always on the events' connection, events first.
-    fn events_tables(&self) -> [&TableName; 9] {
+    fn events_tables(&self) -> [&TableName; 10] {
         [
             &self.events,
             &self.tags,
+            &self.personal_tags,
             &self.append_receipts,
             &self.head,
             &self.commands,
@@ -289,6 +297,7 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
     ];
     for statement in statements
         .into_iter()
+        .chain(personal_tags_table(&tables.personal_tags))
         .chain(inbox_tables(&tables.commands, &tables.dead_letters))
         .chain(processor_tables(&tables.checkpoints, &tables.parked))
         .chain(snapshot_tables(&tables.snapshots))
@@ -307,6 +316,26 @@ fn beside_the_events(tables: &ContextTables) -> impl Iterator<Item = String> {
         .then(|| personal_tables(&tables.personal, &tables.erasures))
         .into_iter()
         .flatten()
+}
+
+/// Returns the statements that create the table of events' personal tags.
+fn personal_tags_table(personal_tags: &TableName) -> [String; 2] {
+    [
+        // The subject is part of the key, so a value two subjects of one event share stays until
+        // both are erased.
+        format!(
+            r#"CREATE TABLE "{personal_tags}" (
+                key text NOT NULL,
+                value text NOT NULL,
+                position bigint NOT NULL,
+                subject_key text NOT NULL,
+                subject_value text NOT NULL,
+                PRIMARY KEY (key, value, position, subject_key, subject_value)
+            )"#
+        ),
+        // What erasing a subject finds its rows by.
+        format!(r#"CREATE INDEX ON "{personal_tags}" (subject_key, subject_value)"#),
+    ]
 }
 
 /// Returns the statements that create the tables of a context's event processors.

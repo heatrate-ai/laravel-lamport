@@ -7,7 +7,7 @@ use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use crate::event::{Event, Payload, category};
+use crate::event::{Event, NewEvent, Payload, category};
 use crate::fields::Writer;
 use crate::names::{Tag, TagKey};
 use crate::{Error, Result, internal_err};
@@ -121,6 +121,51 @@ pub struct PersonalEntry {
     pub subject: Tag,
     /// The fields, as a JSON object, one key per field.
     pub fields: Payload,
+}
+
+/// A tag of an event whose value is personal data, with the person it belongs to.
+///
+/// An event returns them from [`Event::personal_tags`](crate::Event::personal_tags). They are kept
+/// apart from the event, criteria select it by them, and erasing the subject deletes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalTag {
+    /// The tag, from `Tag::personal`, which the feature `personal-tags` adds.
+    pub tag: Tag,
+    /// The tag of the person the value belongs to, such as `student=42`: the subject of one of
+    /// the event's personal fields.
+    pub subject: Tag,
+}
+
+/// Checks that `event` keeps its personal tags where erasing finds them: apart from its other
+/// tags, each with a subject it has personal data of.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] naming the first tag out of place by its key, never its value.
+pub(crate) fn check_tags(event: &NewEvent) -> Result<()> {
+    let name = &event.name;
+    if let Some(tag) = event.tags.iter().find(|tag| tag.is_personal()) {
+        return Err(Error::Invalid(format!(
+            "the event `{name}` has the personal tag `{}` among its tags; return it from `personal_tags`",
+            tag.key
+        )));
+    }
+    for PersonalTag { tag, subject } in &event.personal_tags {
+        if !tag.is_personal() {
+            return Err(Error::Invalid(format!(
+                "the event `{name}` has the ordinary tag `{}` among its personal tags; make it with `Tag::personal`",
+                tag.key
+            )));
+        }
+        if !event.personal.iter().any(|entry| entry.subject == *subject) {
+            return Err(Error::Invalid(format!(
+                "the subject `{}` of the personal tag `{}` of `{name}` has no personal data in the event, so \
+                 erasing it would leave the tag",
+                subject.key, tag.key
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Returns `payload`, a payload of the event `name`, without its personal `fields`, and those
@@ -365,7 +410,6 @@ impl Event for PersonalDataErased {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NewEvent;
     use crate::fields::Reader;
 
     /// An event written by hand as `#[derive(Event)]` writes one with a personal field.

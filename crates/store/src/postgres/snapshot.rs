@@ -7,7 +7,7 @@ use laravel::db::FromRow;
 use laravel::time::Timestamp;
 
 use super::personal::fetch_apart;
-use super::read::{Row, personal_of, selected, selection};
+use super::read::{Row, check_personal_tags, named, personal_of, selected, selection};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
@@ -67,6 +67,7 @@ pub(crate) async fn read_from_snapshot(
     criteria: &[Criterion],
     key: &SnapshotKey,
 ) -> Result<FromSnapshot> {
+    check_personal_tags(tables, named(criteria))?;
     let mut read = Statement::default();
     let key = read.text(key.to_string());
     let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", None);
@@ -147,7 +148,7 @@ pub(crate) async fn write_snapshot(
 }
 
 /// Returns criteria as a snapshot keeps them: `[{"names": [..], "tags": [[key, value], ..]}, ..]`,
-/// tags as the events table keeps them.
+/// tags as the events table keeps them, but a personal tag without its value: `[key, null]`.
 ///
 /// # Errors
 ///
@@ -157,10 +158,15 @@ fn criteria_json(criteria: &[Criterion]) -> Result<String> {
         .iter()
         .map(|criterion| {
             let names: Vec<&str> = criterion.names.iter().map(EventName::as_str).collect();
-            let tags: Vec<[&str; 2]> = criterion
+            let tags: Vec<[Option<&str>; 2]> = criterion
                 .tags
                 .iter()
-                .map(|tag| [tag.key.as_str(), tag.value.as_str()])
+                .map(|tag| {
+                    [
+                        Some(tag.key.as_str()),
+                        (!tag.is_personal()).then_some(tag.value.as_str()),
+                    ]
+                })
                 .collect();
             serde_json::json!({ "names": names, "tags": tags })
         })

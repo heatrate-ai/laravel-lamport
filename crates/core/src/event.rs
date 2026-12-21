@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use crate::metadata::Metadata;
 use crate::names::{EventName, Position, Tag, TagKey};
-use crate::personal::{PersonalEntry, PersonalField, split};
+use crate::personal::{PersonalEntry, PersonalField, PersonalTag, split};
 use crate::{Error, Result};
 
 /// An event type of the application, stored as JSON under its name with its tags.
@@ -61,6 +61,20 @@ pub trait Event: Sized {
     ///
     /// Returns [`Error::Invalid`] if a tag breaks the rule for names.
     fn tags(&self) -> Result<Vec<Tag>>;
+
+    /// Returns the event's tags whose values are personal data, each with its subject; none by
+    /// default.
+    ///
+    /// Each is a `Tag::personal`, which the feature `personal-tags` adds, and its subject is that of
+    /// one of the event's [`PERSONAL`](Event::PERSONAL) fields. `#[derive(Event)]` returns the
+    /// fields marked `#[tag(personal, subject = "...")]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a tag breaks the rule for names, without quoting its value.
+    fn personal_tags(&self) -> Result<Vec<PersonalTag>> {
+        Ok(Vec::new())
+    }
 
     /// Returns the event's payload: the JSON the store keeps for it.
     ///
@@ -149,11 +163,15 @@ pub struct NewEvent {
     pub payload: Payload,
     /// The event's personal fields, one entry per subject, kept apart from the event.
     pub personal: Vec<PersonalEntry>,
+    /// The event's tags whose values are personal data, kept apart from the event and its other
+    /// tags. Each one's subject has an entry in [`personal`](Self::personal).
+    pub personal_tags: Vec<PersonalTag>,
 }
 
 impl NewEvent {
-    /// Returns `event` as the store keeps it: its name, its tags, its JSON payload, and its
-    /// [personal fields](Event::PERSONAL) taken out of the payload.
+    /// Returns `event` as the store keeps it: its name, its tags, its JSON payload, its
+    /// [personal fields](Event::PERSONAL) taken out of the payload, and its
+    /// [personal tags](Event::personal_tags).
     ///
     /// # Errors
     ///
@@ -174,6 +192,7 @@ impl NewEvent {
             tags,
             payload,
             personal,
+            personal_tags: event.personal_tags()?,
         })
     }
 }

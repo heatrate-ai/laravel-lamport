@@ -28,7 +28,7 @@ pub struct Limits {
     /// 65,536. The logged context values kept with a durable command have the same limit, apart
     /// from its payload.
     pub max_payload_bytes: usize,
-    /// The most tags one event carries; by default 32.
+    /// The most tags one event carries, personal tags included; by default 32.
     pub max_tags: usize,
 }
 
@@ -54,6 +54,7 @@ impl Limits {
             tags,
             payload,
             personal,
+            personal_tags,
         } in events
         {
             let bytes =
@@ -64,10 +65,10 @@ impl Limits {
                     self.max_payload_bytes
                 )));
             }
-            if tags.len() > self.max_tags {
+            let tags = tags.len() + personal_tags.len();
+            if tags > self.max_tags {
                 return Err(Error::Invalid(format!(
-                    "the event `{name}` has {} tags, over the limit of {}",
-                    tags.len(),
+                    "the event `{name}` has {tags} tags, over the limit of {}",
                     self.max_tags
                 )));
             }
@@ -117,6 +118,7 @@ mod tests {
                 subject: Tag::new("student", "42").unwrap(),
                 fields: Payload::from_json(r#"{"email":"ada@example.com"}"#).unwrap(),
             }],
+            personal_tags: Vec::new(),
         };
         let limits = Limits {
             max_payload_bytes: 30,

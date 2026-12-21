@@ -1,0 +1,5 @@
+error: the subject `learner` is not one of the event's tags; a subject is the key of a `#[tag]` field
+ --> tests/ui/derive/personal_tag_unknown_subject.rs:5:31
+  |
+5 |     #[tag(personal, subject = "learner")]
+  |                               ^^^^^^^^^

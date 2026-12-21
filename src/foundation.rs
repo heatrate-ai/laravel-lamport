@@ -292,6 +292,7 @@ mod postgres {
             connection: context.connection.clone(),
             events: TableName::new(context.events_table.as_str())?,
             tags: TableName::new(context.tags_table.as_str())?,
+            personal_tags: TableName::new(context.personal_tags_table.as_str())?,
             append_receipts: TableName::new(context.append_receipts_table.as_str())?,
             head: TableName::new(context.head_table.as_str())?,
             commands: TableName::new(context.commands_table.as_str())?,

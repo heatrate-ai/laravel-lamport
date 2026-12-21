@@ -91,6 +91,7 @@ pub(crate) async fn read(
     from: Position,
     limit: Option<usize>,
 ) -> Result<Selection> {
+    check_personal_tags(tables, named(criteria))?;
     let mut rows = statement(tables, criteria, from, limit)
         .on(&connection(tables)?)
         .select_as::<Row>()
@@ -187,11 +188,38 @@ pub(crate) async fn at(tables: &ContextTables, positions: &[Position]) -> Result
     Ok(selection(rows)?.events)
 }
 
+/// Returns every tag `criteria` name.
+pub(super) fn named(criteria: &[Criterion]) -> impl Iterator<Item = &Tag> {
+    criteria.iter().flat_map(|criterion| &criterion.tags)
+}
+
+/// Checks that no personal tag is among `tags` in a context that keeps its personal data on
+/// another connection, where an append could not write it, or check it, in its transaction.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] naming the first personal tag by its key.
+pub(super) fn check_personal_tags<'a>(tables: &ContextTables, mut tags: impl Iterator<Item = &'a Tag>) -> Result<()> {
+    if tables.personal_apart().is_none() {
+        return Ok(());
+    }
+    match tags.find(|tag| tag.is_personal()) {
+        None => Ok(()),
+        Some(tag) => Err(Error::Invalid(format!(
+            "the personal tag `{}` needs the context's personal data on the context's own connection, so an \
+             append can check it: remove the context's PERSONAL_CONNECTION, or use another context",
+            tag.key
+        ))),
+    }
+}
+
 /// Returns a parenthesized subquery of the positions from `from` on that `criterion` selects,
 /// in position order and at most `limit` of them; `from` and `limit` are placeholders.
 ///
 /// It starts from an index that holds the matches in position order: the tags of the
-/// criterion's first tag, or the events of its names. The criterion must ask for something.
+/// criterion's first tag, or the events of its names. A personal tag is looked up in the table
+/// of personal tags, which no other criterion reads; it holds a row per subject, hence the
+/// `DISTINCT`. The criterion must ask for something.
 pub(super) fn matches(
     statement: &mut Statement,
     tables: &ContextTables,
@@ -199,17 +227,27 @@ pub(super) fn matches(
     from: &str,
     limit: Option<&str>,
 ) -> String {
-    let (events, tags) = (&tables.events, &tables.tags);
+    let events = &tables.events;
+    let table = |tag: &Tag| {
+        if tag.is_personal() {
+            &tables.personal_tags
+        } else {
+            &tables.tags
+        }
+    };
     let (mut sql, alias) = if let Some((first, others)) = criterion.tags.split_first() {
         let (key, value) = (statement.text(first.key.as_str()), statement.text(first.value.as_str()));
+        let distinct = if first.is_personal() { "DISTINCT " } else { "" };
         let mut sql = format!(
-            r#"(SELECT t.position FROM "{tags}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#
+            r#"(SELECT {distinct}t.position FROM "{}" t WHERE t.key = {key} AND t.value = {value} AND t.position >= {from}"#,
+            table(first)
         );
         for tag in others {
             let (key, value) = (statement.text(tag.key.as_str()), statement.text(tag.value.as_str()));
             let _ = write!(
                 sql,
-                r#" AND EXISTS (SELECT 1 FROM "{tags}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#
+                r#" AND EXISTS (SELECT 1 FROM "{}" o WHERE o.position = t.position AND o.key = {key} AND o.value = {value})"#,
+                table(tag)
             );
         }
         if !criterion.names.is_empty() {
@@ -423,6 +461,37 @@ mod tests {
                 text("CourseDefined"),
                 text("StudentSubscribed"),
             ]
+        );
+    }
+
+    /// The other tests here give the whole SQL of ordinary criteria, which names no such table.
+    #[test]
+    #[cfg(feature = "personal-tags")]
+    fn a_personal_tag_is_looked_up_among_the_personal_tags_and_each_position_found_once() {
+        let mut first = criterion(&[], &[("course", "c1")]);
+        first.tags.insert(0, Tag::personal("email", "ada@example.com").unwrap());
+        let mut last = criterion(&[], &[("course", "c1")]);
+        last.tags.push(Tag::personal("email", "ada@example.com").unwrap());
+        let sql = |criterion| {
+            let sql = statement(&tables(), &[criterion], Position::ZERO, None).sql;
+            sql.split("FROM (")
+                .nth(1)
+                .unwrap()
+                .split(") u ORDER")
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+
+        assert_eq!(
+            sql(first),
+            "(SELECT DISTINCT t.position FROM \"billing_personal_tags\" t WHERE t.key = $2::text AND t.value = $3::text AND t.position >= $1::bigint \
+             AND EXISTS (SELECT 1 FROM \"billing_tags\" o WHERE o.position = t.position AND o.key = $4::text AND o.value = $5::text))"
+        );
+        assert_eq!(
+            sql(last),
+            "(SELECT t.position FROM \"billing_tags\" t WHERE t.key = $2::text AND t.value = $3::text AND t.position >= $1::bigint \
+             AND EXISTS (SELECT 1 FROM \"billing_personal_tags\" o WHERE o.position = t.position AND o.key = $4::text AND o.value = $5::text))"
         );
     }
 

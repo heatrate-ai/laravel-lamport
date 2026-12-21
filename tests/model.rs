@@ -123,6 +123,7 @@ mod slow {
                             .collect(),
                         payload: Payload::from_json(PAYLOADS[*payload]).unwrap(),
                         personal: Vec::new(),
+                        personal_tags: Vec::new(),
                     })
                     .collect(),
                 condition,
