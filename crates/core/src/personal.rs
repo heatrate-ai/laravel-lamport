@@ -7,7 +7,7 @@ use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use crate::event::{Payload, category};
+use crate::event::{Event, Payload, category};
 use crate::fields::Writer;
 use crate::names::{Tag, TagKey};
 use crate::{Error, Result, internal_err};
@@ -306,11 +306,67 @@ impl<T: Serialize + DeserializeOwned> PersonalValue for Personal<T> {
     }
 }
 
+/// Recorded in each context that held a subject's personal data, when that data is erased.
+///
+/// It is tagged with the subject, so a processor selecting the subject's events sees it, and can
+/// delete the copies of the subject's personal data its read model holds. Its payload holds the
+/// subject too, an identifier as every tag value is.
+///
+/// # Examples
+///
+/// ```
+/// use lamport::{Event, NewEvent, PersonalDataErased, Tag};
+///
+/// let erased = PersonalDataErased { subject: Tag::new("student", "42")? };
+/// let event = NewEvent::from_event(&erased)?;
+///
+/// assert_eq!(event.tags, [Tag::new("student", "42")?]);
+/// assert_eq!(PersonalDataErased::decode(&event.payload)?, erased);
+/// # Ok::<(), lamport::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalDataErased {
+    /// The erased subject.
+    pub subject: Tag,
+}
+
+impl Event for PersonalDataErased {
+    const NAME: &'static str = "lamport.PersonalDataErased";
+
+    fn tags(&self) -> Result<Vec<Tag>> {
+        Ok(vec![self.subject.clone()])
+    }
+
+    fn encode(&self) -> Result<Payload> {
+        let subject = [self.subject.key.as_str(), self.subject.value.as_str()];
+        let json = serde_json::to_string(&serde_json::json!({ "subject": subject }))
+            .map_err(|error| Error::Invalid(format!("the erasure does not encode: {error}")))?;
+        Payload::from_json(json)
+    }
+
+    fn decode(payload: &Payload) -> Result<Self> {
+        let invalid = |problem: &str| {
+            Error::Invalid(format!(
+                "the payload of `{}` must be {{\"subject\": [key, value]}}: {problem}",
+                Self::NAME
+            ))
+        };
+        // The error names the kind of problem only: its message can quote the payload.
+        let mut stored: std::collections::HashMap<String, (String, String)> =
+            serde_json::from_str(payload.as_json())
+                .map_err(|error| invalid(&format!("{:?} error", error.classify())))?;
+        let (key, value) = stored.remove("subject").ok_or_else(|| invalid("no subject"))?;
+        Ok(Self {
+            subject: Tag::new(key, value)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NewEvent;
     use crate::fields::Reader;
-    use crate::{Event, NewEvent};
 
     /// An event written by hand as `#[derive(Event)]` writes one with a personal field.
     #[derive(Debug, Clone, PartialEq)]

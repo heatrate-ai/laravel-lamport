@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use lamport::{
-    Append, AppendId, ContextName, Error, NewEvent, Personal, Position, ProcessorName, Snapshots, Store, StoredEvent,
+    Append, AppendId, CommandName, ContextName, Error, Event, Metadata, NewEvent, NewSnapshot, Personal,
+    PersonalDataErased, Position, ProcessorName, Snapshots, Store, StoredEvent, Tag,
 };
 
 use crate::support::{event, tagged};
@@ -135,6 +136,145 @@ async fn a_repeated_append_must_repeat_its_personal_data(store: Store) {
     );
 }
 
+/// Returns the subject `student=<name>`.
+fn student(name: &str) -> Tag {
+    Tag::new("student", name).unwrap()
+}
+
+/// Returns Ada's registration once her data was erased.
+fn ada_erased() -> StudentRegistered {
+    StudentRegistered {
+        email: Personal::Erased,
+        ..registered("ada", "ada@example.com")
+    }
+}
+
+/// Returns the events `store`'s processor `Roster` applies in `context`, in one batch.
+async fn processed(store: &Store, context: &ContextName) -> Vec<StoredEvent> {
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let batch = store
+        .process(context, &ProcessorName::new("Roster").unwrap(), &[], 10, None, {
+            let applied = Arc::clone(&applied);
+            async move |events: &[&StoredEvent]| {
+                applied
+                    .lock()
+                    .unwrap()
+                    .extend(events.iter().map(|&event| event.clone()));
+                Ok::<_, String>(())
+            }
+        })
+        .await;
+    assert_eq!(batch.map(|_| ()), Ok(()));
+    applied.lock().unwrap().clone()
+}
+
+/// Returns the erasures among `events`, decoded.
+fn erasures(events: &[StoredEvent]) -> Vec<PersonalDataErased> {
+    events
+        .iter()
+        .filter_map(|event| event.decode::<PersonalDataErased>().unwrap())
+        .collect()
+}
+
+/// Writes a snapshot of the course `c1` in `context`, at its head.
+async fn snapshot_of_c1(store: &Store, context: &ContextName) -> lamport::SnapshotKey {
+    let criteria = vec![tagged(&[("course", "c1")])];
+    let key = Snapshots::<u32>::version(1).key(context, "Enroll", &criteria);
+    let head = store.read(context, &[], Position::new(0), None).await.unwrap().head;
+    let snapshot = NewSnapshot {
+        key,
+        command: CommandName::new("Enroll").unwrap(),
+        version: 1,
+        criteria,
+        head,
+        state: "2".to_owned(),
+    };
+    store.write_snapshot(context, &snapshot).await.unwrap();
+    key
+}
+
+async fn an_erased_subjects_fields_read_as_erased_everywhere(store: Store) {
+    let context = ContextName::default();
+    ada_and_bob(&store, &context).await;
+    let criteria = [tagged(&[("course", "c1")])];
+    let key = Snapshots::<u32>::version(1).key(&context, "Enroll", &criteria);
+
+    let erased = store.erase(&student("ada"), &Metadata::default()).await;
+
+    let read = store.read(&context, &criteria, Position::new(0), None).await.unwrap();
+    let from_snapshot = store.read_from_snapshot(&context, &criteria, &key).await.unwrap();
+    let processed = processed(&store, &context).await;
+    assert_eq!(erased, Ok(1));
+    let bob = registered("bob", "bob@example.com");
+    assert_eq!(registrations(&read.events), [ada_erased(), bob.clone()]);
+    assert_eq!(
+        registrations(&from_snapshot.selection.events),
+        [ada_erased(), bob.clone()]
+    );
+    assert_eq!(registrations(&processed), [ada_erased(), bob]);
+    assert_eq!(
+        erasures(&processed),
+        [PersonalDataErased {
+            subject: student("ada")
+        }],
+        "a processor sees the erasure"
+    );
+}
+
+async fn a_subjects_tag_still_selects_its_events_and_its_erasure(store: Store) {
+    let context = ContextName::default();
+    ada_and_bob(&store, &context).await;
+
+    store.erase(&student("ada"), &Metadata::default()).await.unwrap();
+
+    let read = store
+        .read(&context, &[tagged(&[("student", "ada")])], Position::new(0), None)
+        .await
+        .unwrap();
+    let names: Vec<&str> = read.events.iter().map(|event| event.name.as_str()).collect();
+    assert_eq!(names, [StudentRegistered::NAME, PersonalDataErased::NAME]);
+}
+
+async fn a_second_erase_changes_nothing(store: Store) {
+    let context = ContextName::default();
+    ada_and_bob(&store, &context).await;
+    let first = store.erase(&student("ada"), &Metadata::default()).await;
+    let head = store.read(&context, &[], Position::new(0), None).await.unwrap().head;
+
+    let second = store.erase(&student("ada"), &Metadata::default()).await;
+
+    let read = store.read(&context, &[], Position::new(0), None).await.unwrap();
+    assert_eq!(first, Ok(1));
+    assert_eq!(second, Ok(0));
+    assert_eq!(read.head, head, "no second erasure is appended");
+    assert_eq!(head, Position::new(4));
+}
+
+async fn erasing_deletes_the_snapshots_of_each_context_that_held_the_subjects_data(store: Store) {
+    let (courses, billing) = (ContextName::default(), ContextName::new("billing").unwrap());
+    ada_and_bob(&store, &courses).await;
+    let defined = Append {
+        events: vec![event("CourseDefined", &[("course", "c1")])],
+        ..Append::default()
+    };
+    store.append(&billing, &defined).await.unwrap();
+    let (held, other) = (
+        snapshot_of_c1(&store, &courses).await,
+        snapshot_of_c1(&store, &billing).await,
+    );
+    let criteria = [tagged(&[("course", "c1")])];
+
+    store.erase(&student("ada"), &Metadata::default()).await.unwrap();
+
+    let held = store.read_from_snapshot(&courses, &criteria, &held).await.unwrap();
+    let other = store.read_from_snapshot(&billing, &criteria, &other).await.unwrap();
+    assert_eq!(
+        held.snapshot, None,
+        "a context that held Ada's data loses its snapshots"
+    );
+    assert_eq!(other.snapshot.map(|snapshot| snapshot.state), Some("2".to_owned()));
+}
+
 macro_rules! on_both_engines {
     ($($name:ident),* $(,)?) => {
         mod memory {
@@ -174,6 +314,10 @@ on_both_engines!(
     a_read_from_a_snapshot_merges_personal_data_back,
     a_processor_reads_personal_data_back,
     a_repeated_append_must_repeat_its_personal_data,
+    an_erased_subjects_fields_read_as_erased_everywhere,
+    a_subjects_tag_still_selects_its_events_and_its_erasure,
+    a_second_erase_changes_nothing,
+    erasing_deletes_the_snapshots_of_each_context_that_held_the_subjects_data,
 );
 
 mod kept {

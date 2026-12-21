@@ -413,11 +413,15 @@ fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
             )"#
         ),
         format!(r#"CREATE INDEX ON "{personal}" (subject_key, subject_value)"#),
+        // One row per subject whose data was erased, with when; `announced_at` stays null until
+        // the erasure's event is appended, so an erase that stopped in between finishes the next
+        // time.
         format!(
             r#"CREATE TABLE "{erasures}" (
                 subject_key text NOT NULL,
                 subject_value text NOT NULL,
                 erased_at timestamptz NOT NULL,
+                announced_at timestamptz,
                 PRIMARY KEY (subject_key, subject_value)
             )"#
         ),

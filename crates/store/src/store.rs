@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime};
 use lamport_core::metrics::{APPEND_DURATION_SECONDS, INBOX_DEPTH, PROCESSOR_LAG_EVENTS, PROCESSOR_PARKED_EVENTS};
 use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Claimed, CommandId, ContextName, Criterion, DeadLetter, Error,
-    Failure, FromSnapshot, Limits, MemoryEngine, NewCommand, NewSnapshot, ParkedFailure, Position, ProcessorName,
-    ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent, Submitted, SubmittedCommand, TagKey, failures,
+    Failure, FromSnapshot, Limits, MemoryEngine, Metadata, NewCommand, NewEvent, NewSnapshot, ParkedFailure,
+    PersonalDataErased, Position, ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey, StoredEvent,
+    Submitted, SubmittedCommand, Tag, TagKey, failures,
 };
 
 #[cfg(feature = "database-postgres")]
@@ -846,6 +847,54 @@ impl Store {
 }
 
 impl Store {
+    /// Erases the personal data of `subject` in every context, and returns how many events'
+    /// data it erased.
+    ///
+    /// Each event keeps its other fields and its tags, so the subject's tag still selects it, and
+    /// its personal fields of that subject read as [`Personal::Erased`](lamport_core::Personal).
+    /// In each context that held some of the subject's data, every snapshot is deleted, since a
+    /// state can hold the data of people its criteria don't name, and
+    /// [`PersonalDataErased`](lamport_core::PersonalDataErased) is appended with `metadata`, so
+    /// processors can delete their copies. Erasing again erases only data written since, and
+    /// appends nothing when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.erase", skip_all, fields(subject = %subject.key))]
+    pub async fn erase(&self, subject: &Tag, metadata: &Metadata) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(engine) => {
+                let mut erased = 0;
+                for (context, events) in engine.erase(subject)? {
+                    let append = Append {
+                        events: vec![NewEvent::from_event(&PersonalDataErased {
+                            subject: subject.clone(),
+                        })?],
+                        metadata: metadata.clone(),
+                        ..Append::default()
+                    };
+                    engine.append(&context, &append, self.limits, (self.clock)())?;
+                    erased += events;
+                }
+                Ok(erased)
+            }
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let mut erased = 0;
+                for (context, tables) in contexts.iter() {
+                    erased += postgres::erase(tables, subject, metadata, self.limits, self.notified(context)).await?;
+                }
+                Ok(erased)
+            }
+        }
+    }
+
     /// Removes, from every context, the personal data written more than `window` ago that no
     /// event refers to, and returns how many rows, one per event and subject.
     ///

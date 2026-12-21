@@ -2,7 +2,8 @@
 //!
 //! For durable commands: `lamport:work`, its tick, and the dead letters' commands
 //! `lamport:dead-letters` and `lamport:retry`. For event processors: their tick, `lamport:replay`,
-//! and the parked events' commands `lamport:parked` and `lamport:retry-parked`.
+//! and the parked events' commands `lamport:parked` and `lamport:retry-parked`. For personal data:
+//! `lamport:erase`.
 #![expect(
     clippy::missing_errors_doc,
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
@@ -172,6 +173,36 @@ async fn retry(
         console.error(format!("The context `{context}` has no dead command {id}."));
         Ok(1)
     }
+}
+
+/// Erase a subject's personal data in every declared context, such as `lamport:erase student 42`.
+///
+/// The events stay, with their tags; the subject's personal fields read as erased from then on.
+/// Each context that held some of the data loses its snapshots and gets a `PersonalDataErased`
+/// event, so processors can delete their copies. Running it again erases only data written
+/// since. It refuses the memory store, which keeps its events in the process that appended them.
+#[command("lamport:erase")]
+async fn erase(
+    /// The key of the subject's tag, such as `student`.
+    key: String,
+    /// The subject's identifier, the value of its tag.
+    value: String,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if on_memory() {
+        return Err(laravel::Error::msg(
+            "`lamport:erase` needs the PostgreSQL store: the memory store keeps its events in the \
+             process that appended them, so call `lamport::erase` there",
+        ));
+    }
+    let subject = lamport_core::Tag::new(key, value)?;
+    let shown = format!("`{}={}`", subject.key, subject.value);
+    match crate::erase(subject).await? {
+        0 => console.line(format!("{shown} has no personal data left to erase.")),
+        1 => console.success(format!("Erased the personal data of {shown} in 1 event.")),
+        events => console.success(format!("Erased the personal data of {shown} in {events} events.")),
+    }
+    Ok(())
 }
 
 /// Empty an event processor's read model and build it again from the first event.

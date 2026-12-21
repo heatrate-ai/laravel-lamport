@@ -5,7 +5,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use crate::Result;
 use crate::checkpoint::{Batch, ProcessorStatus};
 use crate::criteria::Criterion;
 use crate::decide::{Append, Decision, Earlier, decide};
@@ -13,10 +12,11 @@ use crate::event::{Appended, NewEvent, Payload, StoredEvent};
 use crate::inbox::{Claimed, CommandId, DeadLetter, Failure, NewCommand, Submitted, SubmittedCommand};
 use crate::limits::Limits;
 use crate::memory_inbox::Inbox;
-use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, TagKey};
+use crate::names::{Actor, AppendId, ContextName, EventName, Position, ProcessorName, Tag, TagKey};
 use crate::park::{Parked, Parking, Walked, check_tag};
 use crate::personal::{PersonalEntry, merge};
 use crate::snapshot::{FromSnapshot, NewSnapshot, SnapshotKey, StoredSnapshot};
+use crate::{Result, internal_err};
 
 /// The events a read selected, with the head of the context when it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,9 +36,38 @@ struct Context {
     receipts: HashMap<(Option<Actor>, AppendId), Appended>,
     /// Commands' snapshots, by key, with when each was written.
     snapshots: HashMap<SnapshotKey, (StoredSnapshot, SystemTime)>,
-    /// The events with personal data, by index: their payload without it, and the data. Their
-    /// stored payload has it merged back.
-    personal: HashMap<usize, (Payload, Vec<PersonalEntry>)>,
+    /// The events with personal data, by index, apart; their stored payload has it merged back.
+    personal: HashMap<usize, Split>,
+}
+
+/// An event's payload without its personal data, and that data: each subject's, until it is
+/// erased.
+#[derive(Debug)]
+struct Split {
+    payload: Payload,
+    known: Vec<PersonalEntry>,
+    erased: Vec<Tag>,
+}
+
+impl Split {
+    /// Returns whether `entries`, an event's personal data, are this data, where an erased
+    /// subject's matches whatever it holds.
+    fn holds(&self, entries: &[PersonalEntry]) -> bool {
+        self.known.len() + self.erased.len() == entries.len()
+            && entries
+                .iter()
+                .all(|entry| self.known.contains(entry) || self.erased.contains(&entry.subject))
+    }
+
+    /// Returns the payload with the known data merged back and the erased subjects marked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`merge`], which an accepted append's data never meets.
+    fn merged(&self) -> Result<Payload> {
+        let erased: Vec<TagKey> = self.erased.iter().map(|subject| subject.key.clone()).collect();
+        merge(&self.payload, &self.known, &erased)
+    }
 }
 
 impl Context {
@@ -75,13 +104,11 @@ impl Context {
         self.events.get(start..end).is_some_and(|stored| {
             stored.len() == events.len()
                 && stored.iter().zip(start..).zip(events).all(|((stored, index), event)| {
-                    let parts = match self.personal.get(&index) {
-                        Some((payload, personal)) => (payload, personal.as_slice()),
-                        None => (&stored.payload, [].as_slice()),
+                    let same_data = match self.personal.get(&index) {
+                        Some(split) => split.payload == event.payload && split.holds(&event.personal),
+                        None => stored.payload == event.payload && event.personal.is_empty(),
                     };
-                    stored.name == event.name
-                        && stored.tags == event.tags
-                        && parts == (&event.payload, event.personal.as_slice())
+                    stored.name == event.name && stored.tags == event.tags && same_data
                 })
         })
     }
@@ -449,10 +476,14 @@ impl MemoryEngine {
                 let payload = if event.personal.is_empty() {
                     event.payload.clone()
                 } else {
-                    stored
-                        .personal
-                        .insert(stored.events.len(), (event.payload.clone(), event.personal.clone()));
-                    merge(&event.payload, &event.personal, &[])?
+                    let split = Split {
+                        payload: event.payload.clone(),
+                        known: event.personal.clone(),
+                        erased: Vec::new(),
+                    };
+                    let merged = split.merged()?;
+                    stored.personal.insert(stored.events.len(), split);
+                    merged
                 };
                 stored.events.push(StoredEvent {
                     position: Position::new(position),
@@ -468,6 +499,44 @@ impl MemoryEngine {
             }
         }
         Ok(decision.appended())
+    }
+
+    /// Erases the personal data of `subject` in every context, and returns each context it erased
+    /// some in, with how many events' data.
+    ///
+    /// A context that held some loses its snapshots, which may hold that data too. Appending the
+    /// erasure is left to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Internal`](crate::Error::Internal) if an event's payload no longer
+    /// merges, which an accepted append's always does.
+    pub fn erase(&self, subject: &Tag) -> Result<Vec<(ContextName, u64)>> {
+        let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut erased = Vec::new();
+        for (name, context) in contexts.iter_mut() {
+            let mut events = 0;
+            for (&index, split) in &mut context.personal {
+                let before = split.known.len();
+                split.known.retain(|entry| entry.subject != *subject);
+                if split.known.len() == before {
+                    continue;
+                }
+                split.erased.push(subject.clone());
+                let payload = split.merged()?;
+                let event = context
+                    .events
+                    .get_mut(index)
+                    .ok_or_else(|| internal_err!("the event at index {index} with personal data is missing"))?;
+                event.payload = payload;
+                events += 1;
+            }
+            if events > 0 {
+                context.snapshots.clear();
+                erased.push((name.clone(), events));
+            }
+        }
+        Ok(erased)
     }
 
     /// Submits `command` to the inbox of `context`, once per actor and idempotency key,

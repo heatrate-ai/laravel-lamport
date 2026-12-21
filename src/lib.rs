@@ -20,6 +20,7 @@
 mod actor;
 pub mod config;
 mod console;
+mod erase;
 mod execute;
 mod foundation;
 pub mod http;
@@ -34,6 +35,7 @@ mod work;
 #[doc(inline)]
 pub use actor::actor;
 #[doc(inline)]
+pub use erase::erase;
 pub use execute::{Execution, execute};
 #[doc(inline)]
 pub use foundation::{LamportServiceProvider, prune_personal, prune_receipts, prune_snapshots};
@@ -57,8 +59,9 @@ pub use lamport_core::{
     Actor, Append, AppendId, Appended, Attempted, Batch, Causation, Claimed, Command, CommandId, CommandName,
     CommandStatus, Condition, ContextName, CorrelationId, Criterion, DeadLetter, Decider, Error, Event, EventName,
     Events, Failure, FromSnapshot, Limits, Metadata, NewCommand, NewEvent, NewSnapshot, Parked, ParkedFailure, Payload,
-    Personal, PersonalEntry, PersonalField, Position, ProcessorName, ProcessorStatus, Result, Selection, SnapshotKey,
-    Snapshots, StoredEvent, StoredSnapshot, Submitted, Tag, TagKey, TagValue, TraceContext, TraceParent,
+    Personal, PersonalDataErased, PersonalEntry, PersonalField, Position, ProcessorName, ProcessorStatus, Result,
+    Selection, SnapshotKey, Snapshots, StoredEvent, StoredSnapshot, Submitted, Tag, TagKey, TagValue, TraceContext,
+    TraceParent,
 };
 #[doc(inline)]
 pub use lamport_macros::{Command, Event, command, event};

@@ -3,7 +3,10 @@
 
 pub mod slow {
     use fail::FailScenario;
-    use lamport::{Append, ContextName, ContextTables, Error, NewEvent, Store, TableName};
+    use lamport::{
+        Append, ContextName, ContextTables, Error, Event, Metadata, NewEvent, PersonalDataErased, Position, Store,
+        TableName, Tag,
+    };
     use laravel::db::{self, AssertSqlSafe};
     use laravel::testing::prelude::*;
 
@@ -32,7 +35,12 @@ pub mod slow {
             .transaction(async |tx| lamport::create_personal_tables(tx, &apart()).await)
             .await
             .unwrap();
-        Store::postgres([(ContextName::default(), apart())]).unwrap()
+        let billing = ContextName::new("billing").unwrap();
+        Store::postgres([
+            (ContextName::default(), apart()),
+            (billing.clone(), ContextTables::new(&billing).unwrap()),
+        ])
+        .unwrap()
     }
 
     /// Drops the personal tables of this test process.
@@ -120,5 +128,41 @@ pub mod slow {
         );
         drop_personal_tables().await;
         scenario.teardown();
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn an_erase_stopped_before_its_event_is_finished_by_the_next(app: Application) {
+        let store = store(&app).await;
+        let context = ContextName::default();
+        ada_and_bob(&store, &context).await;
+        let ada = Tag::new("student", "ada").unwrap();
+        store.erase(&ada, &Metadata::default()).await.unwrap();
+        // As if the erase stopped after the personal data's transaction committed.
+        db::connection(COMMITTED)
+            .unwrap()
+            .query(AssertSqlSafe(format!(
+                r#"UPDATE "{}" SET announced_at = NULL"#,
+                apart().erasures
+            )))
+            .statement()
+            .await
+            .unwrap();
+        let head = store.read(&context, &[], Position::new(0), None).await.unwrap().head;
+
+        let finished = store.erase(&ada, &Metadata::default()).await;
+        let again = store.erase(&ada, &Metadata::default()).await;
+
+        let read = store.read(&context, &[], Position::new(0), None).await.unwrap();
+        assert_eq!((finished, again), (Ok(0), Ok(0)));
+        assert_eq!(
+            read.head,
+            Position::new(head.value() + 1),
+            "the event is appended once more"
+        );
+        assert_eq!(
+            read.events.last().map(|event| event.name.as_str()),
+            Some(<PersonalDataErased as Event>::NAME)
+        );
+        drop_personal_tables().await;
     }
 }

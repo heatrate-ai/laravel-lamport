@@ -2,6 +2,7 @@
 
 mod append;
 mod checkpoint;
+mod erase;
 mod inbox;
 mod listen;
 mod parked;
@@ -14,6 +15,7 @@ mod tables;
 
 pub(crate) use append::{append, receipt};
 pub(crate) use checkpoint::{process, rewind, status};
+pub(crate) use erase::erase;
 pub(crate) use inbox::{claim, complete, dead_letters, fail, inbox_depth, retry, submit};
 pub use listen::{Channel, Listener, Notification, check_listen_url};
 pub(crate) use parked::{list as list_parked, retry as retry_parked};

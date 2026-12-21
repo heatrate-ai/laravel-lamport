@@ -67,7 +67,7 @@ pub(crate) async fn append(
 /// # Errors
 ///
 /// Returns the errors of `decide`, and [`Error::Storage`] if the database fails.
-async fn decided(
+pub(super) async fn decided(
     tx: &mut Transaction<'_>,
     tables: &ContextTables,
     append: &Append,

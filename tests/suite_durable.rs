@@ -10,6 +10,7 @@ mod claim;
 mod command_payloads;
 mod console;
 mod crashes;
+mod erase;
 mod failures;
 mod fake_inbox;
 mod inbox_depth;
