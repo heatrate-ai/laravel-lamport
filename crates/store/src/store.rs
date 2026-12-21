@@ -34,6 +34,8 @@ pub struct Store {
     /// The clock the memory engine's times come from; the PostgreSQL engine reads Laravel's.
     clock: fn() -> SystemTime,
     limits: Limits,
+    /// Whether the PostgreSQL engine's appends and submissions notify when they commit.
+    notify: bool,
 }
 
 impl Store {
@@ -44,6 +46,7 @@ impl Store {
             engine: Engine::Memory(Arc::default()),
             clock: SystemTime::now,
             limits: Limits::default(),
+            notify: true,
         }
     }
 
@@ -73,6 +76,32 @@ impl Store {
     #[must_use]
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// Returns the store with notifications on commit turned on or off.
+    ///
+    /// On PostgreSQL, an append notifies the channel `lamport_events`, and a durable command's
+    /// submission the channel `lamport_commands`, with the context's name, in the transaction
+    /// that writes it: PostgreSQL delivers the notification once that commits, and never if it
+    /// rolls back. Queue workers listen for them to run processors and durable commands at once
+    /// instead of at their next poll. A store notifies unless turned off; Lamport's provider gives
+    /// the application's store the configured setting. The memory store has no one to notify.
+    #[must_use]
+    pub fn with_notifications(mut self, notify: bool) -> Self {
+        self.notify = notify;
+        self
+    }
+
+    /// Returns whether appends and submissions notify when they commit.
+    #[must_use]
+    pub const fn notifies(&self) -> bool {
+        self.notify
+    }
+
+    /// Returns the context the PostgreSQL engine notifies of `context`'s writes, if it notifies.
+    #[cfg(feature = "database-postgres")]
+    fn notified<'a>(&self, context: &'a ContextName) -> Option<&'a ContextName> {
+        self.notify.then_some(context)
     }
 
     /// Returns the commands submitted to `context` of a memory store, for the test helpers;
@@ -140,6 +169,7 @@ impl Store {
             engine: Engine::Postgres(Arc::new(configured)),
             clock: SystemTime::now,
             limits: Limits::default(),
+            notify: true,
         })
     }
 
@@ -197,7 +227,9 @@ impl Store {
         let appended = match &self.engine {
             Engine::Memory(engine) => engine.append(context, append, self.limits, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::append(tables(contexts, context)?, append, self.limits).await,
+            Engine::Postgres(contexts) => {
+                postgres::append(tables(contexts, context)?, append, self.limits, self.notified(context)).await
+            }
         };
         let outcome = match &appended {
             Ok(_) => "appended",
@@ -267,7 +299,9 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::submit(tables(contexts, context)?, command).await,
+            Engine::Postgres(contexts) => {
+                postgres::submit(tables(contexts, context)?, command, self.notified(context)).await
+            }
         }
     }
 

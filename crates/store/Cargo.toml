@@ -16,7 +16,20 @@ name = "lamport"
 doc = false
 
 [features]
-database-postgres = ["dep:laravel", "laravel/database-postgres", "dep:serde_json"]
+database-postgres = [
+    "dep:laravel",
+    "laravel/database-postgres",
+    "dep:serde_json",
+    "dep:futures-util",
+    "dep:percent-encoding",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:tokio",
+    "dep:tokio-postgres",
+    "dep:tokio-postgres-rustls",
+    "dep:url",
+    "dep:webpki-roots",
+]
 ## Failpoints in the durable worker, for Lamport's own crash tests.
 failure_injection = ["dep:fail", "fail/failpoints"]
 ## The OpenTelemetry traces of commands, events, and processors.
@@ -24,20 +37,31 @@ opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-open
 
 [dependencies]
 fail = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 lamport_core.workspace = true
 laravel = { workspace = true, optional = true }
 metrics.workspace = true
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["time"] }
+tokio-postgres = { workspace = true, optional = true }
+tokio-postgres-rustls = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-opentelemetry = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
 # The doc tests and benchmarks run against the facade, as applications write them (`scripts/rustdoc`).
 lamport_facade = { package = "laravel-lamport", path = "../..", features = ["database-postgres"] }
 laravel = { workspace = true, features = ["database-postgres"] }
+# Certificates for the tests of the listening connection's TLS.
+rcgen.workspace = true
 tokio.workspace = true
 
 [[bench]]

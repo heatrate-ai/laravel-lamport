@@ -103,6 +103,19 @@ async fn boot_refuses_a_zero_command_lease_or_max_attempts() {
     );
 }
 
+/// A worker would otherwise retry it every few seconds, and never wake.
+#[tokio::test]
+async fn boot_refuses_a_listen_url_that_is_not_postgresql_without_quoting_it() {
+    for url in ["mysql://app:s3cret-a@db/shop", "postgres://app:s3cret-b@db:port/shop"] {
+        let app = configure(&[("LAMPORT_STORE", "memory"), ("LAMPORT_LISTEN_URL", url)]).create();
+
+        let message = boot_error(app).await;
+
+        assert!(message.contains("the listen URL of the context `lamport`"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+}
+
 #[tokio::test]
 async fn boot_refuses_a_zero_payload_or_tag_limit() {
     for variable in ["LAMPORT_MAX_PAYLOAD_BYTES", "LAMPORT_MAX_TAGS"] {
@@ -137,6 +150,24 @@ async fn the_applications_store_has_the_configured_limits() {
     let app = limited("memory");
     let _lamport = lamport::testing::fake(&app);
     assert_eq!(app.resolve::<Store>().await.limits(), limits, "the fake");
+}
+
+/// On PostgreSQL, where the store notifies; the memory store has no one to notify.
+#[tokio::test]
+async fn the_applications_store_notifies_unless_turned_off() {
+    let store = |notify: &str| configure(&[("LAMPORT_STORE", "postgres"), ("LAMPORT_NOTIFY", notify)]).create();
+
+    assert!(store("true").resolve::<Store>().await.notifies());
+    assert!(!store("false").resolve::<Store>().await.notifies());
+}
+
+/// Nothing would wake the tick that waits for notifications, so there is none.
+#[tokio::test]
+#[should_panic(expected = "no tick is named `lamport:wake`")]
+async fn without_notifications_queue_workers_have_no_wake_tick() {
+    let app = configure(&[("LAMPORT_STORE", "postgres"), ("LAMPORT_NOTIFY", "false")]).create();
+
+    let _ = app.tick("lamport:wake").await;
 }
 
 #[tokio::test]

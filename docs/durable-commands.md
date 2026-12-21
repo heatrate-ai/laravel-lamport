@@ -143,7 +143,7 @@ A worker claims the command that has waited longest, runs it, and records how it
 <a name="queue-workers"></a>
 ### Queue workers
 
-On the PostgreSQL store, every queue worker (`queue:work`) of your application also works durable commands, so an application that runs one needs nothing more. Every three seconds, each worker works up to 100 commands from each declared context. A context whose database fails is logged and tried again on the next tick, and the other contexts are worked meanwhile.
+On the PostgreSQL store, every queue worker (`queue:work`) of your application also works durable commands, so an application that runs one needs nothing more. When a submission commits, the workers [wake](configuration.md#waking-workers) and work its context's inbox. Every three seconds, each worker also works up to 100 commands from each declared context. A context whose database fails is logged and tried again on the next tick, and the other contexts are worked meanwhile.
 
 <a name="the-lamport-work-command"></a>
 ### The `lamport:work` command
@@ -154,12 +154,12 @@ For more throughput, or an application without queue workers, run `lamport:work`
 laravel lamport:work
 ```
 
-It takes one command from each declared context in turn, so a busy context doesn't hold up the others, and prints a line for each, such as `lamport #12 Subscribe, attempt 1: done`. When no command is available, it waits a few seconds and looks again. It accepts these options:
+It takes one command from each declared context in turn, so a busy context doesn't hold up the others, and prints a line for each, such as `lamport #12 Subscribe, attempt 1: done`. When no command is available, it waits until a command is submitted to one of its contexts, or a few seconds pass, and looks again. It accepts these options:
 
 | Option | Effect |
 | --- | --- |
 | `--context billing` | Works only that context; repeat it for several. Every declared context by default |
-| `--sleep 1` | Waits that many seconds, at least one, when no command is available. Three by default |
+| `--sleep 1` | Waits at most that many seconds, at least one, when no command is available. Three by default. On PostgreSQL, a submission ends the wait |
 | `--stop-when-empty` | Exits once no command is available, instead of waiting |
 
 On Ctrl+C or `SIGTERM`, the worker finishes the command it is running and exits. A command that fails doesn't stop the worker. If a context's database fails, the worker prints the error and goes on with the other contexts; once every context it works has failed in one round, it exits with status `1`, for the process manager to start it again. With `--stop-when-empty`, it also exits with status `1` when a context failed in its last round.

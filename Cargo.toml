@@ -63,7 +63,7 @@ required-features = ["database-postgres"]
 
 [features]
 ## The PostgreSQL engine, and the migration of a context's tables: `lamport::migration!`.
-database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres"]
+database-postgres = ["lamport_store/database-postgres", "laravel/database-postgres", "dep:futures-util"]
 ## The OpenTelemetry trace of each event, which durable commands continue. It turns on the feature
 ## of the same name of `laravel-rust`, which exports the traces.
 opentelemetry = ["lamport_store/opentelemetry", "laravel/opentelemetry"]
@@ -143,6 +143,7 @@ opentelemetry = { version = "0.33", default-features = false, features = ["trace
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 tracing-opentelemetry = { version = "0.34", default-features = false }
 proptest = "1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde = "1"
 serde_json = "1"
 proc-macro2 = "1"
@@ -152,6 +153,14 @@ thiserror = "2"
 testcontainers = { version = "0.29", default-features = false }
 trybuild = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# The listening connection, built as `laravel-rust` builds its own: the same versions and TLS.
+percent-encoding = "2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rustls-native-certs = "0.8"
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
+url = "2"
+webpki-roots = "1"
 tracing = "0.1"
 
 [workspace.lints.rust]

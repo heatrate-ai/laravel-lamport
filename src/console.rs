@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lamport_commands::Worked;
 use lamport_core::{Attempted, CommandId, CommandStatus, DeadLetter, Error, ParkedFailure};
-use lamport_processors::{Progress, Replayed};
+use lamport_processors::{Processed, Progress, Replayed};
 use laravel::console::{Console, command};
 use laravel::task;
 use laravel::time::Timestamp;
@@ -46,7 +46,8 @@ async fn work(
     /// Work only this declared context; repeat it for several. Every declared context by default.
     #[arg(long = "context", value_name = "CONTEXT")]
     contexts: Vec<String>,
-    /// The seconds to wait when no command is available, at least 1.
+    /// The seconds to wait when no command is available, at least 1. On PostgreSQL, a submission
+    /// to one of the contexts ends the wait.
     #[arg(long, value_name = "SECONDS", default_value_t = 3)]
     sleep: u64,
     /// Stop once no command is available, instead of waiting.
@@ -68,6 +69,8 @@ async fn work(
         }
         contexts
     };
+    #[cfg(feature = "database-postgres")]
+    let mut submissions = crate::wake::Submissions::to(&contexts);
     let mut measured: Option<Instant> = None;
     loop {
         if measured.is_none_or(|at| at.elapsed() >= MEASURE_EVERY) {
@@ -101,9 +104,29 @@ async fn work(
         if failures.len() == contexts.len() || (idle && stop_when_empty) {
             return failures.into_iter().next().map_or(Ok(()), |error| Err(error.into()));
         }
+        #[cfg(feature = "database-postgres")]
+        if !idle
+            && let Some(submissions) = submissions.as_mut()
+            && let Err(error) = submissions.read_arrived().await
+        {
+            console.error(format!(
+                "listening for submissions failed, so polling meanwhile: {error}"
+            ));
+        }
         if idle {
+            let pause = Duration::from_secs(sleep);
+            #[cfg(feature = "database-postgres")]
+            if let Some(submissions) = submissions.as_mut() {
+                task::select! {
+                    waited = submissions.wait(pause) => if let Err(error) = waited {
+                        console.error(format!("listening for submissions failed, so polling meanwhile: {error}"));
+                    },
+                    () = shutdown.wait() => return Ok(()),
+                }
+                continue;
+            }
             task::select! {
-                () = task::sleep(Duration::from_secs(sleep)) => {}
+                () = task::sleep(pause) => {}
                 () = shutdown.wait() => return Ok(()),
             }
         }
@@ -347,19 +370,30 @@ async fn retry_parked(
 pub(crate) async fn tick() -> laravel::Result<()> {
     let mut failed = None;
     for context in declared()? {
-        for _ in 0..TICK_BATCH {
-            match crate::work().context(context.as_str()).await {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::error!(context = %context, error = %error, "working a context's durable commands failed");
-                    failed.get_or_insert(error);
-                    break;
-                }
+        if let Err(error) = work_batch(&context).await {
+            failed.get_or_insert(error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// Works up to a tick's batch of the durable commands available in `context`.
+///
+/// # Errors
+///
+/// Returns the error, which it logs, if `context` is not declared or the store fails.
+pub(crate) async fn work_batch(context: &str) -> laravel::Result<()> {
+    for _ in 0..TICK_BATCH {
+        match crate::work().context(context).await {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                tracing::error!(context = %context, error = %error, "working a context's durable commands failed");
+                return Err(error.into());
             }
         }
     }
-    failed.map_or(Ok(()), |error| Err(error.into()))
+    Ok(())
 }
 
 /// Records the inbox depth of every declared context, and how many events each registered
@@ -412,15 +446,21 @@ async fn measure(context: &str) -> laravel::Result<()> {
 /// Returns an error if Lamport's config is not set, and one that names the first processor to
 /// fail, after running the others.
 pub(crate) async fn process_tick() -> laravel::Result<()> {
-    let failed = crate::process()
-        .await?
-        .into_iter()
-        .find_map(|processed| match processed.progress {
-            // Laravel exports this text with the tick's span, and the processor's error can quote
-            // an event; the runner has logged it.
-            Progress::Failed { .. } => Some(format!("the processor `{}` failed", processed.processor)),
-            Progress::Advanced { .. } | Progress::Busy => None,
-        });
+    first_failure(crate::process().await?)
+}
+
+/// Returns an error that names the first processor that failed, if one did.
+///
+/// # Errors
+///
+/// Returns that error.
+pub(crate) fn first_failure(processed: Vec<Processed>) -> laravel::Result<()> {
+    let failed = processed.into_iter().find_map(|processed| match processed.progress {
+        // Laravel exports this text with the tick's span, and the processor's error can quote
+        // an event; the runner has logged it.
+        Progress::Failed { .. } => Some(format!("the processor `{}` failed", processed.processor)),
+        Progress::Advanced { .. } | Progress::Busy => None,
+    });
     match failed {
         Some(error) => Err(laravel::Error::msg(error)),
         None => Ok(()),

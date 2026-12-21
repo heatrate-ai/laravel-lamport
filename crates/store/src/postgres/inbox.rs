@@ -12,14 +12,15 @@
 use std::time::{Duration, SystemTime};
 
 use lamport_core::{
-    Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, CorrelationId, DeadLetter, Error,
-    Failure, NewCommand, Payload, Result, Submitted, TraceContext, TraceParent,
+    Actor, AppendId, Attempted, Claimed, CommandId, CommandName, CommandStatus, ContextName, CorrelationId, DeadLetter,
+    Error, Failure, NewCommand, Payload, Result, Submitted, TraceContext, TraceParent,
 };
 
 use laravel::time::Timestamp;
 use serde_json::Value;
 
 use super::ContextTables;
+use super::listen::Channel;
 use super::statement::{Statement, connection, storage};
 
 /// Submits `command` to the inbox in `tables`, once per actor and idempotency key.
@@ -27,19 +28,25 @@ use super::statement::{Statement, connection, storage};
 /// The insert skips a key the inbox holds from the same actor; a later statement then reads the
 /// row that holds it, since under `READ COMMITTED` a statement does not see a row a concurrent
 /// submission committed after the statement began, as the insert's skip may have waited for.
+/// With `notify`, a command inserted notifies the commands channel with the context's name, which
+/// PostgreSQL delivers once the insert commits; a repeat notifies nothing.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] if its actor submitted the key before for another command (another
 /// name or payload), and [`Error::Storage`] if the database fails.
-pub(crate) async fn submit(tables: &ContextTables, command: &NewCommand) -> Result<Submitted> {
+pub(crate) async fn submit(
+    tables: &ContextTables,
+    command: &NewCommand,
+    notify: Option<&ContextName>,
+) -> Result<Submitted> {
     let connection = connection(tables)?;
-    let inserted = insert(tables, command)
+    let inserted = insert(tables, command, notify)
         .on(&connection)
-        .select_one_as::<(i64,)>()
+        .select_one_as::<(i64, bool)>()
         .await
         .map_err(storage)?;
-    if let Some((id,)) = inserted {
+    if let Some((id, _)) = inserted {
         return Ok(Submitted {
             id: CommandId::new(id),
             status: CommandStatus::Pending,
@@ -71,7 +78,11 @@ pub(crate) async fn submit(tables: &ContextTables, command: &NewCommand) -> Resu
 }
 
 /// Builds the insert of `command` as pending, available now, unless its key is taken.
-fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
+///
+/// It returns the new command's id, and a notification of `notify`'s context, if given, for
+/// the row it inserts. `RETURNING` runs only for a row inserted, so a key already taken sends
+/// none; `pg_notify` returns `void`, which the statement returns as a `false` it never reads.
+fn insert(tables: &ContextTables, command: &NewCommand, notify: Option<&ContextName>) -> Statement {
     let mut insert = Statement::default();
     let actor = insert.optional_text(command.actor.as_ref().map(Actor::as_str));
     let key = insert.text(command.key.as_str());
@@ -82,6 +93,14 @@ fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
     let trace = insert.optional_text(command.trace.as_ref().map(|trace| trace.parent.as_str()));
     let trace_state = insert.optional_text(command.trace.as_ref().and_then(|trace| trace.state.as_deref()));
     let now = insert.timestamp(laravel::now());
+    let notified = match notify {
+        Some(context) => format!(
+            "pg_notify('{}', {}) IS NULL",
+            Channel::Commands.name(),
+            insert.text(context.as_str())
+        ),
+        None => "false".to_owned(),
+    };
     insert.sql = format!(
         r#"INSERT INTO "{}"
                (actor, idempotency_key, name, payload, correlation, log_context, trace, trace_state, status, attempts,
@@ -89,7 +108,7 @@ fn insert(tables: &ContextTables, command: &NewCommand) -> Statement {
            VALUES ({actor}, {key}, {name}, {payload}::json, {correlation}, {log_context}::json, {trace}, {trace_state},
                    'pending', 0, {now}, {now}, {now})
            ON CONFLICT (actor, idempotency_key) DO NOTHING
-           RETURNING id"#,
+           RETURNING id, {notified}"#,
         tables.commands
     );
     insert

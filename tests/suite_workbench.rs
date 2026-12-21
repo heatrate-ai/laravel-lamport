@@ -9,6 +9,7 @@ mod http_courses;
 mod http_health;
 mod http_roster;
 mod http_traces;
+mod http_waking;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;
 #[path = "../workbench/app/mod.rs"]

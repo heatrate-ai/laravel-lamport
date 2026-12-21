@@ -27,6 +27,8 @@ mod process;
 mod submit;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(feature = "database-postgres")]
+mod wake;
 mod work;
 
 #[doc(inline)]

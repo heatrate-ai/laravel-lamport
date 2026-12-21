@@ -8,10 +8,6 @@ General priorities:
   The framework is still moving fast. Lamport takes the identity the application hands it and
   leaves authentication to the framework.
 
-* **Waking on appends**.
-  Processors woken when something is appended, instead of polling every three seconds, once
-  Laravel for Rust can listen for PostgreSQL notifications.
-
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
 
@@ -27,6 +23,12 @@ General priorities:
 Publishing to crates.io waits until Laravel for Rust settles down.
 
 ## Past priorities
+
+Milestone 4: waking on appends *✅ Done*
+
+* **Waking on appends**.
+  On PostgreSQL, an append wakes the processors that read its context, and a submission its
+  inbox, within milliseconds instead of at the next three-second poll.
 
 Milestone 3: processing at scale *✅ Done*
 

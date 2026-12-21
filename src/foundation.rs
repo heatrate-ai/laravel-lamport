@@ -27,9 +27,10 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// each one is, and `lamport:parked` and `lamport:retry-parked`, for the events a processor parked. On the `PostgreSQL`
 /// store, every queue worker also works durable commands, in a tick named `lamport:work` that
 /// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
-/// as often. Boot fails if the config is not usable: a context or table name
-/// that breaks its rule, a table claimed twice on one connection, a default context that is not
-/// declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
+/// as often. A tick named `lamport:wake` runs them as soon as an append or a submission commits,
+/// unless [`Lamport::notify`] is off. Boot fails if the config is not usable: a context or table name
+/// that breaks its rule, a table claimed twice on one connection, a listen URL that is not
+/// PostgreSQL's, a default context that is not declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
 /// the `postgres` store without the `database-postgres` feature. It also fails if two registered
 /// commands share a name, or if a registered processor's name is used twice, breaks the rule for
 /// names, or names a context that is not declared.
@@ -67,13 +68,21 @@ impl ServiceProvider for LamportServiceProvider {
                 .name(console::MEASURE_TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
-            // ponytail: ticks poll every three seconds; LISTEN/NOTIFY if processors' latency
-            // matters.
             app.ticks()
                 .every(3.seconds(), console::process_tick)
                 .name(console::PROCESS_TICK)
                 .jitter(1.second())
                 .when(Host::is_worker);
+            // Without notifications, nothing would wake it.
+            #[cfg(feature = "database-postgres")]
+            if app.config().section::<Lamport>().notify {
+                app.singleton(|_: Container| async { Ok(crate::wake::Wakes::default()) });
+                // Each run waits for notifications, so the next one starts at once.
+                app.ticks()
+                    .every(std::time::Duration::from_millis(1), crate::wake::tick)
+                    .name(crate::wake::TICK)
+                    .when(Host::is_worker);
+            }
         }
         // Binds the registries even in an application that registers no commands or processors.
         app.lamport_commands();
@@ -156,7 +165,9 @@ fn build_store(config: &Lamport) -> Result<Store> {
             config.default_context
         )));
     }
-    Ok(engine(config)?.with_limits(config.limits))
+    Ok(engine(config)?
+        .with_limits(config.limits)
+        .with_notifications(config.notify))
 }
 
 /// Returns a store on the engine `config` chooses, after checking every declared context.
@@ -187,22 +198,29 @@ fn engine(config: &Lamport) -> Result<Store> {
 
 #[cfg(feature = "database-postgres")]
 mod postgres {
-    use lamport_core::{ContextName, Result};
+    use lamport_core::{ContextName, Error, Result};
     use lamport_store::{ContextTables, TableName};
 
     use crate::config::{ContextConfig, Lamport};
 
-    /// Returns each declared context with its tables, every name checked.
+    /// Returns each declared context with its tables, every name and listen URL checked.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a context or table name
-    /// that breaks its rule.
+    /// that breaks its rule, or a listen URL that is not PostgreSQL's.
     pub(super) fn contexts(config: &Lamport) -> Result<Vec<(ContextName, ContextTables)>> {
         config
             .contexts
             .iter()
-            .map(|(name, context)| Ok((ContextName::new(name.as_str())?, tables(context)?)))
+            .map(|(name, context)| {
+                if let Some(url) = &context.listen_url {
+                    lamport_store::check_listen_url(url).map_err(|error| {
+                        Error::Invalid(format!("the listen URL of the context `{name}` is invalid: {error}"))
+                    })?;
+                }
+                Ok((ContextName::new(name.as_str())?, tables(context)?))
+            })
             .collect()
     }
 
