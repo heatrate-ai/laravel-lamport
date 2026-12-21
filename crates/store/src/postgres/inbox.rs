@@ -21,6 +21,8 @@ use serde_json::Value;
 
 use super::ContextTables;
 use super::listen::Channel;
+use super::personal::{self, COLUMNS, fetch_apart, reference, same_personal, write_apart};
+use super::read::{merged, personal_of};
 use super::statement::{Statement, connection, storage};
 
 /// Submits `command` to the inbox in `tables`, once per actor and idempotency key.
@@ -31,17 +33,30 @@ use super::statement::{Statement, connection, storage};
 /// With `notify`, a command inserted notifies the commands channel with the context's name, which
 /// PostgreSQL delivers once the insert commits; a repeat notifies nothing.
 ///
+/// The command's personal data is inserted with it, under its reference. Kept on another
+/// connection, it is written and committed there first, so a command never refers to data that
+/// is missing; a repeat leaves its copy referred to by nothing, for pruning.
+///
 /// # Errors
 ///
 /// Returns [`Error::Invalid`] if its actor submitted the key before for another command (another
-/// name or payload), and [`Error::Storage`] if the database fails.
+/// name, payload, or personal data), and [`Error::Storage`] if the database fails.
 pub(crate) async fn submit(
     tables: &ContextTables,
     command: &NewCommand,
     notify: Option<&ContextName>,
 ) -> Result<Submitted> {
+    let reference = reference(&command.personal);
+    if let Some(reference) = &reference {
+        write_apart(
+            tables,
+            std::iter::once((reference, command.personal.as_slice())),
+            laravel::now(),
+        )
+        .await?;
+    }
     let connection = connection(tables)?;
-    let inserted = insert(tables, command, notify)
+    let inserted = insert(tables, command, reference.as_deref(), notify)
         .on(&connection)
         .select_one_as::<(i64, bool)>()
         .await
@@ -53,9 +68,9 @@ pub(crate) async fn submit(
             deduplicated: false,
         });
     }
-    let Some((id, status, same)) = earlier(tables, command)
+    let Some((id, status, same, mut personal)) = earlier(tables, command)
         .on(&connection)
-        .select_one_as::<(i64, String, bool)>()
+        .select_one_as::<(i64, String, bool, Option<String>)>()
         .await
         .map_err(storage)?
     else {
@@ -64,7 +79,8 @@ pub(crate) async fn submit(
             command.key
         );
     };
-    if !same {
+    fetch_apart(tables, std::iter::once(&mut personal)).await?;
+    if !(same && same_personal(personal.as_deref(), &command.personal)?) {
         return Err(Error::Invalid(format!(
             "the idempotency key {} was submitted before for another command",
             command.key
@@ -77,13 +93,20 @@ pub(crate) async fn submit(
     })
 }
 
-/// Builds the insert of `command` as pending, available now, unless its key is taken.
+/// Builds the insert of `command` as pending, available now, unless its key is taken, with its
+/// personal data under `reference` when that is kept beside the commands.
 ///
 /// It returns the new command's id, and a notification of `notify`'s context, if given, for
 /// the row it inserts. `RETURNING` runs only for a row inserted, so a key already taken sends
 /// none; `pg_notify` returns `void`, which the statement returns as a `false` it never reads.
-fn insert(tables: &ContextTables, command: &NewCommand, notify: Option<&ContextName>) -> Statement {
+fn insert(
+    tables: &ContextTables,
+    command: &NewCommand,
+    reference: Option<&str>,
+    notify: Option<&ContextName>,
+) -> Statement {
     let mut insert = Statement::default();
+    let reference = reference.map(|reference| format!("{}::uuid", insert.text(reference)));
     let actor = insert.optional_text(command.actor.as_ref().map(Actor::as_str));
     let key = insert.text(command.key.as_str());
     let name = insert.text(command.name.as_str());
@@ -101,14 +124,33 @@ fn insert(tables: &ContextTables, command: &NewCommand, notify: Option<&ContextN
         ),
         None => "false".to_owned(),
     };
+    let personal = match &reference {
+        Some(reference) if tables.personal_apart().is_none() => {
+            let rows: Vec<String> = command
+                .personal
+                .iter()
+                .map(|entry| personal::row(&mut insert, reference, entry, &now))
+                .collect();
+            format!(
+                r#", p AS (INSERT INTO "{}" {COLUMNS} SELECT * FROM (VALUES {}) v WHERE EXISTS (SELECT 1 FROM c))"#,
+                tables.personal,
+                rows.join(", ")
+            )
+        }
+        _ => String::new(),
+    };
+    let reference = reference.as_deref().unwrap_or("NULL");
     insert.sql = format!(
-        r#"INSERT INTO "{}"
-               (actor, idempotency_key, name, payload, correlation, log_context, trace, trace_state, status, attempts,
-                available_at, created_at, updated_at)
-           VALUES ({actor}, {key}, {name}, {payload}::json, {correlation}, {log_context}::json, {trace}, {trace_state},
-                   'pending', 0, {now}, {now}, {now})
-           ON CONFLICT (actor, idempotency_key) DO NOTHING
-           RETURNING id, {notified}"#,
+        r#"WITH c AS (
+               INSERT INTO "{}"
+                   (actor, idempotency_key, name, payload, correlation, log_context, trace, trace_state, status,
+                    attempts, available_at, created_at, updated_at, reference)
+               VALUES ({actor}, {key}, {name}, {payload}::json, {correlation}, {log_context}::json, {trace},
+                       {trace_state}, 'pending', 0, {now}, {now}, {now}, {reference})
+               ON CONFLICT (actor, idempotency_key) DO NOTHING
+               RETURNING id
+           ){personal}
+           SELECT id, {notified} FROM c"#,
         tables.commands
     );
     insert
@@ -116,8 +158,9 @@ fn insert(tables: &ContextTables, command: &NewCommand, notify: Option<&ContextN
 
 /// Builds the read of the command under `command`'s actor and key.
 ///
-/// It returns the id, the status, and whether it is the same command: the same name, and a payload
-/// of the same JSON value, whatever the order of its keys.
+/// It returns the id, the status, whether it is the same command: the same name, and a payload
+/// of the same JSON value, whatever the order of its keys; and its personal data, as
+/// [`personal_of`] returns it.
 fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
     let mut earlier = Statement::default();
     let actor = earlier.is("actor", command.actor.as_ref().map(Actor::as_str));
@@ -125,15 +168,16 @@ fn earlier(tables: &ContextTables, command: &NewCommand) -> Statement {
     let name = earlier.text(command.name.as_str());
     let payload = earlier.text(command.payload.as_json());
     earlier.sql = format!(
-        r#"SELECT id, status, name = {name} AND payload::jsonb = {payload}::jsonb
-           FROM "{}" WHERE {actor} AND idempotency_key = {key}"#,
-        tables.commands
+        r#"SELECT c.id, c.status, c.name = {name} AND c.payload::jsonb = {payload}::jsonb, {personal}
+           FROM "{}" c WHERE {actor} AND c.idempotency_key = {key}"#,
+        tables.commands,
+        personal = personal_of(tables, "c"),
     );
     earlier
 }
 
 /// The row of a claimed command: its id, actor, key, name, payload, correlation, log context,
-/// trace, trace state, attempts, and claims.
+/// trace, trace state, attempts, claims, and personal data, as [`personal_of`] returns it.
 type ClaimedRow = (
     i64,
     Option<String>,
@@ -146,6 +190,7 @@ type ClaimedRow = (
     Option<String>,
     i32,
     i32,
+    Option<String>,
 );
 
 /// Claims the oldest available pending command in `tables` for one attempt, under `lease`.
@@ -171,8 +216,8 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
     let now = claim.timestamp(now);
     let until = claim.timestamp(until);
     claim.sql = format!(
-        r#"UPDATE "{commands}" SET attempts = attempts + 1, claims = claims + 1, locked_until = {until}, updated_at = {now}
-           WHERE id = (
+        r#"UPDATE "{commands}" c SET attempts = attempts + 1, claims = claims + 1, locked_until = {until}, updated_at = {now}
+           WHERE c.id = (
                SELECT id FROM "{commands}"
                WHERE status = 'pending' AND available_at <= {now}
                  AND (locked_until IS NULL OR locked_until <= {now})
@@ -180,19 +225,34 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
                LIMIT 1
                FOR UPDATE SKIP LOCKED
            )
-           RETURNING id, actor, idempotency_key, name, payload::text, correlation, log_context::text, trace,
-                     trace_state, attempts, claims"#,
-        commands = tables.commands
+           RETURNING c.id, c.actor, c.idempotency_key, c.name, c.payload::text, c.correlation, c.log_context::text,
+                     c.trace, c.trace_state, c.attempts, c.claims, {personal}"#,
+        commands = tables.commands,
+        personal = personal_of(tables, "c"),
     );
     let claimed = claim
         .on(&connection(tables)?)
         .select_one_as::<ClaimedRow>()
         .await
         .map_err(storage)?;
-    let Some((id, actor, key, name, payload, correlation, log_context, trace, trace_state, attempts, claims)) = claimed
+    let Some((
+        id,
+        actor,
+        key,
+        name,
+        payload,
+        correlation,
+        log_context,
+        trace,
+        trace_state,
+        attempts,
+        claims,
+        mut personal,
+    )) = claimed
     else {
         return Ok(None);
     };
+    fetch_apart(tables, std::iter::once(&mut personal)).await?;
     let attempts = u32::try_from(attempts)
         .map_err(|error| lamport_core::internal_err!("the command {id} has {attempts} attempts: {error}"))?;
     let claims = u32::try_from(claims)
@@ -202,7 +262,7 @@ pub(crate) async fn claim(tables: &ContextTables, lease: Duration) -> Result<Opt
         actor: actor.map(Actor::new).transpose()?,
         key: AppendId::new(key)?,
         name: CommandName::new(name)?,
-        payload: Payload::from_json(payload)?,
+        payload: merged(Payload::from_json(payload)?, personal.as_deref())?,
         correlation: correlation.map(CorrelationId::new).transpose()?,
         log_context: serde_json::from_str(&log_context).map_err(|error| {
             lamport_core::internal_err!("the log context of the command {id} does not decode: {error}")

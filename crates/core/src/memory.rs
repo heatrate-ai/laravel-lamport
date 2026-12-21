@@ -40,19 +40,39 @@ struct Context {
     personal: HashMap<usize, Split>,
 }
 
-/// An event's payload without its personal data, and that data: each subject's, until it is
-/// erased.
+/// An event's or a command's payload without its personal data, and that data: each subject's,
+/// until it is erased.
 #[derive(Debug)]
-struct Split {
-    payload: Payload,
+pub(crate) struct Split {
+    pub(crate) payload: Payload,
     known: Vec<PersonalEntry>,
     erased: Vec<Tag>,
 }
 
 impl Split {
+    /// Returns `payload` kept apart from `personal`, which no subject's erasure has touched.
+    pub(crate) fn new(payload: Payload, personal: Vec<PersonalEntry>) -> Self {
+        Self {
+            payload,
+            known: personal,
+            erased: Vec::new(),
+        }
+    }
+
+    /// Erases the data of `subject`, and returns whether there was any.
+    pub(crate) fn erase(&mut self, subject: &Tag) -> bool {
+        let before = self.known.len();
+        self.known.retain(|entry| entry.subject != *subject);
+        if self.known.len() == before {
+            return false;
+        }
+        self.erased.push(subject.clone());
+        true
+    }
+
     /// Returns whether `entries`, an event's personal data, are this data, where an erased
     /// subject's matches whatever it holds.
-    fn holds(&self, entries: &[PersonalEntry]) -> bool {
+    pub(crate) fn holds(&self, entries: &[PersonalEntry]) -> bool {
         self.known.len() + self.erased.len() == entries.len()
             && entries
                 .iter()
@@ -64,7 +84,7 @@ impl Split {
     /// # Errors
     ///
     /// Returns the errors of [`merge`], which an accepted append's data never meets.
-    fn merged(&self) -> Result<Payload> {
+    pub(crate) fn merged(&self) -> Result<Payload> {
         let erased: Vec<TagKey> = self.erased.iter().map(|subject| subject.key.clone()).collect();
         merge(&self.payload, &self.known, &erased)
     }
@@ -476,11 +496,7 @@ impl MemoryEngine {
                 let payload = if event.personal.is_empty() {
                     event.payload.clone()
                 } else {
-                    let split = Split {
-                        payload: event.payload.clone(),
-                        known: event.personal.clone(),
-                        erased: Vec::new(),
-                    };
+                    let split = Split::new(event.payload.clone(), event.personal.clone());
                     let merged = split.merged()?;
                     stored.personal.insert(stored.events.len(), split);
                     merged
@@ -502,7 +518,7 @@ impl MemoryEngine {
     }
 
     /// Erases the personal data of `subject` in every context, and returns each context it erased
-    /// some in, with how many events' data.
+    /// some in, with how many events' and inbox commands' data.
     ///
     /// A context that held some loses its snapshots, which may hold that data too. Appending the
     /// erasure is left to the caller.
@@ -513,16 +529,17 @@ impl MemoryEngine {
     /// merges, which an accepted append's always does.
     pub fn erase(&self, subject: &Tag) -> Result<Vec<(ContextName, u64)>> {
         let mut contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut erased = Vec::new();
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut erased: Vec<(ContextName, u64)> = inboxes
+            .iter_mut()
+            .map(|(name, inbox)| (name.clone(), inbox.erase(subject)))
+            .collect();
         for (name, context) in contexts.iter_mut() {
             let mut events = 0;
             for (&index, split) in &mut context.personal {
-                let before = split.known.len();
-                split.known.retain(|entry| entry.subject != *subject);
-                if split.known.len() == before {
+                if !split.erase(subject) {
                     continue;
                 }
-                split.erased.push(subject.clone());
                 let payload = split.merged()?;
                 let event = context
                     .events
@@ -531,9 +548,15 @@ impl MemoryEngine {
                 event.payload = payload;
                 events += 1;
             }
-            if events > 0 {
+            match erased.iter_mut().find(|(erased, _)| erased == name) {
+                Some((_, count)) => *count += events,
+                None => erased.push((name.clone(), events)),
+            }
+        }
+        erased.retain(|(_, count)| *count > 0);
+        for (name, _) in &erased {
+            if let Some(context) = contexts.get_mut(name) {
                 context.snapshots.clear();
-                erased.push((name.clone(), events));
             }
         }
         Ok(erased)

@@ -214,7 +214,8 @@ mod slow {
                 "last_error",
                 "result",
                 "created_at",
-                "updated_at"
+                "updated_at",
+                "reference"
             ]
         );
         assert_eq!(

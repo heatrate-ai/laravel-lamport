@@ -18,14 +18,19 @@ use laravel::db::Transaction;
 use laravel::time::ZonedDateTime;
 
 use super::listen::Channel;
-use super::personal::{self, COLUMNS, fetch_apart, references, write_apart};
-use super::read::{PersonalRow, matches, personal_of};
+use super::personal::{self, COLUMNS, fetch_apart, reference, same_personal, write_apart};
+use super::read::{matches, personal_of};
 use super::statement::{Statement, bigint, connection, storage};
 use super::tables::ContextTables;
 
 /// A stored event as an earlier append left it: its name, its tags as stored, its payload, and
 /// its personal data as a read returns it.
 type StoredRow = (String, String, String, Option<String>);
+
+/// Returns, for each event of `append`, a new reference if it has personal data.
+fn references(append: &Append) -> Vec<Option<String>> {
+    append.events.iter().map(|event| reference(&event.personal)).collect()
+}
 
 /// Appends to a context, in one transaction on its connection.
 ///
@@ -49,7 +54,12 @@ pub(crate) async fn append(
     notify: Option<&ContextName>,
 ) -> Result<Appended> {
     let references = references(append);
-    write_apart(tables, append, &references, laravel::now()).await?;
+    let data = append
+        .events
+        .iter()
+        .zip(&references)
+        .filter_map(|(event, reference)| Some((reference.as_ref()?, event.personal.as_slice())));
+    write_apart(tables, data, laravel::now()).await?;
     #[cfg(feature = "failure_injection")]
     fail::fail_point!(lamport_core::failpoints::AFTER_PERSONAL_WRITE, |_| {
         Err(Error::Storage(
@@ -396,18 +406,7 @@ fn same_events(stored: &[StoredRow], events: &[NewEvent]) -> Result<bool> {
                     .zip(&event.tags)
                     .all(|((key, value), tag)| key == tag.key.as_str() && value == tag.value.as_str())
         });
-        let personal = PersonalRow::parse(personal.as_deref())?;
-        let personal_match = personal.len() == event.personal.len()
-            && event.personal.iter().all(|entry| {
-                personal.iter().any(|row| {
-                    row.key == entry.subject.key.as_str()
-                        && row.value == entry.subject.value.as_str()
-                        && row
-                            .fields
-                            .as_ref()
-                            .is_none_or(|fields| fields.get() == entry.fields.as_json())
-                })
-            });
+        let personal_match = same_personal(personal.as_deref(), &event.personal)?;
         if !(name == event.name.as_str() && tags_match && payload == event.payload.as_json() && personal_match) {
             return Ok(false);
         }

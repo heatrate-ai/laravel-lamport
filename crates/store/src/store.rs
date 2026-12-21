@@ -847,11 +847,13 @@ impl Store {
 }
 
 impl Store {
-    /// Erases the personal data of `subject` in every context, and returns how many events'
-    /// data it erased.
+    /// Erases the personal data of `subject` in every context, and returns how many events' and
+    /// durable commands' data it erased.
     ///
     /// Each event keeps its other fields and its tags, so the subject's tag still selects it, and
     /// its personal fields of that subject read as [`Personal::Erased`](lamport_core::Personal).
+    /// A durable command that had not run yet settles as dead when a worker claims it, without
+    /// running, since it can't run as it was submitted.
     /// In each context that held some of the subject's data, every snapshot is deleted, since a
     /// state can hold the data of people its criteria don't name, and
     /// [`PersonalDataErased`](lamport_core::PersonalDataErased) is appended with `metadata`, so

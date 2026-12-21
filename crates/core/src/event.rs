@@ -123,8 +123,10 @@ impl Payload {
         &self.json
     }
 
-    /// Returns the tag keys of the event's subjects that were erased.
-    pub(crate) fn erased(&self) -> &[TagKey] {
+    /// Returns the keys of the subjects whose personal data was erased, as a read from the store
+    /// or a claimed command gives them; empty for a payload written here.
+    #[must_use]
+    pub fn erased(&self) -> &[TagKey] {
         &self.erased
     }
 }

@@ -3,26 +3,45 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lamport_core::{Append, PersonalEntry, Result};
+use lamport_core::{PersonalEntry, Result};
 use laravel::db::Connection;
 use laravel::time::ZonedDateTime;
 
+use super::read::PersonalRow;
 use super::statement::{Statement, connection, storage};
 use super::tables::ContextTables;
 
 /// How many references one round of pruning looks up.
 const PRUNE_BATCH: i64 = 1_000;
 
-/// Returns, for each event of `append`, a new reference if it has personal data.
+/// Returns a new reference for `personal`, an event's or a command's personal data, if it has
+/// any.
 ///
 /// A reference is a `UUIDv7`, ordered by time, so the personal table's key grows at its end.
-pub(super) fn references(append: &Append) -> Vec<Option<String>> {
-    append
-        .events
-        .iter()
-        // Panics only if the operating system gives no random bytes, as Laravel's sessions do.
-        .map(|event| (!event.personal.is_empty()).then(|| laravel::str::uuid7().to_string()))
-        .collect()
+pub(super) fn reference(personal: &[PersonalEntry]) -> Option<String> {
+    // Panics only if the operating system gives no random bytes, as Laravel's sessions do.
+    (!personal.is_empty()).then(|| laravel::str::uuid7().to_string())
+}
+
+/// Returns whether `stored`, personal data as a read returns it, is `entries`, where an erased
+/// subject's matches whatever its entry holds.
+///
+/// # Errors
+///
+/// Returns [`lamport_core::Error::Internal`] if `stored` does not decode.
+pub(super) fn same_personal(stored: Option<&str>, entries: &[PersonalEntry]) -> Result<bool> {
+    let rows = PersonalRow::parse(stored)?;
+    Ok(rows.len() == entries.len()
+        && entries.iter().all(|entry| {
+            rows.iter().any(|row| {
+                row.key == entry.subject.key.as_str()
+                    && row.value == entry.subject.value.as_str()
+                    && row
+                        .fields
+                        .as_ref()
+                        .is_none_or(|fields| fields.get() == entry.fields.as_json())
+            })
+        }))
 }
 
 /// Binds `entry` of the event under `reference`, a placeholder, and returns its row of the
@@ -39,18 +58,17 @@ pub(super) fn row(statement: &mut Statement, reference: &str, entry: &PersonalEn
 /// Returns the columns [`row`] fills, in its order.
 pub(super) const COLUMNS: &str = "(reference, subject_key, subject_value, fields, written_at)";
 
-/// Writes and commits the personal data of `append`'s events under `references`, on the
-/// personal data's own connection, before the append.
+/// Writes and commits each of `data`, personal data under its reference, on the personal data's
+/// own connection, before the append or submission that refers to it.
 ///
-/// An append that then fails leaves data no event refers to, which [`prune_personal`] removes.
+/// One that then fails leaves data nothing refers to, which [`prune_personal`] removes.
 ///
 /// # Errors
 ///
 /// Returns [`lamport_core::Error::Storage`] if the database fails.
-pub(super) async fn write_apart(
+pub(super) async fn write_apart<'a>(
     tables: &ContextTables,
-    append: &Append,
-    references: &[Option<String>],
+    data: impl Iterator<Item = (&'a String, &'a [PersonalEntry])>,
     now: ZonedDateTime,
 ) -> Result<()> {
     let Some(name) = tables.personal_apart() else {
@@ -59,15 +77,9 @@ pub(super) async fn write_apart(
     let mut statement = Statement::default();
     let at = statement.timestamp(now);
     let mut rows = Vec::new();
-    for (event, reference) in append.events.iter().zip(references) {
-        let Some(reference) = reference else { continue };
+    for (reference, personal) in data {
         let reference = format!("{}::uuid", statement.text(reference.as_str()));
-        rows.extend(
-            event
-                .personal
-                .iter()
-                .map(|entry| row(&mut statement, &reference, entry, &at)),
-        );
+        rows.extend(personal.iter().map(|entry| row(&mut statement, &reference, entry, &at)));
     }
     if rows.is_empty() {
         return Ok(());
@@ -202,7 +214,7 @@ async fn written_before(
         .collect())
 }
 
-/// Returns which of `references` an event refers to.
+/// Returns which of `references` an event or a command refers to.
 ///
 /// # Errors
 ///
@@ -211,8 +223,10 @@ async fn referred(tables: &ContextTables, events: &Connection, references: &[Str
     let mut statement = Statement::default();
     let list = statement.text(array(references.iter().map(String::as_str)));
     statement.sql = format!(
-        r#"SELECT reference::text FROM "{}" WHERE reference = ANY({list}::uuid[])"#,
-        tables.events
+        r#"SELECT reference::text FROM "{events}" WHERE reference = ANY({list}::uuid[])
+           UNION SELECT reference::text FROM "{commands}" WHERE reference = ANY({list}::uuid[])"#,
+        events = tables.events,
+        commands = tables.commands,
     );
     Ok(statement
         .on(events)

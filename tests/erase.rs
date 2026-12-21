@@ -82,7 +82,7 @@ mod slow {
 
         first
             .assert_successful()
-            .assert_error_output_contains("Erased the personal data of `student=ada` in 1 event.");
+            .assert_error_output_contains("Erased the personal data of `student=ada` in 1 event or command.");
         second
             .assert_successful()
             .assert_output_contains("`student=ada` has no personal data left to erase.");

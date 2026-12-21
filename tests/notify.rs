@@ -117,6 +117,7 @@ mod slow {
             name: CommandName::new("Note").unwrap(),
             payload: Payload::from_json("{}").unwrap(),
             correlation: None,
+            personal: Vec::new(),
             log_context: serde_json::Map::new(),
             trace: None,
         }

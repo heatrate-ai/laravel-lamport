@@ -321,7 +321,7 @@ fn stored(row: Row) -> Result<Option<StoredEvent>> {
 /// # Errors
 ///
 /// Returns an error if the personal data does not decode or merge.
-fn merged(payload: Payload, personal: Option<&str>) -> Result<Payload> {
+pub(super) fn merged(payload: Payload, personal: Option<&str>) -> Result<Payload> {
     let rows = PersonalRow::parse(personal)?;
     if rows.is_empty() {
         return Ok(payload);

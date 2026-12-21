@@ -1,0 +1,5 @@
+error: the subject `learner` is not one of the command's other fields; a subject is the key of a field that identifies the person
+ --> tests/ui/durable/personal_subject.rs:4:26
+  |
+4 |     #[personal(subject = "learner")]
+  |                          ^^^^^^^^^

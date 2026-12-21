@@ -134,7 +134,7 @@ pub struct ContextConfig {
     pub parked_table: String,
     /// The table of commands' snapshots.
     pub snapshots_table: String,
-    /// The table of the events' personal data.
+    /// The table of the personal data of events and durable commands.
     pub personal_table: String,
     /// The table of erased subjects.
     pub erasures_table: String,

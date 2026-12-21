@@ -15,6 +15,7 @@ mod failures;
 mod fake_inbox;
 mod inbox_depth;
 mod memory_inbox;
+mod personal_commands;
 mod personal_crashes;
 mod submit;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]

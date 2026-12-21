@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
-use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, TraceContext};
+use crate::personal::{PersonalEntry, PersonalField, split};
+use crate::{Actor, AppendId, CommandName, CorrelationId, Decider, Error, Payload, Result, Tag, TraceContext};
 
 /// The identifier the inbox gives a submitted command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,8 +89,11 @@ pub struct NewCommand {
     pub key: AppendId,
     /// The command's name, which the worker runs it by.
     pub name: CommandName,
-    /// The command's fields.
+    /// The command's fields, but its personal ones.
     pub payload: Payload,
+    /// The command's personal fields, one entry per subject, which the inbox keeps apart from
+    /// its payload and merges back when the command is claimed.
+    pub personal: Vec<PersonalEntry>,
     /// The id of the request the command is submitted in.
     pub correlation: Option<CorrelationId>,
     /// The values the request's log lines carry, which those of the command's attempts carry too.
@@ -107,11 +111,18 @@ impl NewCommand {
     /// Returns [`Error::Invalid`] if the command's name breaks the rule for names, or if its
     /// [`encode`](Command::encode) fails.
     pub fn from_command<C: Command>(command: &C, actor: Option<Actor>, key: AppendId) -> Result<Self> {
+        let payload = command.encode()?;
+        let (payload, personal) = if C::PERSONAL.is_empty() {
+            (payload, Vec::new())
+        } else {
+            split(C::NAME, &payload, C::PERSONAL, &command.subjects()?)?
+        };
         Ok(Self {
             actor,
             key,
             name: CommandName::new(C::NAME)?,
-            payload: command.encode()?,
+            payload,
+            personal,
             correlation: None,
             log_context: Map::new(),
             trace: None,
@@ -164,6 +175,24 @@ impl NewCommand {
     note = "add `#[derive(lamport::Command)]` to `{Self}`"
 )]
 pub trait Command: Decider + Sized {
+    /// The fields the inbox keeps apart as personal data, with the keys of their subjects; none
+    /// by default.
+    ///
+    /// A command has no tags, so a field's subject is another of its fields, whose value
+    /// identifies the person: [`subjects`](Command::subjects) returns it as a tag, which erasing
+    /// matches. `#[derive(Command)]` lists the fields marked `#[personal(subject = "...")]`.
+    const PERSONAL: &'static [PersonalField] = &[];
+
+    /// Returns the subjects of the command's personal fields, each as a tag of the subject
+    /// field's key and value; none by default.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if a subject breaks the rule for tags.
+    fn subjects(&self) -> Result<Vec<Tag>> {
+        Ok(Vec::new())
+    }
+
     /// Returns the command as the inbox keeps it.
     ///
     /// # Errors

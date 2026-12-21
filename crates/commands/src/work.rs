@@ -184,7 +184,15 @@ async fn attempt(
         }),
         trace: None,
     };
-    let outcome = if claimed.attempts > policy.max_attempts {
+    // A command whose subject was erased before it ran can't run as it was submitted.
+    let erased = claimed
+        .payload
+        .erased()
+        .first()
+        .map(|subject| format!("the personal data of its subject `{subject}` was erased before it ran"));
+    let outcome = if let Some(reason) = &erased {
+        Attempted::Failed(CommandError::Failed(Error::Invalid(reason.clone())))
+    } else if claimed.attempts > policy.max_attempts {
         Attempted::Failed(CommandError::Failed(Error::Internal(format!(
             "the command used its {} attempts: the last ended with its lease, before it finished",
             policy.max_attempts
@@ -208,7 +216,10 @@ async fn attempt(
         Attempted::Done(_) => Some(CommandStatus::Done),
         Attempted::LeaseLost => None,
         Attempted::Failed(error) => {
-            let failure = policy.failure(&claimed, error);
+            let failure = match erased {
+                Some(reason) => Failure::Dead(reason),
+                None => policy.failure(&claimed, error),
+            };
             let status = match failure {
                 Failure::Rejected(_) => CommandStatus::Rejected,
                 Failure::Retry { .. } => CommandStatus::Pending,

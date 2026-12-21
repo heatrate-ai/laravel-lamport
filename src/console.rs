@@ -178,7 +178,7 @@ async fn retry(
 /// Erase a subject's personal data in every declared context, such as `lamport:erase student 42`.
 ///
 /// The events stay, with their tags; the subject's personal fields read as erased from then on.
-/// Each context that held some of the data loses its snapshots and gets a `PersonalDataErased`
+/// A durable command with the data that has not run yet settles as dead instead. Each context that held some of the data loses its snapshots and gets a `PersonalDataErased`
 /// event, so processors can delete their copies. Running it again erases only data written
 /// since. It refuses the memory store, which keeps its events in the process that appended them.
 #[command("lamport:erase")]
@@ -199,8 +199,10 @@ async fn erase(
     let shown = format!("`{}={}`", subject.key, subject.value);
     match crate::erase(subject).await? {
         0 => console.line(format!("{shown} has no personal data left to erase.")),
-        1 => console.success(format!("Erased the personal data of {shown} in 1 event.")),
-        events => console.success(format!("Erased the personal data of {shown} in {events} events.")),
+        1 => console.success(format!("Erased the personal data of {shown} in 1 event or command.")),
+        erased => console.success(format!(
+            "Erased the personal data of {shown} in {erased} events and commands."
+        )),
     }
     Ok(())
 }

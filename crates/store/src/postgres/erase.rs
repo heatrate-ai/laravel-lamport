@@ -8,7 +8,8 @@ use super::append::decided;
 use super::statement::{Statement, connection, storage};
 use super::tables::ContextTables;
 
-/// Erases the personal data of `subject` in a context, and returns how many events' data.
+/// Erases the personal data of `subject` in a context, and returns how many events' and
+/// commands' data.
 ///
 /// The subject's rows keep their reference and lose their fields, so a read tells erased data
 /// from lost data. If any were erased, the erasure is recorded, every snapshot of the context is

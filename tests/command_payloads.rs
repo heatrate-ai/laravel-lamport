@@ -21,6 +21,7 @@ async fn waiting(app: &Application, name: &str, payload: &str) {
         name: CommandName::new(name).unwrap(),
         payload: Payload::from_json(payload).unwrap(),
         correlation: None,
+        personal: Vec::new(),
         log_context: serde_json::Map::new(),
         trace: None,
     };

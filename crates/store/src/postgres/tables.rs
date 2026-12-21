@@ -101,8 +101,9 @@ pub struct ContextTables {
     pub parked: TableName,
     /// Commands' snapshots, one row per key: a state and the head it was folded up to.
     pub snapshots: TableName,
-    /// The events' personal data, one row per event and subject, found by the reference the
-    /// event keeps. An erased subject's row keeps the reference without the data.
+    /// The personal data of events and durable commands, one row per event or command and
+    /// subject, found by the reference each keeps. An erased subject's row keeps the reference
+    /// without the data.
     pub personal: TableName,
     /// The erased subjects, one row per subject, with when each was erased.
     pub erasures: TableName,
@@ -233,8 +234,6 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         tags,
         append_receipts,
         head,
-        commands,
-        dead_letters,
         ..
     } = tables;
     // Names are checked, so quoting them is enough. PostgreSQL names the indexes and keys,
@@ -287,46 +286,10 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
             )"#
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
-        // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
-        // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
-        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`.
-        format!(
-            r#"CREATE TABLE "{commands}" (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                actor text,
-                idempotency_key text NOT NULL,
-                name text NOT NULL,
-                payload json NOT NULL,
-                correlation text,
-                log_context json NOT NULL,
-                trace text,
-                trace_state text,
-                status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
-                attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-                claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
-                available_at timestamptz NOT NULL,
-                locked_until timestamptz,
-                last_error text,
-                result json,
-                created_at timestamptz NOT NULL,
-                updated_at timestamptz NOT NULL,
-                UNIQUE NULLS NOT DISTINCT (actor, idempotency_key)
-            )"#
-        ),
-        // What a claim scans: the pending commands, in the order they become available.
-        format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
-        format!(
-            r#"CREATE TABLE "{dead_letters}" (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                command_id bigint NOT NULL UNIQUE REFERENCES "{commands}" (id) ON DELETE CASCADE,
-                attempts integer NOT NULL CHECK (attempts >= 0),
-                error text NOT NULL,
-                failed_at timestamptz NOT NULL
-            )"#
-        ),
     ];
     for statement in statements
         .into_iter()
+        .chain(inbox_tables(&tables.commands, &tables.dead_letters))
         .chain(processor_tables(&tables.checkpoints, &tables.parked))
         .chain(snapshot_tables(&tables.snapshots))
         .chain(beside_the_events(tables))
@@ -396,7 +359,53 @@ fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
     ]
 }
 
-/// Returns the statements that create the tables of the events' personal data.
+/// Returns the statements that create the inbox of durable commands and its dead letters.
+fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
+    [
+        // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
+        // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
+        // have no actor and share their keys, which needs `NULLS NOT DISTINCT`.
+        format!(
+            r#"CREATE TABLE "{commands}" (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            actor text,
+            idempotency_key text NOT NULL,
+            name text NOT NULL,
+            payload json NOT NULL,
+            correlation text,
+            log_context json NOT NULL,
+            trace text,
+            trace_state text,
+            status text NOT NULL CHECK (status IN ('pending', 'done', 'rejected', 'dead')),
+            attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            claims integer NOT NULL DEFAULT 0 CHECK (claims >= 0),
+            available_at timestamptz NOT NULL,
+            locked_until timestamptz,
+            last_error text,
+            result json,
+            created_at timestamptz NOT NULL,
+            updated_at timestamptz NOT NULL,
+            reference uuid,
+            UNIQUE NULLS NOT DISTINCT (actor, idempotency_key)
+        )"#
+        ),
+        // What pruning personal data kept on another connection looks commands up by.
+        format!(r#"CREATE INDEX ON "{commands}" (reference) WHERE reference IS NOT NULL"#),
+        // What a claim scans: the pending commands, in the order they become available.
+        format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
+        format!(
+            r#"CREATE TABLE "{dead_letters}" (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            command_id bigint NOT NULL UNIQUE REFERENCES "{commands}" (id) ON DELETE CASCADE,
+            attempts integer NOT NULL CHECK (attempts >= 0),
+            error text NOT NULL,
+            failed_at timestamptz NOT NULL
+        )"#
+        ),
+    ]
+}
+
+/// Returns the statements that create the tables of the personal data of events and commands.
 fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
     [
         // One row per event and subject, under the reference the event keeps, a UUID ordered by
