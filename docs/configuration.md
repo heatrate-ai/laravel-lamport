@@ -128,7 +128,7 @@ You may change the limits at any time. If you lower them, stored events are stil
 
 On PostgreSQL, each append and each durable command's submission notifies the workers as its transaction commits. A queue worker then runs the processors that read the context, and works its inbox, tens of milliseconds after the commit instead of at its next poll. `lamport:work` does the same for its contexts' inboxes. The three-second polls carry on beside it: they catch up whatever a worker missed while it wasn't listening, and run what comes due with time, such as a command's next attempt.
 
-To hear the notifications, each queue worker and each `lamport:work` process keeps one more connection open, for each database its contexts use. It is built from the context's connection settings: the writer's URL, the SSL mode and certificates, and the password provider. If it fails, the worker logs the error and polls meanwhile, and opens it again no sooner than five seconds later. A stopping queue worker waits up to a second for it to close.
+To hear the notifications, each queue worker and each `lamport:work` process keeps one more connection open, for each database its contexts use. It is built from the context's connection settings: the first write host, or else the connection's own URL, the SSL mode and certificates, and the password provider. If it fails, or goes silent for about a minute, the worker logs the error and polls meanwhile, and opens it again no sooner than five seconds later. A stopping queue worker waits up to a second for it to close.
 
 A connection through a pooler in transaction mode, such as PgBouncer's, can't listen. Point the listening connection at the database server itself with `LAMPORT_LISTEN_URL`, or for a declared context with its own variable, such as `LAMPORT_BILLING_LISTEN_URL`:
 
@@ -149,8 +149,9 @@ The application refuses to boot, naming the problem, when:
 - a context's name or a table name breaks its rule,
 - two tables on one connection have the same name, in one context or two,
 - the default context is not declared, such as after changing `default_context` in code,
+- a listen URL, such as `LAMPORT_LISTEN_URL`, is not a PostgreSQL URL,
 - `LAMPORT_COMMAND_LEASE`, `LAMPORT_COMMAND_MAX_ATTEMPTS`, `LAMPORT_MAX_PAYLOAD_BYTES`, or `LAMPORT_MAX_TAGS` is `0`,
 - `LAMPORT_STORE=postgres` is set without the `database-postgres` feature, or
 - two registered commands have the same name.
 
-The table checks apply under the memory store too, so a configuration that would fail on `PostgreSQL` fails in development first.
+The table and listen URL checks apply under the memory store too, so a configuration that would fail on `PostgreSQL` fails in development first.

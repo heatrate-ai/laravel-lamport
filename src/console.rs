@@ -104,6 +104,15 @@ async fn work(
         if failures.len() == contexts.len() || (idle && stop_when_empty) {
             return failures.into_iter().next().map_or(Ok(()), |error| Err(error.into()));
         }
+        #[cfg(feature = "database-postgres")]
+        if !idle
+            && let Some(submissions) = submissions.as_mut()
+            && let Err(error) = submissions.read_arrived().await
+        {
+            console.error(format!(
+                "listening for submissions failed, so polling meanwhile: {error}"
+            ));
+        }
         if idle {
             let pause = Duration::from_secs(sleep);
             #[cfg(feature = "database-postgres")]

@@ -180,6 +180,26 @@ impl Submissions {
         })
     }
 
+    /// Reads what has arrived without waiting, for `lamport:work` to call while it is busy: a
+    /// connection that nobody reads holds back PostgreSQL's notification queue for every
+    /// database on the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a connection is lost.
+    pub(crate) async fn read_arrived(&mut self) -> Result<(), Error> {
+        for listener in &mut self.listening.listeners {
+            if let Err(error) = listener.wait(Duration::ZERO).await {
+                self.listening = Listening {
+                    listeners: Vec::new(),
+                    failed_at: Some(Instant::now()),
+                };
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Waits up to `longest`, or less once a submission to one of the contexts commits.
     ///
     /// It opens the listening connections first if there are none, and then returns at once,
@@ -264,11 +284,15 @@ async fn paused_until(until: Instant) -> bool {
 }
 
 /// Returns whether the application has begun to shut down.
-// ponytail: Laravel for Rust shows shutdown to a package only by refusing background work, so the
-// tick asks once a second, and a stopping worker waits up to a second for it. Await the
-// framework's shutdown signal once it offers one.
+// ponytail: Laravel for Rust shows shutdown to a package only by refusing `task::background`, so
+// the tick asks once a second, starting a task that does nothing, and a stopping worker waits up
+// to a second for it. Await the framework's shutdown signal once it offers one.
 fn stopping() -> bool {
-    laravel::task::background(async { Ok(()) }).is_err()
+    // Laravel gives each background task a span, which would be exported every second: with no
+    // subscriber, the probe's span is never created.
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+        laravel::task::background(async { Ok(()) }).is_err()
+    })
 }
 
 /// Returns the declared contexts that `notifications` woke: those with new events, and those

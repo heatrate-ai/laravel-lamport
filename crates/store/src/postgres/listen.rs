@@ -1,5 +1,6 @@
 //! The listening connection: a PostgreSQL connection of Lamport's own that waits for notifications.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -18,11 +19,15 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::statement::storage;
 
-/// The most notifications one [`Listener::wait`] takes, so that a flood can't hold it forever.
-const MOST: usize = 1024;
+/// The most messages one [`Listener::wait`] reads past the first, so that a flood can't hold it
+/// forever. It keeps each distinct notification once, so what it holds stays small.
+// ponytail: a caller that runs work between waits reads at most this many messages a wait; a
+// server sending more, for as long, backs up PostgreSQL's notification queue behind this listener.
+// Read on a task of its own then.
+const MOST: usize = 1 << 16;
 
 /// A channel that Lamport notifies when it commits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Channel {
     /// Appended events, with the context's name as the payload.
     Events,
@@ -49,7 +54,7 @@ impl Channel {
 }
 
 /// A notification a [`Listener`] received: its channel and its payload.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Notification {
     /// The channel it came on.
     pub channel: Channel,
@@ -71,7 +76,7 @@ pub struct Listener {
     messages: Messages,
     /// The server's `host:port` or socket, for errors. It never holds credentials.
     endpoint: String,
-    received: Vec<Notification>,
+    received: BTreeSet<Notification>,
 }
 
 impl std::fmt::Debug for Listener {
@@ -86,7 +91,7 @@ impl Listener {
     /// Opens a listening connection to the writer of the database connection `connection`, or of
     /// the default connection.
     ///
-    /// The writer is the connection's first write URL, or else its source. `listen_url`, when
+    /// The writer is the connection's first write host, or else its source. `listen_url`, when
     /// given, replaces both, for a connection that goes through a pooler in transaction mode,
     /// where `LISTEN` doesn't work. The connection's password provider gives the password either
     /// way, and its acquire timeout bounds the login.
@@ -115,39 +120,15 @@ impl Listener {
     /// Returns [`Error::Invalid`] if the TLS files can't be read, and [`Error::Storage`] if the
     /// server can't be reached in time or refuses the login.
     pub(crate) async fn connect(options: &PostgresOptions, timeout: Duration) -> Result<Self> {
+        #[cfg(not(unix))]
+        if let Some(socket) = &options.socket {
+            return Err(Error::Invalid(format!(
+                "PostgreSQL can't connect through the Unix socket {} on this platform",
+                socket.display()
+            )));
+        }
         let endpoint = endpoint(options);
-        let mut config = tokio_postgres::Config::new();
-        match &options.socket {
-            #[cfg(unix)]
-            Some(socket) => {
-                config.host_path(socket);
-            }
-            #[cfg(not(unix))]
-            Some(socket) => {
-                return Err(Error::Invalid(format!(
-                    "PostgreSQL can't connect through the Unix socket {} on this platform",
-                    socket.display()
-                )));
-            }
-            None => {
-                config.host(&options.host);
-            }
-        }
-        config.port(options.port);
-        config.user(&options.username);
-        if let Some(password) = &options.password {
-            config.password(password);
-        }
-        if let Some(database) = &options.database {
-            config.dbname(database);
-        }
-        if let Some(application_name) = &options.application_name {
-            config.application_name(application_name);
-        }
-        if let Some(pg_options) = &options.options {
-            config.options(pg_options);
-        }
-        config.connect_timeout(timeout);
+        let mut config = settings(options, timeout);
 
         let (client, messages) = match client_config(
             options.ssl_mode,
@@ -172,7 +153,7 @@ impl Listener {
             client,
             messages,
             endpoint,
-            received: Vec::new(),
+            received: BTreeSet::new(),
         })
     }
 
@@ -213,10 +194,13 @@ impl Listener {
     }
 
     /// Waits up to `longest` for a notification, then returns it and every other that has
-    /// arrived, in the order they were sent, or nothing once `longest` has passed.
+    /// arrived, each distinct one once, or nothing once `longest` has passed.
     ///
     /// The notifications of one transaction arrive together when it commits. PostgreSQL sends
-    /// one notification for each distinct payload a transaction sends on a channel.
+    /// one notification for each distinct payload a transaction sends on a channel, and this
+    /// keeps one for each that several transactions sent. With a `longest` of zero, it only
+    /// reads what has arrived, which keeps the server from holding notifications back for this
+    /// connection while its caller is busy.
     ///
     /// # Errors
     ///
@@ -230,13 +214,53 @@ impl Listener {
                 Err(_) => return Ok(Vec::new()),
             }
         }
-        while self.received.len() < MOST
-            && let Some(message) = self.messages.next().now_or_never()
-        {
+        for _ in 0..MOST {
+            let Some(message) = self.messages.next().now_or_never() else {
+                break;
+            };
             take(&self.endpoint, &mut self.received, message)?;
         }
-        Ok(std::mem::take(&mut self.received))
+        Ok(std::mem::take(&mut self.received).into_iter().collect())
     }
+}
+
+/// Returns the connection's settings from `options`, giving up on connecting after `timeout`.
+///
+/// TCP keepalives notice a connection that died without a word, such as after a failover or
+/// behind a firewall that forgets it, within about a minute, instead of the operating system's
+/// two hours: a listening connection otherwise only waits.
+fn settings(options: &PostgresOptions, timeout: Duration) -> tokio_postgres::Config {
+    let mut config = tokio_postgres::Config::new();
+    match &options.socket {
+        #[cfg(unix)]
+        Some(socket) => {
+            config.host_path(socket);
+        }
+        // `connect` refuses a socket where there are none.
+        _ => {
+            config.host(&options.host);
+        }
+    }
+    config.port(options.port);
+    config.user(&options.username);
+    if let Some(password) = &options.password {
+        config.password(password);
+    }
+    if let Some(database) = &options.database {
+        config.dbname(database);
+    }
+    if let Some(application_name) = &options.application_name {
+        config.application_name(application_name);
+    }
+    if let Some(pg_options) = &options.options {
+        config.options(pg_options);
+    }
+    config.connect_timeout(timeout);
+    config.keepalives(true);
+    config.keepalives_idle(Duration::from_secs(30));
+    config.keepalives_interval(Duration::from_secs(10));
+    config.keepalives_retries(3);
+    config
 }
 
 /// Connects with `tls`, and returns the client and what the connection sends besides results.
@@ -272,7 +296,7 @@ where
 /// Returns [`Error::Storage`] if the connection failed or closed.
 fn take(
     endpoint: &str,
-    received: &mut Vec<Notification>,
+    received: &mut BTreeSet<Notification>,
     message: Option<std::result::Result<AsyncMessage, tokio_postgres::Error>>,
 ) -> Result<()> {
     match message {
@@ -280,7 +304,7 @@ fn take(
         Some(Err(error)) => Err(failure(endpoint, &error)),
         Some(Ok(AsyncMessage::Notification(notification))) => {
             if let Some(channel) = Channel::named(notification.channel()) {
-                received.push(Notification {
+                received.insert(Notification {
                     channel,
                     payload: notification.payload().to_owned(),
                 });
@@ -312,31 +336,77 @@ fn endpoint(options: &PostgresOptions) -> String {
     }
 }
 
-/// Returns the options of the connection's writer: `listen_url`, or else the first URL among
-/// the connection's write hosts, or else its source.
+/// Checks that `url` is a PostgreSQL URL a listening connection can use, for the checks at boot.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Invalid`] if that is not a PostgreSQL URL or PostgreSQL's options.
+/// Returns [`Error::Invalid`] if it is not, saying why without quoting it, since it can hold a
+/// password.
+pub fn check_listen_url(url: &str) -> Result<()> {
+    parse_url(url).map(drop)
+}
+
+/// Returns the options of the connection's writer: `listen_url`, or else the connection's first
+/// write host, or else its source.
+///
+/// A write host is a URL of its own, or an address such as `primary:5432` that replaces the
+/// source's host, and its port when it gives one, as Laravel for Rust's connections apply it.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if that is not a PostgreSQL URL or PostgreSQL's options, or if an
+/// address has an invalid port.
 pub(crate) fn writer_options(config: &ConnectionConfig, listen_url: Option<&str>) -> Result<PostgresOptions> {
     if let Some(url) = listen_url {
         return parse_url(url);
     }
-    let written = config
-        .write
-        .iter()
-        .flat_map(|write| &write.hosts)
-        .find_map(|host| match host {
-            Host::Url(url) => Some(url),
-            Host::Address(_) => None,
-        });
-    match (written, &config.source) {
-        (Some(url), _) | (None, Source::Url(url)) => parse_url(url),
-        (None, Source::Postgres(options)) => Ok(options.clone()),
-        (None, _) => Err(Error::Invalid(
-            "Lamport listens only on a PostgreSQL connection".to_owned(),
-        )),
+    let address = match config.write.iter().flat_map(|write| &write.hosts).next() {
+        Some(Host::Url(url)) => return parse_url(url),
+        Some(Host::Address(address)) => Some(address),
+        None => None,
+    };
+    let mut options = match &config.source {
+        Source::Url(url) => parse_url(url)?,
+        Source::Postgres(options) => options.clone(),
+        _ => {
+            return Err(Error::Invalid(
+                "Lamport listens only on a PostgreSQL connection".to_owned(),
+            ));
+        }
+    };
+    if let Some(address) = address {
+        let (host, port) = host_and_port(address)?;
+        host.clone_into(&mut options.host);
+        options.socket = None;
+        if let Some(port) = port {
+            options.port = port;
+        }
     }
+    Ok(options)
+}
+
+/// Splits an address such as `primary`, `10.0.0.6:5432`, or `[::1]:5432` into its host and port,
+/// as Laravel for Rust does.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if the port is not a number.
+fn host_and_port(address: &str) -> Result<(&str, Option<u16>)> {
+    let (host, port) = match address.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((host, "")) => (host, None),
+        Some((host, rest)) => (host, Some(rest.strip_prefix(':').unwrap_or(rest))),
+        None => match address.split_once(':') {
+            Some((host, port)) if !port.contains(':') => (host, Some(port)),
+            _ => (address, None),
+        },
+    };
+    let port = port
+        .map(|port| {
+            port.parse()
+                .map_err(|_unparsed| Error::Invalid(format!("the database host `{address}` has an invalid port")))
+        })
+        .transpose()?;
+    Ok((host, port))
 }
 
 /// Replaces the password with the one the connection's password provider gives, if it has one,
@@ -647,6 +717,7 @@ impl ServerCertVerifier for VerifyCaOnly {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use lamport_core::Error;
     use laravel::config::database::{ConnectionConfig, Endpoint, PostgresOptions, Source, SslMode};
@@ -655,7 +726,7 @@ mod tests {
     use rustls::pki_types::{PrivateKeyDer, ServerName};
     use rustls::{ClientConnection, ServerConfig, ServerConnection};
 
-    use super::{client_config, login, parse_url, writer_options};
+    use super::{client_config, login, parse_url, settings, writer_options};
 
     #[test]
     fn a_url_gives_the_host_port_user_password_and_database() {
@@ -723,18 +794,47 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_that_dies_without_a_word_is_noticed_within_about_a_minute() {
+        let config = settings(&parse_url("postgres://app@db/shop").unwrap(), Duration::from_secs(5));
+
+        assert!(config.get_keepalives());
+        let (Some(interval), Some(retries)) = (config.get_keepalives_interval(), config.get_keepalives_retries())
+        else {
+            panic!("the operating system's keepalives notice it after two hours or more");
+        };
+        let noticed = config.get_keepalives_idle() + interval * retries;
+        assert!(noticed <= Duration::from_secs(90), "noticed after {noticed:?}");
+    }
+
+    #[test]
     fn the_writer_url_wins_over_the_source_and_the_listen_url_over_both() {
         let mut config = ConnectionConfig::new("postgres://app@pooler:6432/shop");
         assert_eq!(writer_options(&config, None).unwrap().host, "pooler");
 
-        // An address keeps the source's login, as the framework's dumps read it: the writer's URL
-        // is the first one written.
+        // The first write host is the writer: a URL of its own, or an address that replaces the
+        // source's host, and its port when it has one, keeping the rest.
         config.write = Some(
-            "replica:5432,postgres://app@primary:5432/shop"
+            "postgres://app@primary:5432/shop,replica:5432"
                 .parse::<Endpoint>()
                 .unwrap(),
         );
         assert_eq!(writer_options(&config, None).unwrap().host, "primary");
+        config.write = Some("[::1]:5433,postgres://app@other/shop".parse::<Endpoint>().unwrap());
+        let options = writer_options(&config, None).unwrap();
+        assert_eq!(
+            (
+                options.host.as_str(),
+                options.port,
+                options.username.as_str(),
+                options.database.as_deref()
+            ),
+            ("::1", 5433, "app", Some("shop"))
+        );
+        config.write = Some(Endpoint::hosts(["primary"]));
+        let options = writer_options(&config, None).unwrap();
+        assert_eq!((options.host.as_str(), options.port), ("primary", 6432));
+        config.write = Some(Endpoint::hosts(["primary:port"]));
+        assert!(matches!(writer_options(&config, None), Err(Error::Invalid(_))));
 
         let options = writer_options(&config, Some("postgres://app@direct:5432/shop")).unwrap();
         assert_eq!(options.host, "direct");
@@ -1025,6 +1125,32 @@ mod tests {
                     payload: sent.clone()
                 }]
             );
+        }
+
+        #[tokio::test]
+        async fn a_wait_takes_every_notification_that_has_arrived_once_each() {
+            let mut listening = listener().await;
+            listening.listen(Channel::Events).await.unwrap();
+            let prefix = payload("many");
+
+            // Two transactions, each with the same 1,500 payloads: a session's own notifications
+            // reach it once each commits, while its next statement runs.
+            let send =
+                format!("SELECT count(pg_notify('lamport_events', '{prefix}-' || n)) FROM generate_series(1, 1500) n");
+            for sql in [send.as_str(), send.as_str(), "SELECT 1"] {
+                listening.execute(sql).await.unwrap();
+            }
+            let taken = listening.wait(Duration::ZERO).await.unwrap();
+
+            let mut mine: Vec<String> = taken
+                .into_iter()
+                .filter(|notification| notification.payload.starts_with(&prefix))
+                .map(|notification| notification.payload)
+                .collect();
+            mine.sort();
+            let mut expected: Vec<String> = (1..=1500).map(|n| format!("{prefix}-{n}")).collect();
+            expected.sort();
+            assert_eq!(mine, expected, "each payload once, all of them in one wait");
         }
 
         #[tokio::test]

@@ -29,8 +29,8 @@ const PRUNE_TASK: &str = "lamport:prune-receipts";
 /// runs every three seconds, and runs the event processors in a tick named `lamport:process`,
 /// as often. A tick named `lamport:wake` runs them as soon as an append or a submission commits,
 /// unless [`Lamport::notify`] is off. Boot fails if the config is not usable: a context or table name
-/// that breaks its rule, a table claimed twice on one connection, a default context that is not
-/// declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
+/// that breaks its rule, a table claimed twice on one connection, a listen URL that is not
+/// PostgreSQL's, a default context that is not declared, a durable command lease, maximum of attempts, or [limit](crate::Limits) of zero, or
 /// the `postgres` store without the `database-postgres` feature. It also fails if two registered
 /// commands share a name, or if a registered processor's name is used twice, breaks the rule for
 /// names, or names a context that is not declared.
@@ -198,22 +198,29 @@ fn engine(config: &Lamport) -> Result<Store> {
 
 #[cfg(feature = "database-postgres")]
 mod postgres {
-    use lamport_core::{ContextName, Result};
+    use lamport_core::{ContextName, Error, Result};
     use lamport_store::{ContextTables, TableName};
 
     use crate::config::{ContextConfig, Lamport};
 
-    /// Returns each declared context with its tables, every name checked.
+    /// Returns each declared context with its tables, every name and listen URL checked.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) for a context or table name
-    /// that breaks its rule.
+    /// that breaks its rule, or a listen URL that is not PostgreSQL's.
     pub(super) fn contexts(config: &Lamport) -> Result<Vec<(ContextName, ContextTables)>> {
         config
             .contexts
             .iter()
-            .map(|(name, context)| Ok((ContextName::new(name.as_str())?, tables(context)?)))
+            .map(|(name, context)| {
+                if let Some(url) = &context.listen_url {
+                    lamport_store::check_listen_url(url).map_err(|error| {
+                        Error::Invalid(format!("the listen URL of the context `{name}` is invalid: {error}"))
+                    })?;
+                }
+                Ok((ContextName::new(name.as_str())?, tables(context)?))
+            })
             .collect()
     }
 

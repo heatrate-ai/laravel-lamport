@@ -188,14 +188,14 @@ mod slow {
         let mut listener = listening(Channel::Commands).await;
 
         store.submit(acted, &command("first")).await.unwrap();
-        assert!(store.submit(acted, &command("first")).await.unwrap().deduplicated);
-        store.submit(acted, &command("second")).await.unwrap();
         store.submit(last, &command("last")).await.unwrap();
+        let first = contexts.received(&mut listener).await;
+        // A wait keeps one of each, so the repeat is looked for in a wait of its own.
+        assert!(store.submit(acted, &command("first")).await.unwrap().deduplicated);
+        store.submit(last, &command("last again")).await.unwrap();
 
-        assert_eq!(
-            contexts.received(&mut listener).await,
-            [submitted(acted), submitted(acted), submitted(last)]
-        );
+        assert_eq!(first, [submitted(acted), submitted(last)]);
+        assert_eq!(contexts.received(&mut listener).await, [submitted(last)]);
         contexts.drop().await;
     }
 

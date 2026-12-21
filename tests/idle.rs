@@ -137,6 +137,42 @@ mod slow {
         super::a_batch_that_fails_marks_its_span_failed_without_the_errors_message(app).await;
     }
 
+    /// A worker whose contexts listen on the server's own database: the test's copy is out of the
+    /// listening connection's reach.
+    fn listening() -> Application {
+        crate::traces::exporting(
+            crate::traces::installed(crate::support::configure())
+                .with_env("LAMPORT_LISTEN_URL", crate::support::database_url("postgres"))
+                .with_env("LAMPORT_BILLING_LISTEN_URL", crate::support::database_url("postgres")),
+        )
+    }
+
+    /// The tick that waits for notifications exports its own spans, and nothing while it waits,
+    /// though it looks once a second whether the worker is stopping.
+    #[laravel::test(app = listening)]
+    async fn a_queue_worker_waiting_to_wake_exports_nothing_beneath_its_tick(app: Application) {
+        let _logs = app.init_logging().expect("the logger installs");
+        app.boot().await.unwrap();
+        // The first run opens the connection and catches up.
+        app.tick("lamport:wake").await.unwrap();
+        EXPORTED.reset();
+
+        // Other tests' notifications may end a run, so the worker runs the tick again, as it does.
+        let waited = laravel::task::timeout(std::time::Duration::from_millis(2500), async {
+            loop {
+                app.tick("lamport:wake").await.unwrap();
+            }
+        })
+        .await;
+
+        assert!(waited.is_err(), "the tick kept running");
+        let names: Vec<_> = exported().into_iter().map(|span| span.name).collect();
+        assert!(
+            names.iter().all(|name| name == "lamport:wake"),
+            "only the tick's own span: {names:?}"
+        );
+    }
+
     /// Laravel exports a span for each tick, which Lamport can't turn off; nothing is beneath it.
     #[laravel::test(app = on_postgres)]
     async fn an_idle_queue_worker_exports_only_laravels_spans_of_its_ticks(app: Application) {

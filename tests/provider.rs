@@ -103,6 +103,19 @@ async fn boot_refuses_a_zero_command_lease_or_max_attempts() {
     );
 }
 
+/// A worker would otherwise retry it every few seconds, and never wake.
+#[tokio::test]
+async fn boot_refuses_a_listen_url_that_is_not_postgresql_without_quoting_it() {
+    for url in ["mysql://app:s3cret-a@db/shop", "postgres://app:s3cret-b@db:port/shop"] {
+        let app = configure(&[("LAMPORT_STORE", "memory"), ("LAMPORT_LISTEN_URL", url)]).create();
+
+        let message = boot_error(app).await;
+
+        assert!(message.contains("the listen URL of the context `lamport`"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+}
+
 #[tokio::test]
 async fn boot_refuses_a_zero_payload_or_tag_limit() {
     for variable in ["LAMPORT_MAX_PAYLOAD_BYTES", "LAMPORT_MAX_TAGS"] {
