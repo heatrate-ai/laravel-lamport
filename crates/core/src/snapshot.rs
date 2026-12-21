@@ -15,9 +15,8 @@ use crate::{Error, Result};
 ///
 /// A decider opts in by returning `Some` from [`Decider::snapshots`](crate::Decider::snapshots).
 /// A command then starts from the latest snapshot of its state, if there is one, and folds only
-/// the events appended since. A snapshot only ever saves time: one that is missing, of another
-/// version, or no longer decodes is ignored, and the command folds every event, as it would
-/// without snapshots.
+/// the events appended since. One that is missing, of another version, or no longer decodes is
+/// ignored, and the command folds every event, as it would without snapshots.
 ///
 /// Commands with the same criteria share a snapshot, so a snapshotted decider's
 /// [`evolve`](crate::Decider::evolve) must depend only on the events, never on the command's
@@ -70,8 +69,11 @@ pub struct Snapshots<S> {
 impl<S> Snapshots<S> {
     /// Returns snapshots of a state whose shape is `version`.
     ///
-    /// Raise the version whenever the state's shape changes: snapshots of another version are
-    /// ignored, so the first command after a deploy folds every event and writes a new one.
+    /// Raise the version whenever the state's fields change, or [`evolve`](crate::Decider::evolve)
+    /// folds the same events into something else: snapshots of another version are ignored, so
+    /// the first command after a deploy folds every event and writes a new one. Without a new
+    /// version, an old snapshot that still decodes, as one usually does after a field is removed
+    /// or an optional one added, is folded on as if it were current.
     #[must_use]
     pub fn version(version: u32) -> Self
     where

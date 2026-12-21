@@ -15,7 +15,7 @@ Each time a [command](commands.md) runs, it folds every event its criteria selec
 
 On PostgreSQL, a command over 10,000 events took 17.4 ms without a snapshot and 1.2 ms from one in our measurements. Over 10 events, both took 0.8 ms: the snapshot comes back in the same statement as the events, so it costs nothing on a short history.
 
-A snapshot never changes a decision. The command decides on the same state it would have folded from the first event, and its append still fails if an event its criteria select was appended since the read.
+As long as you [raise the version](#changing-the-state) when the state changes, a snapshot never changes a decision. The command decides on the same state it would have folded from the first event, and its append still fails if an event its criteria select was appended since the read.
 
 <a name="declaring-snapshots"></a>
 ## Declaring snapshots
@@ -73,7 +73,9 @@ Some(Snapshots::version(2))
 
 The next run ignores the snapshots of version 1, folds every event once, and writes one of version 2. The old snapshots are [pruned](#pruning) later.
 
-Keeping the version when only the fields changed is safe but slow: a snapshot whose state no longer decodes is ignored, with a warning in the log, and every event is folded again. Keeping it when `evolve` changed is not safe. The old state still decodes, so the command decides on what the old `evolve` folded.
+Never keep the version across such a change. An old snapshot usually still decodes: serde skips a removed field, and fills an added `Option` field, or one marked `#[serde(default)]`, with its default. The command then folds on from a state that misses what the earlier events said, and decides on it. After a change to `evolve`, the old state decodes as it is, so the command decides on what the old `evolve` folded.
+
+Only a snapshot that no longer decodes, such as one missing a field the state requires, is ignored, with a warning in the log, and every event is folded again. Treat that as a fallback, not as a reason to skip the version.
 
 <a name="where-snapshots-are-kept"></a>
 ## Where snapshots are kept
