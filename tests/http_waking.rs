@@ -12,14 +12,11 @@ mod slow {
     use laravel::testing::prelude::*;
 
     use crate::http_courses::{define, subscribe, subscribe_durably};
-    use crate::support::database_url;
+    use crate::support::{WOKEN_WITHIN, database_url};
     use crate::workbench;
 
     /// The tick that waits for notifications.
     const WAKE: &str = "lamport:wake";
-
-    /// What a woken worker takes at most.
-    const WITHIN: Duration = Duration::from_secs(1);
 
     /// The connection to the server's `postgres` database, which creates and drops this test's.
     const ADMIN: &str = "admin";
@@ -68,7 +65,7 @@ mod slow {
         let ticking = async {
             loop {
                 app.tick(WAKE).await.unwrap();
-                if done().await || started.elapsed() > WITHIN * 5 {
+                if done().await || started.elapsed() > WOKEN_WITHIN {
                     break;
                 }
             }
@@ -118,8 +115,11 @@ mod slow {
         subscribe_durably(&app, "rust-101", "grace", "req-1")
             .await
             .assert_json_path("status", "done");
-        assert!(shown < WITHIN, "the roster showed the subscription after {shown:?}");
-        assert!(done < WITHIN, "the durable subscription showed after {done:?}");
+        assert!(
+            shown < WOKEN_WITHIN,
+            "the roster showed the subscription after {shown:?}"
+        );
+        assert!(done < WOKEN_WITHIN, "the durable subscription showed after {done:?}");
         admin(format!("DROP DATABASE {OWN} WITH (FORCE)")).await;
     }
 }

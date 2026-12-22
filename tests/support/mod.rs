@@ -29,6 +29,13 @@ pub fn tagged(tags: &[(&str, &str)]) -> Criterion {
     }
 }
 
+/// How long a test of waking waits for a notification to do its work.
+///
+/// It is half the 30 seconds that the wake tick, and `lamport:work` as these tests run it, wait
+/// when no notification comes, so what happens within it happened because of one. It says nothing
+/// of how fast a wake is: on a server that other tests keep busy, a woken worker takes seconds.
+pub const WOKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
+
 laravel::db::migrations!(fn migrations = "tests/database/migrations");
 
 /// Returns the test application: the package's migrations on a `PostgreSQL` test database.

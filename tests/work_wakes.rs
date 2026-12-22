@@ -11,10 +11,7 @@ mod slow {
     use laravel::testing::prelude::*;
 
     use crate::support::committed::{COMMITTED, committed_database, drop_tables};
-    use crate::support::{committing_config, database_url};
-
-    /// Well under the seconds the command waits between polls in these tests.
-    const PROMPTLY: Duration = Duration::from_secs(2);
+    use crate::support::{WOKEN_WITHIN, committing_config, database_url};
 
     /// This process's own name: tests share the database that commits, and its notifications.
     fn own() -> String {
@@ -106,7 +103,7 @@ mod slow {
             if found == Some(1) {
                 return;
             }
-            assert!(started.elapsed() < PROMPTLY, "`lamport:work` never listened");
+            assert!(started.elapsed() < WOKEN_WITHIN, "`lamport:work` never listened");
             laravel::task::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -144,7 +141,7 @@ mod slow {
             lamport::submit(note, "req-1").await.unwrap();
             loop {
                 let events = store.read(context, &[], Position::ZERO, None).await.unwrap().events;
-                if !events.is_empty() || started.elapsed() > PROMPTLY * 3 {
+                if !events.is_empty() || started.elapsed() > WOKEN_WITHIN {
                     return started.elapsed();
                 }
                 laravel::task::sleep(Duration::from_millis(20)).await;
@@ -165,7 +162,7 @@ mod slow {
 
         let took = worked(&app, "--sleep 30", listening(), &context, &store).await;
 
-        assert!(took < PROMPTLY, "the command was worked after {took:?}");
+        assert!(took < WOKEN_WITHIN, "the command was not worked within {took:?}");
         drop_tables(&tables).await;
     }
 
@@ -185,7 +182,7 @@ mod slow {
         )
         .await;
 
-        assert!(took < PROMPTLY * 2, "the command was worked after {took:?}");
+        assert!(took < WOKEN_WITHIN, "the command was not worked within {took:?}");
         drop_tables(&tables).await;
     }
 }
