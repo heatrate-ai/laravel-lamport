@@ -7,6 +7,7 @@
 
 mod http_courses;
 mod http_health;
+mod http_identity;
 mod http_personal_data;
 mod http_roster;
 mod http_snapshots;

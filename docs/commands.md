@@ -292,7 +292,7 @@ The first run under a key leaves a receipt, even if the command decided nothing.
 
 A key belongs to the user who sends it, so two users who send the same key each run their own command. Lamport knows the user on routes with the [`Record` middleware](installation.md#recording-who-sends-a-request).
 
-Guests share their keys, because Lamport can't tell them apart: a guest who sends a key another guest has used gets that guest's answer, and their own command doesn't run. Have their clients make up a random key for each request, such as a UUID, and not a guessable one, such as an email address or a counter.
+Guests share their keys, on a route that [records them as anonymous](installation.md#recording-who-sends-a-request), because Lamport can't tell them apart: a guest who sends a key another guest has used gets that guest's answer, and their own command doesn't run. Have their clients make up a random key for each request, such as a UUID, and not a guessable one, such as an email address or a counter.
 
 <a name="running-now-or-later"></a>
 ### Running now or later

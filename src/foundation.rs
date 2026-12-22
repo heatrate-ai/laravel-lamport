@@ -33,7 +33,10 @@ const PERSONAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(1);
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
-/// [`prune_receipts`], [`prune_commands`], [`prune_snapshots`], and [`prune_personal`] daily. It adds the console commands `lamport:work`, which works durable
+/// [`prune_receipts`], [`prune_commands`], [`prune_snapshots`], and [`prune_personal`] daily. It adds
+/// a global middleware that marks each HTTP request, so that a command run in one fails unless the
+/// route's [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous) said who's
+/// asking. It adds the console commands `lamport:work`, which works durable
 /// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:erase`, which
 /// erases a subject's personal data, `lamport:replay`,
 /// which builds an event processor's read model again, `lamport:processors`, which shows where
@@ -67,6 +70,8 @@ impl ServiceProvider for LamportServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
+        // Every request is marked, so a command run in one knows it must have been told who's asking.
+        app.middleware().append(crate::http::MarkRequest);
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
         app.schedule().call(prune_commands).name(PRUNE_COMMANDS_TASK).daily();
         app.schedule().call(prune_snapshots).name(PRUNE_SNAPSHOTS_TASK).daily();

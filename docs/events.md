@@ -207,7 +207,7 @@ Lamport records who caused each event and what led to it. You don't write any of
 | `metadata.trace` | The OpenTelemetry span that appended the event, with [tracing](tracing.md) on |
 | `recorded_at` | The time it was appended, by Laravel's clock |
 
-The fields in `metadata` are `None` when there is nothing to record. The actor and the correlation come from the [`Record` middleware](installation.md#recording-who-sends-a-request), so they are `None` on a route without it and in a console command. A guest's request has a correlation and no actor.
+The fields in `metadata` are `None` when there is nothing to record. The actor and the correlation come from the [middleware on the request's route](installation.md#recording-who-sends-a-request), so they are `None` in a console command. An anonymous request has a correlation and no actor.
 
 This handler lists what happened to a course. It asks for a logged-in user, since the list names people:
 

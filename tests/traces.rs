@@ -90,8 +90,11 @@ pub fn installed(builder: ApplicationBuilder) -> ApplicationBuilder {
         })
         .with_routing(|routing, _| {
             routing.api(|route| {
-                route.post("/subscribe", subscribing);
-                route.post("/wait", waiting);
+                // The routes have no guard.
+                route.middleware(lamport::http::Anonymous).group(|route| {
+                    route.post("/subscribe", subscribing);
+                    route.post("/wait", waiting);
+                });
             });
         })
 }

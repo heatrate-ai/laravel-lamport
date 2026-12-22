@@ -17,7 +17,7 @@ mod registry;
 mod submit;
 mod work;
 
-pub use carried::{ACTOR, CORRELATION};
+pub use carried::{ACTOR, CORRELATION, RECORDED, REQUEST};
 pub use execute::{CommandError, Executed, execute};
 pub use registry::{Commands, RegistersCommands};
 pub use submit::SubmitError;

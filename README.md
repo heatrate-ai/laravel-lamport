@@ -83,7 +83,7 @@ Application::configure()
     })
 ```
 
-Then run it from a handler, on a route that [authenticates its users](docs/installation.md#recording-who-sends-a-request). The student is the logged-in user, never a name from the request's body, where a client can write anyone's. This handler runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
+Then run it from a handler, on a route that authenticates its users and [records who sends each request](docs/installation.md#recording-who-sends-a-request). A route that doesn't say who's asking runs no command. The student is the logged-in user, never a name from the request's body, where a client can write anyone's. This handler runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
 
 ```rust ignore
 use laravel::prelude::*;

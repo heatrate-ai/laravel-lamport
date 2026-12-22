@@ -79,7 +79,7 @@ The migration creates the tables the configuration names, so if you rename a tab
 <a name="recording-who-sends-a-request"></a>
 ## Recording who sends a request
 
-Lamport keeps each user's [idempotency keys](commands.md#idempotency-keys) apart, so it needs to know who sends a request. Add the `Record` middleware to your routes with your user type, after the middleware that authenticates them. In `src/routes/api.rs`:
+Lamport keeps each user's [idempotency keys](commands.md#idempotency-keys) apart and records who caused each event, so a request that runs or submits a command has to say who sent it. Add the `Record` middleware to your routes with your user type, after the middleware that authenticates them. In `src/routes/api.rs`:
 
 ```rust
 use lamport::http::Record;
@@ -98,11 +98,28 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-`Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id, or `None` for a guest. The events of the request [record it](events.md#who-did-what), with the request's id.
+`Record` doesn't authenticate anyone. It asks your guard for the user and keeps their id for the rest of the request and for the jobs the request dispatches. `lamport::actor()` returns that id. The events of the request [record it](events.md#who-did-what), with the request's id.
 
-Keep `Record` after `Authenticate` in the list. If it comes first, it looks for the user before your guard has found them. On a route with a session, such as one in the `web` group, a user with a token is then recorded as a guest, with no error, and shares their idempotency keys with every other guest. On a route without a session, every request fails with `500`.
+A request to a route with none of Lamport's middleware runs no command. `lamport::execute` and `lamport::submit` fail before they read anything, the request answers `500`, and the error names the middleware to add. A logged-in user is never taken for a guest because a route was left out.
 
-A request to a route without `Record` counts as a guest's, even when the user is logged in, so add the middleware to every route that runs or submits commands. A console command counts as a guest too.
+Keep `Record` after `Authenticate` in the list. If it comes first, it looks for the user before your guard has found them, and the request fails with `500`. A request in which the guard found no user fails the same way, since on a route for users that means the guard didn't run.
+
+Two forms let a request through with nobody to record. On a route guests may use beside users, call `.or_anonymous()`, after a guard that lets guests pass. On a route with no guard, use `Anonymous`:
+
+```rust
+use lamport::http::{Anonymous, Record};
+
+route.post("/courses", define).middleware((
+    Authenticate::via::<ApiTokens>().optional(),
+    Record::<User>::new().or_anonymous(),
+));
+
+route.post("/sign-ups", sign_up).middleware(Anonymous);
+```
+
+In an anonymous request `lamport::actor()` returns `None`, and its events record no actor. Anonymous requests [share their idempotency keys](commands.md#idempotency-keys).
+
+Only requests are asked. A console command and a scheduled task run commands as before, with no actor. A worker's attempt records the user who submitted its command. A queued job counts as the request that dispatched it: it records that request's user, and it runs no command if the request's route had none of the middleware.
 
 Lamport keeps the id as text, without the type of the user. If your application has two user types, give them ids that can't be equal, such as ULIDs. An id that is empty, longer than 255 bytes, or holds a control character fails the request with `500`.
 
