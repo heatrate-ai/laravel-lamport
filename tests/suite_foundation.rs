@@ -9,5 +9,6 @@
 mod support;
 
 mod config_section;
+mod guides;
 mod provider;
 mod record;

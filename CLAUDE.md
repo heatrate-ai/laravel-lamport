@@ -103,6 +103,16 @@ cargo hack check --locked --feature-powerset --workspace
 ```bash
 cargo deny --locked check
 ```
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features database-postgres,opentelemetry,personal-tags,testing
+```
+```bash
+cargo package --locked --workspace --allow-dirty
+```
+
+The last two are what docs.rs and crates.io will do: the rustdoc with the features of
+`[package.metadata.docs.rs]`, and each crate built from its package. `--allow-dirty` is for
+changes not committed yet; CI runs without it.
 
 ## Commits and branches
 

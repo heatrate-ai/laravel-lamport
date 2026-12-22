@@ -129,7 +129,7 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 9. [Tracing](docs/tracing.md)
 10. [Configuration](docs/configuration.md)
 
-[ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
+[ROADMAP.md](https://github.com/heatrate-ai/laravel-lamport/blob/main/ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 
 ## Credits
 

@@ -42,6 +42,12 @@ jobs:
       - run: cargo check --locked --workspace --all-targets --no-default-features
       - run: cargo hack check --locked --feature-powerset --workspace
       - run: cargo deny --locked check
+      # What docs.rs builds: the features of `[package.metadata.docs.rs]`.
+      - run: cargo doc --locked --no-deps --features database-postgres,opentelemetry,personal-tags,testing
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # What crates.io gets: each crate, built from its package.
+      - run: cargo package --locked --workspace
 
   test:
     runs-on: ubuntu-latest

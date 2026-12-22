@@ -5,6 +5,7 @@
 - [Registering the provider](#registering-the-provider)
 - [Creating the tables](#creating-the-tables)
 - [Recording who sends a request](#recording-who-sends-a-request)
+- [Guides for coding agents](#guides-for-coding-agents)
 - [Next steps](#next-steps)
 
 <a name="introduction"></a>
@@ -124,6 +125,26 @@ Only requests are asked. A console command and a scheduled task run commands as 
 Lamport keeps the id as text, without the type of the user. If your application has two user types, give them ids that can't be equal, such as ULIDs. An id that is empty, longer than 255 bytes, or holds a control character fails the request with `500`.
 
 In a test, a request sent with `acting_as(&user)` is recorded as that user's.
+
+<a name="guides-for-coding-agents"></a>
+## Guides for coding agents
+
+The crate carries these guides, so a coding agent can read the ones for the version your application has installed, where memory or a web search may hold another version's. Add this to your application's `AGENTS.md`:
+
+```markdown
+## Lamport for Laravel
+
+Event sourcing in this application uses the `laravel-lamport` crate, whose library is `lamport`.
+Before you write code that uses it, read its guides for the installed version. This prints their
+folder:
+
+    cargo metadata --format-version 1 | node -e 'const fs = require("fs"), path = require("path"); const lamport = JSON.parse(fs.readFileSync(0)).packages.find((p) => p.name === "laravel-lamport"); console.log(path.join(path.dirname(lamport.manifest_path), "docs"));'
+
+Start with `installation.md` there, then read the guide for what you are working on. `UPGRADE.md`,
+beside that folder, lists what each new version asks of this application.
+```
+
+The command needs Node.js, which a Laravel application's own agent skills use too.
 
 <a name="next-steps"></a>
 ## Next steps
