@@ -139,6 +139,8 @@ lamport_store = { package = "laravel-lamport-store", path = "crates/store", vers
 laravel = { package = "laravel-rust", version = "0.4", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+# The version `laravel-rust` already brings in.
+fastrand = "2"
 fail = "0.5"
 metrics = "0.25"
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }

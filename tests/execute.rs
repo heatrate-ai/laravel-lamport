@@ -11,6 +11,7 @@ use lamport::{
     Decider, Error, Events, Executed, LamportServiceProvider, Limits, Metadata, Position, Store, StoredEvent,
 };
 use laravel::auth::Authenticatable;
+use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
 use laravel::testing::prelude::*;
 
@@ -18,6 +19,15 @@ use crate::courses::{Refused, Seats, Subscribe, defined, subscribe, subscribed};
 
 /// Returns an application keeping events in memory, with the context `billing` declared.
 pub fn in_memory() -> Application {
+    configure().create()
+}
+
+/// Returns the application with three reruns, which a test exhausts sooner than the default.
+fn with_three_reruns() -> Application {
+    configure().with_env("LAMPORT_CONFLICT_RETRIES", "3").create()
+}
+
+fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
@@ -32,7 +42,6 @@ pub fn in_memory() -> Application {
                 route.post("/subscribe", subscribing).middleware(Record::<User>::new());
             });
         })
-        .create()
 }
 
 /// A user, by their id.
@@ -222,7 +231,7 @@ async fn a_run_that_sees_the_concurrent_appends_decides_on_them(app: Application
     assert_eq!(head(&app, "lamport").await, 2);
 }
 
-#[laravel::test(app = in_memory)]
+#[laravel::test(app = with_three_reruns)]
 async fn a_command_that_keeps_conflicting_gives_up_after_its_retries(app: Application) {
     given(&app, "lamport", Events::one(&defined("c1", 10))).await;
 

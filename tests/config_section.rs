@@ -39,7 +39,7 @@ fn by_default_one_context_named_lamport_keeps_its_events_in_postgres() {
         Lamport {
             store: StoreKind::Postgres,
             default_context: "lamport".to_owned(),
-            conflict_retries: 3,
+            conflict_retries: 10,
             receipt_window: 7 * DAY,
             command_lease: Duration::from_secs(60),
             command_max_attempts: 5,

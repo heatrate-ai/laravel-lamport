@@ -14,8 +14,8 @@ use crate::config::Lamport;
 /// The command reads the events its criteria select, folds them into its state, decides, and
 /// appends its events on condition that nothing its criteria select was appended since the
 /// read. While the condition fails, the command runs again, up to
-/// [`Lamport::conflict_retries`] more times. Name another context with
-/// [`context`](Execution::context), and make the run idempotent with
+/// [`Lamport::conflict_retries`] more times, after a short random wait that grows with each run.
+/// Name another context with [`context`](Execution::context), and make the run idempotent with
 /// [`idempotency_key`](Execution::idempotency_key).
 ///
 /// Each event records the command's name, and the user and the id of the request. With the feature

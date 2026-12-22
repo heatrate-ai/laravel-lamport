@@ -18,6 +18,8 @@ use lamport_core::{
 use lamport_store::Store;
 use laravel::http::StatusCode;
 
+use crate::backoff::Waits;
+
 /// What running a command did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Executed {
@@ -107,6 +109,9 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// Runs `command` against `context` of `store`, again up to `retries` times while its condition
 /// fails.
 ///
+/// Before each of those runs it waits a random time, under a ceiling that starts at a few
+/// milliseconds and doubles with each wait. All the waits of one call stay under a second.
+///
 /// Each run reads the events the command's criteria select, folds them with
 /// [`Decider::evolve`], asks [`Decider::decide`], and appends the events decided on condition
 /// that nothing the criteria select was appended since the read. A command deciding nothing
@@ -160,8 +165,7 @@ where
         ..metadata.clone()
     };
     let attempts = retries.saturating_add(1);
-    // ponytail: runs again at once, without backoff; add jittered backoff if contended
-    // commands ever waste their runs.
+    let mut waits = Waits::default();
     for attempt in 1..=attempts {
         let criteria = command.criteria().map_err(CommandError::Invalid)?;
         // The state is only held between awaits, so the run's future is `Send` whatever it is.
@@ -174,7 +178,16 @@ where
         if let Some(executed) = ran? {
             return Ok(executed);
         }
-        tracing::debug!(attempt, "the condition failed; running the command again");
+        if attempt < attempts {
+            // Runs made at once read the same events and lose to the same append.
+            let wait = waits.next();
+            tracing::debug!(
+                attempt,
+                ?wait,
+                "the condition failed; running the command again after a wait"
+            );
+            laravel::task::sleep(wait).await;
+        }
     }
     Err(CommandError::Conflict { attempts })
 }

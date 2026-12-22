@@ -2290,6 +2290,7 @@ name = "laravel-lamport-commands"
 version = "0.1.0"
 dependencies = [
  "fail",
+ "fastrand",
  "laravel-lamport-core",
  "laravel-lamport-store",
  "laravel-rust",

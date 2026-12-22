@@ -40,7 +40,7 @@
 | `LAMPORT_PERSONAL_TAGS_TABLE` | `<context>_personal_tags` | Its [personal tags](personal-data.md#unique-personal-values) |
 | `LAMPORT_ERASURES_TABLE` | `<context>_erasures` | Its record of who was [erased](personal-data.md#erasing-a-person) |
 | `LAMPORT_PERSONAL_CONNECTION` | the context's connection | The connection of its personal and erasures tables, for [a database of their own](personal-data.md#a-database-of-its-own) |
-| `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
+| `LAMPORT_CONFLICT_RETRIES` | `10` | How many more times a command runs when its condition fails |
 | `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts and finished durable commands are kept |
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
 | `LAMPORT_COMMAND_MAX_ATTEMPTS` | `5` | How many attempts a durable command gets; a failure on the last makes it dead, with a dead letter |
@@ -112,6 +112,10 @@ The migration creates the tables the configuration names for that context, on th
 ## Conflict retries
 
 A command appends on condition that nothing its criteria select was appended since it read. When another request appended first, the command runs again, reading what is there now, up to `LAMPORT_CONFLICT_RETRIES` more times. If its condition fails on every run, it fails with a [conflict](commands.md#errors).
+
+Before each rerun the command waits a random time, so that commands that lost to the same append don't all read again at the same moment and lose to the next one together. The first wait is under 5 milliseconds, and the limit doubles with each rerun: 5, 10, 20, and so on. All the waits of one command add up to less than a second, however many reruns you allow. A durable command waits the same way within an attempt, and its worker holds the claim meanwhile.
+
+The default suits a boundary where few of the competing commands append, such as 200 students after a course's last 10 seats: each of them is answered with a seat or with `Full`, and none with a conflict. Where every competing command appends, such as 200 requests that each add to one counter, some still end in a conflict under the default. Raise the setting there, or let the client ask again on `409`. More reruns are safe, and they cost time: a contended request takes longer to answer, and reads the database again on each run.
 
 <a name="append-receipts"></a>
 ## Append receipts

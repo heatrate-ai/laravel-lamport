@@ -1,6 +1,7 @@
 //! `race`: students after a course's last seats, over HTTP.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use laravel::console::{Console, command};
 use laravel::http::client::{self, Error};
@@ -52,10 +53,12 @@ pub async fn race(
 
     let mut statuses = BTreeMap::<u16, u32>::new();
     let mut conflicts = 0;
+    let mut slowest = Duration::ZERO;
     for answer in answers {
-        let (status, met) = answer?;
+        let (status, met, took) = answer?;
         *statuses.entry(status).or_default() += 1;
         conflicts += met;
+        slowest = slowest.max(took);
     }
     console.table(
         ["Status", "Students"],
@@ -68,6 +71,7 @@ pub async fn race(
     let verdict =
         format!("{admitted} of {students} students got one of the {seats} seats, after {conflicts} conflicts");
     let answered = statuses.keys().all(|status| matches!(status, 201 | 422));
+    console.info(format!("The slowest answer took {} ms.", slowest.as_millis()));
     if admitted == seats.min(students) && answered {
         console.success(format!("{verdict}."));
         Ok(0)
@@ -77,18 +81,21 @@ pub async fn race(
     }
 }
 
-/// Subscribes a student, asking again after a conflict, and returns the answer's status and how
-/// many conflicts came before it.
+/// Subscribes a student, asking again after a conflict, and returns the answer's status, how
+/// many conflicts came before it, and how long the slowest of the student's answers took.
 ///
 /// A student conflicts only when another subscribes, so there are no more conflicts to meet than
 /// seats.
-async fn subscribe(url: &str, student: u32, seats: u32) -> Result<(u16, u32), Error> {
+async fn subscribe(url: &str, student: u32, seats: u32) -> Result<(u16, u32, Duration), Error> {
     let mut conflicts = 0;
+    let mut slowest = Duration::ZERO;
     loop {
+        let asked = Instant::now();
         let answer = client::post(url).token(token(&format!("student-{student}"))).await?;
+        slowest = slowest.max(asked.elapsed());
         let status = answer.status().as_u16();
         if status != 409 || conflicts == seats {
-            return Ok((status, conflicts));
+            return Ok((status, conflicts, slowest));
         }
         conflicts += 1;
     }
