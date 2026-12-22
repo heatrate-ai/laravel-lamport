@@ -120,6 +120,59 @@ changes not committed yet; CI runs without it.
   `durable`, `processors`, `testing`, `workbench`, `build`, `ci`, `docs`.
 - Work happens on a branch that merges into `main` with `--no-ff` once reviewed.
 
+## Releasing
+
+A published version can't be replaced, only yanked, so the order matters. Publishing and pushing
+the tag are the owner's to do or to approve, each time: stop and ask before both.
+
+1. `main` holds everything the release has, CI passes on it, and the working tree is clean.
+2. Before the first release only: the six crate names are free on crates.io, Laravel has agreed
+   to crate names that start with `laravel-`, and private vulnerability reporting is on for the
+   repository, which `SECURITY.md` sends reporters to. The owner checks all three.
+3. Set the version: `version` in `[workspace.package]`, and the five `=x.y.z` requirements of the
+   internal crates in `[workspace.dependencies]`, which `cargo check` then writes to
+   `Cargo.lock`. In `CHANGELOG.md`, `Unreleased` becomes the version and its date. For a new
+   minor version, `UPGRADE.md` has its section, and `docs/installation.md` and the README name
+   it in their dependency lines.
+4. `tests/schema/` has the minor version's file, and the test in `tests/tables.rs` reads it.
+   From the release on, that file never changes: a later change to a table copies it to the
+   next minor version's name and changes the copy, with an upgrade.
+5. Run the gate, with `cargo package --locked --workspace` as CI runs it, without
+   `--allow-dirty`.
+6. Install the packaged crates in a new application made with `laravel new`, as
+   `docs/installation.md` and the README say, and use it over HTTP: a command, a rejection, and
+   a durable command that a worker runs.
+7. Publish the six crates one at a time, each after the ones it depends on. Each command
+   returns once crates.io lists its crate:
+   ```bash
+   cargo publish --locked -p laravel-lamport-core
+   ```
+   ```bash
+   cargo publish --locked -p laravel-lamport-macros
+   ```
+   ```bash
+   cargo publish --locked -p laravel-lamport-store
+   ```
+   ```bash
+   cargo publish --locked -p laravel-lamport-commands
+   ```
+   ```bash
+   cargo publish --locked -p laravel-lamport-processors
+   ```
+   ```bash
+   cargo publish --locked -p laravel-lamport
+   ```
+   If one fails, fix the cause and go on from that crate. The crates before it stay published.
+8. Tag the commit that was published, and push the tag:
+   ```bash
+   git tag -a v0.1.0 -m "v0.1.0"
+   ```
+   ```bash
+   git push origin v0.1.0
+   ```
+9. Check that docs.rs built the documentation with `migration!` in it, and that a new
+   application builds with the crate from crates.io.
+
 ## Rules
 
 - No `todo!()`, no stray `dbg!()`, no `assert!` in library code: use `invariant!` and the other

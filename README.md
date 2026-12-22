@@ -140,3 +140,5 @@ Sara Pellegrini introduced dynamic consistency boundaries in 2023, starting with
 ## License
 
 Lamport for Laravel is open-sourced software licensed under the [MIT license](LICENSE.md).
+
+Lamport for Laravel is an independent project. It is not affiliated with, sponsored by, or approved by Laravel.
