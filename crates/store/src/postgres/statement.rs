@@ -1,6 +1,6 @@
 //! SQL built at run time, with every value bound and cast.
 
-use lamport_core::{Error, Result};
+use lamport_core::{ContextName, Error, Result};
 use std::fmt::Write as _;
 
 use laravel::db::{AssertSqlSafe, Connection, DatabaseError, Query, QueryError, Transaction};
@@ -97,6 +97,21 @@ pub(crate) fn connection(tables: &ContextTables) -> Result<Connection> {
     .map_err(storage)
 }
 
+/// What [`storage`] calls the tables that are not this version's, until [`naming`] says whose
+/// they are.
+const SOME_CONTEXT: &str = "a context's tables";
+
+/// Returns `error` with `context` named, if it says that a context's tables are missing or older
+/// than this version of Lamport, and as it is otherwise.
+pub(crate) fn naming(context: &ContextName, error: Error) -> Error {
+    match error {
+        Error::Storage(message) if message.starts_with("SQLSTATE 42P01 ") || message.starts_with("SQLSTATE 42703 ") => {
+            Error::Storage(message.replacen(SOME_CONTEXT, &format!("the tables of the context `{context}`"), 1))
+        }
+        other => other,
+    }
+}
+
 /// Returns a database error as the store reports it: the server's code and the query, never
 /// the server's message, which can quote a bound value such as a payload.
 #[expect(clippy::needless_pass_by_value, reason = "used as `map_err(storage)`")]
@@ -110,6 +125,14 @@ pub(crate) fn storage(error: laravel::Error) -> Error {
         Some(server) if server.code.as_deref() == Some("40001") => format!(
             "SQLSTATE 40001 ({:?}; the PostgreSQL engine needs READ COMMITTED, PostgreSQL's default \
              isolation level)",
+            server.kind
+        ),
+        // An undefined table or column: the tables are not those this version creates.
+        Some(server) if matches!(server.code.as_deref(), Some("42P01" | "42703")) => format!(
+            "SQLSTATE {} ({:?}; {SOME_CONTEXT} are missing or older than this version of Lamport: \
+             create them with `lamport::migration!`, or add the upgrade that `UPGRADE.md` lists for \
+             this version, then run the migrations)",
+            server.code.as_deref().unwrap_or_default(),
             server.kind
         ),
         Some(server) => format!(

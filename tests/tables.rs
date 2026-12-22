@@ -103,8 +103,68 @@ fn a_context_whose_name_makes_no_table_name_must_name_its_tables() {
     );
 }
 
+/// The tables of a context as this version creates them, under the default context's names.
+const TABLES: &str = include_str!("schema/0.1.sql");
+
+/// What the tables' file starts with.
+const HEADING: &str = "\
+-- The tables of a context, under the default context's names, as this version creates them.
+-- Each published minor version keeps its file. The test that compares this one with
+-- `create_context_tables` writes it when LAMPORT_WRITE_TABLES is set. Once the version is
+-- published, a change here also needs an upgrade: see UPGRADE.md.
+";
+
+/// Returns `statement` as the file holds it: its lines without the code's indentation, those
+/// between its first and its last indented by four spaces, and a semicolon at its end.
+fn laid_out(statement: &str) -> String {
+    let lines: Vec<&str> = statement.lines().map(str::trim).collect();
+    let last = lines.len() - 1;
+    let lines = lines.iter().enumerate().map(|(at, line)| {
+        let inside = at != 0 && !(at == last && line.starts_with(')'));
+        format!("{}{line}", if inside { "    " } else { "" })
+    });
+    format!("{};\n", lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// Returns the file of the statements that create `tables`, personal data's last.
+fn file_of(tables: &ContextTables) -> String {
+    let (context, personal) = lamport::__create_statements(tables).unwrap();
+    let statements = context.iter().chain(&personal).map(|statement| laid_out(statement));
+    format!("{HEADING}\n{}", statements.collect::<Vec<_>>().join("\n"))
+}
+
+/// With `LAMPORT_WRITE_TABLES` set it writes the file first, for a commit that changes the tables
+/// on purpose.
+#[test]
+fn the_tables_file_holds_every_statement_that_creates_a_contexts_tables() {
+    let written = file_of(&ContextTables::new(&ContextName::default()).unwrap());
+    if std::env::var_os("LAMPORT_WRITE_TABLES").is_some() {
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/schema/0.1.sql"), &written).unwrap();
+        return;
+    }
+
+    assert_eq!(
+        written, TABLES,
+        "the tables changed: if that is meant, run this test again with LAMPORT_WRITE_TABLES=1, and \
+         commit the file"
+    );
+}
+
+#[test]
+fn personal_data_on_a_connection_of_its_own_gets_the_same_statements_in_two_parts() {
+    let apart = ContextTables {
+        personal_connection: Some("vault".to_owned()),
+        ..ContextTables::new(&ContextName::default()).unwrap()
+    };
+
+    let (context, personal) = lamport::__create_statements(&apart).unwrap();
+
+    assert_eq!(file_of(&apart), TABLES);
+    assert_eq!((context.len(), personal.len()), (19, 3));
+}
+
 mod slow {
-    use lamport::{ContextName, ContextTables};
+    use lamport::{Append, ContextName, ContextTables, Error, Position, Store};
     use laravel::db::{self, AssertSqlSafe};
     use laravel::testing::prelude::*;
 
@@ -452,6 +512,105 @@ mod slow {
         assert_eq!(with_the_events.len(), 10);
         assert!(!with_the_events.contains(&"courses_personal".to_owned()));
         assert_eq!(left, ["courses_erasures", "courses_personal"]);
+    }
+
+    /// Returns a store that knows `context` under its default tables.
+    fn store_of(context: &ContextName) -> Store {
+        Store::postgres([(context.clone(), ContextTables::new(context).unwrap())]).unwrap()
+    }
+
+    /// One event to append.
+    fn one_event() -> Append {
+        Append {
+            events: vec![crate::support::event("Seated", &[])],
+            ..Append::default()
+        }
+    }
+
+    /// Removes a column of the default context's events, in the test's transaction.
+    async fn drop_the_trace_column() {
+        db::default_connection()
+            .unwrap()
+            .query(AssertSqlSafe("ALTER TABLE lamport_events DROP COLUMN trace"))
+            .statement()
+            .await
+            .unwrap();
+    }
+
+    /// Checks that `error` is PostgreSQL's `code`, and says which context's tables are not this
+    /// version's and what creates or upgrades them.
+    #[track_caller]
+    fn assert_names_the_migration(error: &Error, context: &str, code: &str) {
+        let Error::Storage(message) = error else {
+            panic!("expected the database's failure, not {error:?}");
+        };
+        assert!(message.starts_with(&format!("SQLSTATE {code} ")), "{message}");
+        for part in [
+            format!("the tables of the context `{context}` are missing or older than this version of Lamport"),
+            "`lamport::migration!`".to_owned(),
+            "`UPGRADE.md`".to_owned(),
+        ] {
+            assert!(message.contains(&part), "`{part}` is not in: {message}");
+        }
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn an_append_to_a_context_without_tables_names_the_context_and_its_migration(_app: Application) {
+        let ghost = ContextName::new("ghost").unwrap();
+
+        let error = store_of(&ghost).append(&ghost, &one_event()).await.unwrap_err();
+
+        assert_names_the_migration(&error, "ghost", "42P01");
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn a_read_of_a_context_without_tables_names_the_context_and_its_migration(_app: Application) {
+        let ghost = ContextName::new("ghost").unwrap();
+
+        let error = store_of(&ghost).read(&ghost, &[], Position::ZERO, None).await;
+
+        assert_names_the_migration(&error.unwrap_err(), "ghost", "42P01");
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn an_append_to_tables_that_lack_a_column_names_the_context_and_the_upgrade_guide(_app: Application) {
+        let context = ContextName::default();
+        drop_the_trace_column().await;
+
+        let error = store_of(&context).append(&context, &one_event()).await.unwrap_err();
+
+        assert_names_the_migration(&error, "lamport", "42703");
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn a_read_of_tables_that_lack_a_column_names_the_context_and_the_upgrade_guide(_app: Application) {
+        let context = ContextName::default();
+        drop_the_trace_column().await;
+
+        let error = store_of(&context).read(&context, &[], Position::ZERO, None).await;
+
+        assert_names_the_migration(&error.unwrap_err(), "lamport", "42703");
+    }
+
+    #[laravel::test(app = crate::support::create)]
+    async fn any_other_failure_of_the_database_reads_as_it_did(_app: Application) {
+        let context = ContextName::default();
+        db::default_connection()
+            .unwrap()
+            .query(AssertSqlSafe("ALTER TABLE lamport_events ADD CHECK (name <> 'Seated')"))
+            .statement()
+            .await
+            .unwrap();
+
+        let error = store_of(&context).append(&context, &one_event()).await.unwrap_err();
+
+        let Error::Storage(message) = error else {
+            panic!("expected the database's failure, not {error:?}");
+        };
+        assert!(
+            message.starts_with("SQLSTATE 23514 (") && !message.contains("migration"),
+            "{message}"
+        );
     }
 
     #[laravel::test(app = crate::support::create)]

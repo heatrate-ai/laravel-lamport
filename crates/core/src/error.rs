@@ -21,7 +21,9 @@ pub enum Error {
     Internal(String),
 
     /// The database failed or could not be reached. The message names the database's error code
-    /// and the query, never the database's own message, which can quote a payload.
+    /// and the query, never the database's own message, which can quote a payload. When a
+    /// context's tables are missing or lack a column, it also names the context and says what
+    /// creates or upgrades them.
     #[error("the database failed: {0}")]
     Storage(String),
 

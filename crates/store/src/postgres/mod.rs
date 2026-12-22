@@ -23,6 +23,8 @@ pub(crate) use personal::prune_personal;
 pub(crate) use prune::{prune_commands, prune_receipts, prune_snapshots};
 pub(crate) use read::read;
 pub(crate) use snapshot::{read_from_snapshot, write_snapshot};
+pub(crate) use statement::naming;
 pub use tables::{
-    ContextTables, TableName, create_context_tables, create_personal_tables, drop_context_tables, drop_personal_tables,
+    ContextTables, TableName, create_context_tables, create_personal_statements, create_personal_tables,
+    create_statements, drop_context_tables, drop_personal_tables,
 };

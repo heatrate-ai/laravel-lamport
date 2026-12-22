@@ -226,7 +226,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.read(context, criteria, from, limit)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::read(tables(contexts, context)?, criteria, from, limit).await,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::read(tables(contexts, context)?, criteria, from, limit).await,
+            ),
         }
     }
 
@@ -257,9 +260,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.read_from_snapshot(context, criteria, key, limit)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => {
-                postgres::read_from_snapshot(tables(contexts, context)?, criteria, key, limit).await
-            }
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::read_from_snapshot(tables(contexts, context)?, criteria, key, limit).await,
+            ),
         }
     }
 
@@ -284,9 +288,10 @@ impl Store {
                 Ok(())
             }
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => {
-                postgres::write_snapshot(tables(contexts, context)?, snapshot, laravel::now()).await
-            }
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::write_snapshot(tables(contexts, context)?, snapshot, laravel::now()).await,
+            ),
         }
     }
 
@@ -319,9 +324,10 @@ impl Store {
         let appended = match &self.engine {
             Engine::Memory(engine) => engine.append(context, append, self.limits, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => {
-                postgres::append(tables(contexts, context)?, append, self.limits, self.notified(context)).await
-            }
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::append(tables(contexts, context)?, append, self.limits, self.notified(context)).await,
+            ),
         };
         let outcome = match &appended {
             Ok(_) => "appended",
@@ -360,7 +366,9 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.receipt(context, actor, id)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::receipt(tables(contexts, context)?, actor, id).await,
+            Engine::Postgres(contexts) => {
+                named(context, postgres::receipt(tables(contexts, context)?, actor, id).await)
+            }
         }
     }
 
@@ -391,9 +399,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => engine.submit(context, command, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => {
-                postgres::submit(tables(contexts, context)?, command, self.notified(context)).await
-            }
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::submit(tables(contexts, context)?, command, self.notified(context)).await,
+            ),
         }
     }
 
@@ -421,7 +430,7 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => engine.claim(context, lease, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::claim(tables(contexts, context)?, lease).await,
+            Engine::Postgres(contexts) => named(context, postgres::claim(tables(contexts, context)?, lease).await),
         }
     }
 
@@ -471,7 +480,10 @@ impl Store {
                 Ok(attempted)
             }
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::complete(tables(contexts, context)?, claimed, attempt).await,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::complete(tables(contexts, context)?, claimed, attempt).await,
+            ),
         }
     }
 
@@ -500,7 +512,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => engine.fail(context, claimed, failure, (self.clock)()),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::fail(tables(contexts, context)?, claimed, failure).await,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::fail(tables(contexts, context)?, claimed, failure).await,
+            ),
         }
     }
 
@@ -523,7 +538,7 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.dead_letters(context)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::dead_letters(tables(contexts, context)?).await,
+            Engine::Postgres(contexts) => named(context, postgres::dead_letters(tables(contexts, context)?).await),
         }
     }
 
@@ -547,7 +562,7 @@ impl Store {
         let depth = match &self.engine {
             Engine::Memory(engine) => engine.inbox_depth(context),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::inbox_depth(tables(contexts, context)?).await?,
+            Engine::Postgres(contexts) => named(context, postgres::inbox_depth(tables(contexts, context)?).await)?,
         };
         #[expect(
             clippy::cast_precision_loss,
@@ -579,7 +594,7 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.retry(context, id, (self.clock)())),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::retry(tables(contexts, context)?, id).await,
+            Engine::Postgres(contexts) => named(context, postgres::retry(tables(contexts, context)?, id).await),
         }
     }
 
@@ -642,9 +657,10 @@ impl Store {
                     .await?
             }
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => {
-                postgres::process(tables(contexts, context)?, processor, criteria, limit, park_by, apply).await?
-            }
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::process(tables(contexts, context)?, processor, criteria, limit, park_by, apply).await,
+            )?,
         };
         if let Batch::Applied { to, head, .. } | Batch::Stopped { to, head, .. } = &batch {
             lag(context, processor, head.value().saturating_sub(to.value()));
@@ -669,7 +685,7 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.status(context, processor)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::status(tables(contexts, context)?, processor).await,
+            Engine::Postgres(contexts) => named(context, postgres::status(tables(contexts, context)?, processor).await),
         }
     }
 
@@ -691,7 +707,10 @@ impl Store {
         let rows = match &self.engine {
             Engine::Memory(engine) => engine.parked(context, processor).await,
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::list_parked(tables(contexts, context)?, processor).await?,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::list_parked(tables(contexts, context)?, processor).await,
+            )?,
         };
         Ok(failures(&rows))
     }
@@ -715,7 +734,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.retry_parked(context, processor, (self.clock)()).await),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::retry_parked(tables(contexts, context)?, processor).await,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::retry_parked(tables(contexts, context)?, processor).await,
+            ),
         }
     }
 
@@ -780,7 +802,10 @@ impl Store {
         match &self.engine {
             Engine::Memory(engine) => Ok(engine.rewind(context, processor, reset).await),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::rewind(tables(contexts, context)?, processor, reset).await,
+            Engine::Postgres(contexts) => named(
+                context,
+                postgres::rewind(tables(contexts, context)?, processor, reset).await,
+            ),
         }
     }
 
@@ -815,8 +840,8 @@ impl Store {
                     .checked_sub(window)
                     .map_err(|error| Error::Invalid(format!("the receipt window is too long: {error}")))?;
                 let mut pruned = 0;
-                for tables in contexts.values() {
-                    pruned += postgres::prune_receipts(tables, before.clone()).await?;
+                for (context, tables) in contexts.iter() {
+                    pruned += named(context, postgres::prune_receipts(tables, before.clone()).await)?;
                 }
                 Ok(pruned)
             }
@@ -860,8 +885,8 @@ impl Store {
                     .checked_sub(window)
                     .map_err(|error| Error::Invalid(format!("the receipt window is too long: {error}")))?;
                 let mut pruned = 0;
-                for tables in contexts.values() {
-                    pruned += postgres::prune_commands(tables, before.clone()).await?;
+                for (context, tables) in contexts.iter() {
+                    pruned += named(context, postgres::prune_commands(tables, before.clone()).await)?;
                 }
                 Ok(pruned)
             }
@@ -901,8 +926,8 @@ impl Store {
                     .checked_sub(window)
                     .map_err(|error| Error::Invalid(format!("the snapshot window is too long: {error}")))?;
                 let mut pruned = 0;
-                for tables in contexts.values() {
-                    pruned += postgres::prune_snapshots(tables, before.clone()).await?;
+                for (context, tables) in contexts.iter() {
+                    pruned += named(context, postgres::prune_snapshots(tables, before.clone()).await)?;
                 }
                 Ok(pruned)
             }
@@ -940,7 +965,8 @@ impl Store {
             Engine::Postgres(contexts) => {
                 let mut erased = 0;
                 for (context, tables) in contexts.iter() {
-                    erased += postgres::erase(tables, subject, metadata, self.limits, self.notified(context)).await?;
+                    let erase = postgres::erase(tables, subject, metadata, self.limits, self.notified(context));
+                    erased += named(context, erase.await)?;
                 }
                 erased
             }
@@ -982,8 +1008,8 @@ impl Store {
                     .checked_sub(window)
                     .map_err(|error| Error::Invalid(format!("the personal data window is too long: {error}")))?;
                 let mut pruned = 0;
-                for tables in contexts.values() {
-                    pruned += postgres::prune_personal(tables, before.clone()).await?;
+                for (context, tables) in contexts.iter() {
+                    pruned += named(context, postgres::prune_personal(tables, before.clone()).await)?;
                 }
                 Ok(pruned)
             }
@@ -1001,6 +1027,17 @@ fn tables<'a>(contexts: &'a HashMap<ContextName, ContextTables>, context: &Conte
     contexts
         .get(context)
         .ok_or_else(|| Error::Invalid(format!("the context `{context}` is not configured")))
+}
+
+/// Returns `result` with `context` named in a failure that says a context's tables are missing
+/// or older than this version of Lamport.
+///
+/// # Errors
+///
+/// Returns the error of `result`.
+#[cfg(feature = "database-postgres")]
+fn named<T>(context: &ContextName, result: Result<T>) -> Result<T> {
+    result.map_err(|error| postgres::naming(context, error))
 }
 
 /// Returns the name of the default connection, inside an application whose default connection

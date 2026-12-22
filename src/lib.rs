@@ -133,6 +133,24 @@ pub fn __migration_tables(context: Option<&str>) -> Result<ContextTables> {
     foundation::migration_tables(context)
 }
 
+/// Returns the statements that create `tables`, then those that create its tables of personal
+/// data when they are on a connection of their own: what the test of the tables' file reads.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if two of the tables have the same name.
+#[cfg(feature = "database-postgres")]
+#[doc(hidden)]
+pub fn __create_statements(tables: &ContextTables) -> Result<(Vec<String>, Vec<String>)> {
+    let apart = tables.personal_connection.is_some() && tables.personal_connection != tables.connection;
+    let personal = if apart {
+        lamport_store::create_personal_statements(tables)
+    } else {
+        Vec::new()
+    };
+    Ok((lamport_store::create_statements(tables)?, personal))
+}
+
 /// Compiles the README's example with the doctests, so it keeps up with the API.
 #[doc = include_str!("../README.md")]
 #[cfg(doctest)]
