@@ -389,7 +389,7 @@ fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
 }
 
 /// Returns the statements that create the inbox of durable commands and its dead letters.
-fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
+fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 5] {
     [
         // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
         // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
@@ -422,6 +422,8 @@ fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
         format!(r#"CREATE INDEX ON "{commands}" (reference) WHERE reference IS NOT NULL"#),
         // What a claim scans: the pending commands, in the order they become available.
         format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
+        // What pruning scans: the finished commands, in the order they finished.
+        format!(r#"CREATE INDEX ON "{commands}" (updated_at) WHERE status IN ('done', 'rejected')"#),
         format!(
             r#"CREATE TABLE "{dead_letters}" (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

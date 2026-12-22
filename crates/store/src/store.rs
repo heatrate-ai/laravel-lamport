@@ -820,6 +820,51 @@ impl Store {
 }
 
 impl Store {
+    /// Removes the durable commands that finished more than `window` ago from every context's
+    /// inbox, and returns how many.
+    ///
+    /// A command is finished once it is done or rejected. A dead one stays until it is retried,
+    /// and a pending one until it runs. A command's personal data goes with it; kept on a
+    /// [connection of its own](crate::ContextTables::personal_connection), it is left for
+    /// [`prune_personal`](Self::prune_personal). Once a command is gone, a repeat under its
+    /// idempotency key is submitted again, so keep the window longer than any client retries a
+    /// request. Age is measured by Laravel's clock, so this needs an application. The memory
+    /// engine keeps its inbox for the life of the process and removes none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`](lamport_core::Error::Invalid) if `window` reaches back past the
+    /// earliest time Laravel's clock holds, and
+    /// [`Error::Storage`](lamport_core::Error::Storage) if the database fails.
+    ///
+    /// # Panics
+    ///
+    /// On the `PostgreSQL` engine, panics outside an application context, such as in a task
+    /// spawned with `tokio::spawn`, since it reaches the database through the application.
+    #[tracing::instrument(name = "lamport.prune_commands", skip_all)]
+    #[cfg_attr(
+        not(feature = "database-postgres"),
+        expect(unused_variables, reason = "only the PostgreSQL engine prunes")
+    )]
+    pub async fn prune_commands(&self, window: Duration) -> Result<u64> {
+        match &self.engine {
+            Engine::Memory(_) => Ok(0),
+            #[cfg(feature = "database-postgres")]
+            Engine::Postgres(contexts) => {
+                let before = laravel::now()
+                    .checked_sub(window)
+                    .map_err(|error| Error::Invalid(format!("the receipt window is too long: {error}")))?;
+                let mut pruned = 0;
+                for tables in contexts.values() {
+                    pruned += postgres::prune_commands(tables, before.clone()).await?;
+                }
+                Ok(pruned)
+            }
+        }
+    }
+}
+
+impl Store {
     /// Removes, from every context, the snapshots not written within `window`, and returns how
     /// many.
     ///

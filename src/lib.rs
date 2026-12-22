@@ -40,7 +40,7 @@ pub use actor::actor;
 pub use erase::erase;
 pub use execute::{Execution, execute};
 #[doc(inline)]
-pub use foundation::{LamportServiceProvider, prune_personal, prune_receipts, prune_snapshots};
+pub use foundation::{LamportServiceProvider, prune_commands, prune_personal, prune_receipts, prune_snapshots};
 #[doc(inline)]
 pub use lamport_commands::{CommandError, Commands, Executed, RegistersCommands, SubmitError, Worked};
 #[doc(inline)]

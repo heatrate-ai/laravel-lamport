@@ -76,6 +76,9 @@ pub(crate) async fn submit(
         .await
         .map_err(storage)?
     else {
+        // ponytail: a repeat that finds its command just as the daily prune removes it fails
+        // here, once, and its next try submits the command again. Insert again in place of
+        // failing if that ever shows.
         lamport_core::internal!(
             "the inbox skipped the key {} but holds no command under it",
             command.key

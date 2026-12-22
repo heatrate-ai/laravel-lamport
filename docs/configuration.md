@@ -41,7 +41,7 @@
 | `LAMPORT_ERASURES_TABLE` | `<context>_erasures` | Its record of who was [erased](personal-data.md#erasing-a-person) |
 | `LAMPORT_PERSONAL_CONNECTION` | the context's connection | The connection of its personal and erasures tables, for [a database of their own](personal-data.md#a-database-of-its-own) |
 | `LAMPORT_CONFLICT_RETRIES` | `3` | How many more times a command runs when its condition fails |
-| `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts are kept |
+| `LAMPORT_RECEIPT_WINDOW` | `7` | How many days append receipts and finished durable commands are kept |
 | `LAMPORT_COMMAND_LEASE` | `60` | How many seconds a worker holds a durable command it claimed before another may claim it again; keep it longer than a command runs |
 | `LAMPORT_COMMAND_MAX_ATTEMPTS` | `5` | How many attempts a durable command gets; a failure on the last makes it dead, with a dead letter |
 | `LAMPORT_COMMAND_BACKOFF` | `10` | How many seconds a durable command waits after its first failed attempt; each later failure doubles the wait |
@@ -117,6 +117,8 @@ A command appends on condition that nothing its criteria select was appended sin
 ## Append receipts
 
 A command run with an [idempotency key](commands.md#idempotency-keys) leaves a receipt, so a repeat of the request is answered without running the command again. The provider schedules `lamport:prune-receipts` daily, which removes the receipts older than `LAMPORT_RECEIPT_WINDOW` days. So a receipt is kept for at least the window, and at most a day longer; once it is gone, a repeat runs the command again. Keep the window longer than any client retries a request. The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. The memory store keeps its receipts until the process exits.
+
+The same window keeps [finished durable commands](durable-commands.md#finished-commands) in the inbox, since a command's key answers repeats as a receipt does. `lamport:prune-commands` removes them daily.
 
 <a name="input-limits"></a>
 ## Input limits

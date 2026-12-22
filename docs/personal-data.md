@@ -324,7 +324,7 @@ pub async fn migrate(_tx: &mut Transaction<'_>) -> laravel::Result<()> {
 Choose this before you store personal data: changing the connection later doesn't move what is already there. It also has costs:
 
 - An append with personal data takes one more round trip, and a read of such events one more query.
-- Two databases share no transaction. The values are written first, so an append that then fails leaves some that no event refers to. The provider schedules `lamport:prune-personal` daily, which deletes those over an hour old.
+- Two databases share no transaction. The values are written first, so an append that then fails leaves some that no event refers to. The provider schedules `lamport:prune-personal` daily, which deletes those over an hour old. It also deletes the values of durable commands that were [pruned](durable-commands.md#finished-commands) from the inbox.
 - [Personal tags](#unique-personal-values) don't work in that context.
 - Snapshots stay beside the events. Keep identifiers, not personal values, in a state you snapshot.
 

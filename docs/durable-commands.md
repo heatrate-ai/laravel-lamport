@@ -13,6 +13,7 @@
 - [How a command runs](#how-a-command-runs)
     - [What a worker carries over](#what-a-worker-carries-over)
 - [Failed commands](#failed-commands)
+- [Finished commands](#finished-commands)
 - [Dead letters](#dead-letters)
 - [The memory store](#the-memory-store)
 - [Testing](#testing)
@@ -205,7 +206,7 @@ The events also record the command's id in the inbox. When a client repeats a su
 Hidden context values aren't carried over. A command that needs one takes it as a field.
 
 > [!WARNING]
-> The context values are stored in the commands table as JSON and stay there with the command. Put secrets in hidden context values instead, which are neither logged nor kept in the inbox.
+> The context values are stored in the commands table as JSON and stay there with the command, until it is [pruned](#finished-commands). Put secrets in hidden context values instead, which are neither logged nor kept in the inbox.
 
 <a name="failed-commands"></a>
 ## Failed commands
@@ -220,7 +221,16 @@ A worker can't tell a passing failure from a lasting one, so every failure but a
 
 A command whose last attempt ended with its lease, because its worker stopped, is made dead without running again when it is next claimed. So is one whose personal data was [erased](personal-data.md#durable-commands) while it waited or ran.
 
-A rejected or dead command keeps its row in the inbox, so its key stays taken: a repeat of its request answers with its status and doesn't submit it again.
+A rejected command keeps its row in the inbox until it is [pruned](#finished-commands), and a dead one until you retry it. Meanwhile its key stays taken: a repeat of its request answers with its status and doesn't submit it again.
+
+<a name="finished-commands"></a>
+## Finished commands
+
+A command has finished once it is `done` or `rejected`. Its row stays in the inbox, so a repeat of its request is still answered. The provider schedules `lamport:prune-commands` daily, which removes, from every context, the commands that finished more than `LAMPORT_RECEIPT_WINDOW` days ago, 7 by default. So a finished command is kept for at least the window, and at most a day longer. Once it is gone, a repeat under its key submits the command again, so keep the window longer than any client retries a request.
+
+A pruned command's [personal data](personal-data.md#durable-commands) goes with it. The events it appended stay, and still record its id. A `pending` command stays until it runs, and a `dead` one until you [retry](#dead-letters) it, however old they are.
+
+The task runs with Laravel's scheduler, so run the scheduler as the scheduling guide of Laravel for Rust describes. From code, `Store::prune_commands(window)` removes the commands and returns how many.
 
 <a name="dead-letters"></a>
 ## Dead letters
@@ -248,7 +258,7 @@ From code, `Store::dead_letters(&context)` returns the dead letters, and `Store:
 <a name="the-memory-store"></a>
 ## The memory store
 
-The memory store (`LAMPORT_STORE=memory`) keeps an inbox too, with the same rules: one command per key, leases, the waits after failures, and dead letters, all by Laravel's clock. Its inbox lives in the process, so only `lamport::work` in the same process sees it: queue workers don't work it, and `lamport:work` in another process has an inbox of its own. What it holds is lost when the process exits.
+The memory store (`LAMPORT_STORE=memory`) keeps an inbox too, with the same rules: one command per key, leases, the waits after failures, and dead letters, all by Laravel's clock. Its inbox lives in the process, so only `lamport::work` in the same process sees it: queue workers don't work it, and `lamport:work` in another process has an inbox of its own. What it holds is lost when the process exits, and it [prunes](#finished-commands) nothing before then.
 
 The memory store has no transactions. An attempt whose lease ran out while it ran keeps the events it appended, and the worker that claims the command again runs it again, so keep the lease longer than a command runs.
 

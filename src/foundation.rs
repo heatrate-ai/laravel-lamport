@@ -17,6 +17,9 @@ use crate::console;
 /// The name `schedule:list` shows for the daily pruning of append receipts.
 const PRUNE_TASK: &str = "lamport:prune-receipts";
 
+/// The name `schedule:list` shows for the daily pruning of finished durable commands.
+const PRUNE_COMMANDS_TASK: &str = "lamport:prune-commands";
+
 /// The name `schedule:list` shows for the daily pruning of snapshots.
 const PRUNE_SNAPSHOTS_TASK: &str = "lamport:prune-snapshots";
 
@@ -30,7 +33,7 @@ const PERSONAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(1);
 ///
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
-/// [`prune_receipts`], [`prune_snapshots`], and [`prune_personal`] daily. It adds the console commands `lamport:work`, which works durable
+/// [`prune_receipts`], [`prune_commands`], [`prune_snapshots`], and [`prune_personal`] daily. It adds the console commands `lamport:work`, which works durable
 /// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:erase`, which
 /// erases a subject's personal data, `lamport:replay`,
 /// which builds an event processor's read model again, `lamport:processors`, which shows where
@@ -65,6 +68,7 @@ impl ServiceProvider for LamportServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(|app: Container| async move { Ok(build_store(app.config().section::<Lamport>())?) });
         app.schedule().call(prune_receipts).name(PRUNE_TASK).daily();
+        app.schedule().call(prune_commands).name(PRUNE_COMMANDS_TASK).daily();
         app.schedule().call(prune_snapshots).name(PRUNE_SNAPSHOTS_TASK).daily();
         app.schedule().call(prune_personal).name(PRUNE_PERSONAL_TASK).daily();
         app.commands().discover(env!("CARGO_CRATE_NAME"));
@@ -132,6 +136,28 @@ pub async fn prune_receipts() -> laravel::Result<()> {
     let store = laravel::container::resolve::<Store>().await?;
     let pruned = store.prune_receipts(window).await?;
     tracing::info!(pruned, "pruned append receipts");
+    Ok(())
+}
+
+/// Removes the durable commands that finished before the configured receipt window, from every
+/// context's inbox.
+///
+/// The provider schedules it daily. A request repeated under the idempotency key of a pruned
+/// command is submitted again. Dead commands stay until they are retried.
+///
+/// # Errors
+///
+/// Returns an error if the store cannot be built or fails to prune.
+///
+/// # Panics
+///
+/// Panics outside an application context, or when the [`Lamport`] section is not set, as it is
+/// once [`LamportServiceProvider`] is installed.
+pub async fn prune_commands() -> laravel::Result<()> {
+    let window = laravel::config().section::<Lamport>().receipt_window;
+    let store = laravel::container::resolve::<Store>().await?;
+    let pruned = store.prune_commands(window).await?;
+    tracing::info!(pruned, "pruned durable commands");
     Ok(())
 }
 

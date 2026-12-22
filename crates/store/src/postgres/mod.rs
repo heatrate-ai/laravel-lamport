@@ -20,7 +20,7 @@ pub(crate) use inbox::{claim, complete, dead_letters, fail, inbox_depth, retry, 
 pub use listen::{Channel, Listener, Notification, check_listen_url};
 pub(crate) use parked::{list as list_parked, retry as retry_parked};
 pub(crate) use personal::prune_personal;
-pub(crate) use prune::{prune_receipts, prune_snapshots};
+pub(crate) use prune::{prune_commands, prune_receipts, prune_snapshots};
 pub(crate) use read::read;
 pub(crate) use snapshot::{read_from_snapshot, write_snapshot};
 pub use tables::{
