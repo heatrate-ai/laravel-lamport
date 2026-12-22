@@ -37,6 +37,8 @@ Two more features are off unless you name them:
 
 The package's library is named `lamport`, so you write `lamport::execute`, `lamport::Event`, and so on.
 
+This version needs Laravel for Rust 0.5, as `laravel-rust = "0.5"` in your `Cargo.toml`. With another version, Cargo builds a second Laravel for the package, and the build fails with errors that name two versions of the crate `laravel`.
+
 <a name="registering-the-provider"></a>
 ## Registering the provider
 
