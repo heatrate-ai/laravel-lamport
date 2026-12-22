@@ -157,3 +157,4 @@ The command needs Node.js, which a Laravel application's own agent skills use to
 - [Testing](testing.md): test commands and the handlers that run them.
 - [Tracing](tracing.md): see commands in your traces, and the trace each event came from.
 - [Configuration](configuration.md): choose the store, and declare more contexts.
+- [Operations](operations.md): run it in production.

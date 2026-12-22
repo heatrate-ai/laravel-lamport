@@ -15,6 +15,7 @@ Lamport gives you:
 - [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
 - A record of [who did what](docs/events.md#who-did-what): the user, the request, and the command behind each event.
 - [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, processor lag, and parked events, and OpenTelemetry [traces](docs/tracing.md).
+- A guide to [running it](docs/operations.md): what to deploy first, what a backup holds, what to watch, and what it was measured to carry.
 
 Lamport is in early development and not yet published to crates.io.
 
@@ -128,6 +129,7 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 8. [Metrics](docs/metrics.md)
 9. [Tracing](docs/tracing.md)
 10. [Configuration](docs/configuration.md)
+11. [Operations](docs/operations.md)
 
 [ROADMAP.md](https://github.com/heatrate-ai/laravel-lamport/blob/main/ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 
