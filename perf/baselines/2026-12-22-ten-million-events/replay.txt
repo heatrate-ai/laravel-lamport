@@ -1,0 +1,5 @@
+start 2026-12-22T09:24:33Z
+Replayed `CourseRoster`: 9910890 events applied, up to position 10006000.
+     2329.27 real       158.57 user       254.34 sys
+            25886720  maximum resident set size
+end 2026-12-22T10:03:22Z

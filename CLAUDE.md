@@ -50,6 +50,10 @@ use the server of `compose.yaml`, so for the database of `start`, set the `DATAB
 To keep the data between runs, start that server with `docker compose up -d`, then run
 `migrate --force`, `serve`, and `queue:work` yourself.
 
+To measure a large store, `cargo workbench load` fills an empty context with courses and their
+subscriptions, ten million events by default, and `cargo workbench measure` times appends, reads,
+and a fold in it. `perf/README.md` has the figures and how they were measured.
+
 A student sends their requests with a bearer token, `token-` and their name, such as `token-ada`;
 the guard is `workbench/app/auth.rs`.
 

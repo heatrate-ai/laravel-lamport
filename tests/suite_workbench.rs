@@ -17,5 +17,6 @@ mod http_waking;
 mod support;
 #[path = "../workbench/app/mod.rs"]
 mod workbench;
+mod workbench_load;
 mod workbench_race;
 mod workbench_start;
