@@ -90,7 +90,7 @@ async fn a_read_from_a_snapshot_merges_personal_data_back(store: Store) {
     let criteria = [tagged(&[("course", "c1")])];
     let key = Snapshots::<u32>::version(1).key(&context, "Enroll", &criteria);
 
-    let read = store.read_from_snapshot(&context, &criteria, &key).await.unwrap();
+    let read = store.read_from_snapshot(&context, &criteria, &key, None).await.unwrap();
 
     assert_eq!(registrations(&read.selection.events), ada_and_bob_registered());
 }
@@ -202,7 +202,7 @@ async fn an_erased_subjects_fields_read_as_erased_everywhere(store: Store) {
     let erased = store.erase(&student("ada"), &Metadata::default()).await;
 
     let read = store.read(&context, &criteria, Position::new(0), None).await.unwrap();
-    let from_snapshot = store.read_from_snapshot(&context, &criteria, &key).await.unwrap();
+    let from_snapshot = store.read_from_snapshot(&context, &criteria, &key, None).await.unwrap();
     let processed = processed(&store, &context).await;
     assert_eq!(erased, Ok(1));
     let bob = registered("bob", "bob@example.com");
@@ -266,8 +266,14 @@ async fn erasing_deletes_the_snapshots_of_each_context_that_held_the_subjects_da
 
     store.erase(&student("ada"), &Metadata::default()).await.unwrap();
 
-    let held = store.read_from_snapshot(&courses, &criteria, &held).await.unwrap();
-    let other = store.read_from_snapshot(&billing, &criteria, &other).await.unwrap();
+    let held = store
+        .read_from_snapshot(&courses, &criteria, &held, None)
+        .await
+        .unwrap();
+    let other = store
+        .read_from_snapshot(&billing, &criteria, &other, None)
+        .await
+        .unwrap();
     assert_eq!(
         held.snapshot, None,
         "a context that held Ada's data loses its snapshots"
@@ -292,7 +298,7 @@ async fn a_snapshot_of_a_state_read_before_an_erase_is_not_kept(store: Store) {
     let after = store.read(&context, &[], Position::new(0), None).await.unwrap().head;
     let kept = async || {
         let read = store
-            .read_from_snapshot(&context, &criteria, &snapshot(before).key)
+            .read_from_snapshot(&context, &criteria, &snapshot(before).key, None)
             .await;
         read.unwrap().snapshot.map(|snapshot| snapshot.head)
     };

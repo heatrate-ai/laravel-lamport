@@ -26,7 +26,9 @@ A command decides what happens next, given what has happened so far. To run one,
 
 There are no aggregates. The criteria are the consistency boundary: two commands conflict only if one appends an event the other's criteria select.
 
-A command whose criteria select many events can keep a [snapshot](snapshots.md) of its state, and fold only the events since.
+A run reads its events a thousand at a time and folds each thousand before it reads the next. Its memory is a page of events and the state, however many events the criteria select, and the state must be `Send`, since the run holds it while it waits for a page. Events appended after the first page was read are left out: the append's condition finds them, and the command runs again.
+
+A long fold still takes time, about 7 seconds for a million events in our measurements. A command whose criteria select many events can keep a [snapshot](snapshots.md) of its state, and fold only the events since.
 
 <a name="writing-commands"></a>
 ## Writing commands

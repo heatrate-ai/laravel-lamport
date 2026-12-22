@@ -453,9 +453,16 @@ impl MemoryEngine {
     }
 
     /// Returns the snapshot `key` of `context`, unless its head is past the context's, with the
-    /// events `criteria` select from its head on, or from the first position without one.
+    /// events `criteria` select from its head on, or from the first position without one, at
+    /// most `limit` of them.
     #[must_use]
-    pub fn read_from_snapshot(&self, context: &ContextName, criteria: &[Criterion], key: &SnapshotKey) -> FromSnapshot {
+    pub fn read_from_snapshot(
+        &self,
+        context: &ContextName,
+        criteria: &[Criterion],
+        key: &SnapshotKey,
+        limit: Option<usize>,
+    ) -> FromSnapshot {
         let contexts = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(stored) = contexts.get(context) else {
             return FromSnapshot {
@@ -477,7 +484,7 @@ impl MemoryEngine {
         FromSnapshot {
             selection: Selection {
                 head,
-                events: stored.select(criteria, from, None),
+                events: stored.select(criteria, from, limit),
             },
             snapshot,
         }

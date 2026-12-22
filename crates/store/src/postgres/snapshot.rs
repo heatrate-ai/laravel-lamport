@@ -54,7 +54,8 @@ impl SnapshotRow {
     }
 }
 
-/// Reads the snapshot `key` of a context with the events `criteria` select from its head on.
+/// Reads the snapshot `key` of a context with the events `criteria` select from its head on, at
+/// most `limit` of them.
 ///
 /// The head row is joined to the snapshot, which counts only if its head is not past the
 /// context's, and both to the events from the snapshot's head on, or from the first position
@@ -68,11 +69,13 @@ pub(crate) async fn read_from_snapshot(
     tables: &ContextTables,
     criteria: &[Criterion],
     key: &SnapshotKey,
+    limit: Option<usize>,
 ) -> Result<FromSnapshot> {
     check_personal_tags(tables, named(criteria))?;
     let mut read = Statement::default();
     let key = read.text(key.to_string());
-    let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", None);
+    let limit = limit.map(|limit| read.integer(bigint(u64::try_from(limit).unwrap_or(u64::MAX))));
+    let inner = selected(&mut read, tables, criteria, "COALESCE(s.head, 0)", limit.as_deref());
     read.sql = format!(
         r#"SELECT s.head AS snapshot_head, s.state::text AS snapshot_state, h.next_position AS head, e.position, e.name, e.payload::text, e.tags::text, e.actor, e.correlation, e.causation, e.causation_id, e.trace, e.recorded_at, {personal} FROM "{head}" h LEFT JOIN "{snapshots}" s ON s.key = decode({key}, 'hex') AND s.head <= h.next_position LEFT JOIN LATERAL ({inner}) e ON true ORDER BY e.position"#,
         head = tables.head,

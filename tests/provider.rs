@@ -277,7 +277,7 @@ mod slow {
 
         lamport::prune_snapshots().await.unwrap();
 
-        let read = store.read_from_snapshot(&context, &[], &key).await.unwrap();
+        let read = store.read_from_snapshot(&context, &[], &key, None).await.unwrap();
         assert_eq!(read.snapshot, None);
     }
 

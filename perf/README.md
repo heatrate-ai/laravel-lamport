@@ -12,7 +12,7 @@ default settings, the workbench's courses.
 | --- | --- |
 | A conditional append | 1.3 ms, 5% slower than on a small context |
 | A read of a course of 101 events | 1.3 ms, 33% slower than on a small context |
-| A fold of a million events, no snapshot | 5 s and 1.5 GB of memory: it has to read in pages |
+| A fold of a million events, no snapshot | 6.6 s and 29 MB of memory, in pages of 1,000. 5 s and 1.5 GB before it read in pages |
 | A worker catching up | 1,900 events a second |
 | A full replay of a read model | 4,250 events a second, 39 minutes |
 | Tables and indexes | 785 MB per million events, 560 MB without personal data |

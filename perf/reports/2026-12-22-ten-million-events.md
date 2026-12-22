@@ -1,6 +1,7 @@
 # Ten million events
 
 Run on 2026-12-22, at commit `af1147b` plus the two commands this run added, `load` and `measure`.
+The fold missed its bound, was changed to read in pages, and was measured again the same day.
 
 ## Summary
 
@@ -8,14 +9,15 @@ Run on 2026-12-22, at commit `af1147b` plus the two commands this run added, `lo
 | --- | --- | --- | --- |
 | A conditional append | Within 20% of a small context | 1.33 ms against 1.27 ms, 5% slower | Met |
 | A read of a course of 101 events | Within twice a small context | 1.28 ms against 0.96 ms, 33% slower | Met |
-| A fold of a million events, no snapshot | Memory stays flat | 1,554 MB at its peak, against 25 MB | Missed |
+| A fold of a million events, no snapshot | Memory stays flat | 1,554 MB at its peak, against 25 MB. 29 MB once it read in pages | Missed, then met |
 | A worker catching up | Recorded | 1,900 events a second | |
 | A full replay | Recorded | 4,250 events a second, 39 minutes | |
 | Tables and indexes | Recorded | 785 MB per million events | |
 | Two hours of load with a worker | Memory and connections flat, lag and inbox back to zero | Server at 45 to 51 MB, worker at 21 to 29 MB, 13 to 15 connections. Both at zero when the load stopped | Met |
 
 A context of ten million events appends and reads about as fast as a small one. A command that
-folds a million events holds them all in memory at once, so the fold has to read in pages.
+folded a million events held them all in memory at once. It now reads them a thousand at a time,
+which keeps its memory at 29 MB and makes the fold a third slower.
 
 ## Objective
 
@@ -93,7 +95,18 @@ slower while its pages come from outside the buffers, and no slower by the third
 | `load-0` | 101 | 16 ms | 25 MB |
 | `load-big` | 1,000,001 | 5.3 s, then 5.0 s | 1,554 MB, then 1,560 MB |
 
-The fold reads every selected event into memory before it folds the first: about 1.5 kB an event.
+The fold read every selected event into memory before it folded the first: about 1.5 kB an event.
+
+Reading in pages, each folded before the next is read, on the same database after the soak:
+
+| Course | Events | Page | Time | Peak memory |
+| --- | --- | --- | --- | --- |
+| `load-0` | 101 | 1,000 | 25 ms | 25 MB |
+| `load-big` | 1,000,001 | 1,000 | 7.1 s, then 6.6 s twice | 29 MB |
+| `load-big` | 1,000,001 | 10,000 | 6.3 s twice | 57 MB |
+
+The package reads pages of 1,000. A page of 10,000 saves a quarter of a second in a million
+events and doubles the memory, past the bound of twice a small fold.
 
 ### Catching up and replay
 
@@ -151,10 +164,11 @@ Afterwards the store agreed with the load:
 
 - **Appends and reads do not depend on the context's size.** Both go through indexes, and the
   append's check reads only the events its criteria select.
-- **The fold's memory grows with the events it reads.** A command without snapshots that selects
-  a million events needs 1.5 GB for five seconds. A command with snapshots is exposed the same
-  way on its first run, and after its snapshot's version changes. The fix is to read and fold in
-  pages, which needs no change to a table.
+- **The fold's memory grew with the events it read.** A command without snapshots that selected
+  a million events needed 1.5 GB for five seconds. A command with snapshots was exposed the same
+  way on its first run, and after its snapshot's version changed. Reading and folding in pages
+  fixed it with no change to a table, at the cost of a round trip for each thousand events: a
+  million now take 6.6 seconds.
 - **A read model of ten million events takes 39 minutes to build again.** That is the time a
   changed read model is out of date after a replay starts.
 - **Indexes take as much room as the rows.** The tags' index alone is larger than the tags.
@@ -169,6 +183,7 @@ Afterwards the store agreed with the load:
 - One shape of data: small payloads, two tags an event, personal data on nearly every event.
 - Appends and reads ran one after another. Concurrent load is what the soak and the race measure.
 - Three rounds. The spread between rounds is as large as the difference between the contexts.
+- The paged fold ran after the soak, on 5% more events than the fold it is compared with.
 - The soak ran two hours. A leak slower than that would not show.
 
 ## How to reproduce
@@ -209,6 +224,7 @@ In `perf/baselines/2026-12-22-ten-million-events/`:
 | `sizes.txt` | Every table and index, in bytes |
 | `measure.txt` | The three rounds of appends and reads |
 | `fold.txt` | The folds, with their peak memory |
+| `fold-in-pages.txt` | The folds once they read in pages |
 | `catch-up.csv` | The worker's checkpoint, every 15 seconds |
 | `replay.txt` | The replay's time and peak memory |
 | `soak.csv` | The soak's samples, every 30 seconds |

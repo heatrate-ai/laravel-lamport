@@ -1,0 +1,24 @@
+Measured again once the fold read its events in pages of 1,000, on the same database after the
+soak, which then held 10,519,608 events.
+
+== fold load-0
+Folded the 101 events of `load-0` in 25 ms.
+            25051136  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 7080 ms.
+            28934144  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 6557 ms.
+            28999680  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 6549 ms.
+            29163520  maximum resident set size
+
+With pages of 10,000, tried once and not kept:
+
+== fold load-big
+Folded the 1000001 events of `load-big` in 6322 ms.
+            57507840  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 6258 ms.
+            56836096  maximum resident set size

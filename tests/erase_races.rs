@@ -119,7 +119,7 @@ mod slow {
         async fn kept_snapshot(&self) -> Option<String> {
             let snapshot = self.snapshot(0);
             self.store
-                .read_from_snapshot(&self.context, &snapshot.criteria, &snapshot.key)
+                .read_from_snapshot(&self.context, &snapshot.criteria, &snapshot.key, None)
                 .await
                 .unwrap()
                 .snapshot

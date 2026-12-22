@@ -50,7 +50,7 @@ If you turned the feature on for `laravel-rust` only, commands still appear in y
 | Each attempt at a durable command | The command's name, such as `Subscribe` |
 | Each batch of events a processor applies | The processor's name, such as `CourseRoster` |
 
-The span of a command records whether it started from a [snapshot](snapshots.md#tracing), as `snapshot`, and how many events it folded, as `folded`.
+The span of a command records whether it started from a [snapshot](snapshots.md#tracing), as `snapshot`, and how many events it folded, as `folded`. A command reads its events a thousand at a time, so a run that folds more has a `lamport.read` for each page after the first.
 
 The span of an erase records the key of the person's tag, such as `student`, as `subject`, and how many events and durable commands lost data, as `erased`. It never says who was erased.
 

@@ -230,11 +230,13 @@ impl Store {
         }
     }
 
-    /// Reads the snapshot `key` of `context` with the events `criteria` select from its head on.
+    /// Reads the snapshot `key` of `context` with the events `criteria` select from its head on,
+    /// at most `limit` of them.
     ///
     /// Without the snapshot, or with one whose head is past the context's, the events are read
     /// from the first position. On `PostgreSQL`, the snapshot, the head, and the events come
-    /// from one statement, so they agree.
+    /// from one statement, so they agree. To read the events past a limit, [`read`](Self::read)
+    /// on from the position after the last one.
     ///
     /// # Errors
     ///
@@ -250,11 +252,14 @@ impl Store {
         context: &ContextName,
         criteria: &[Criterion],
         key: &SnapshotKey,
+        limit: Option<usize>,
     ) -> Result<FromSnapshot> {
         match &self.engine {
-            Engine::Memory(engine) => Ok(engine.read_from_snapshot(context, criteria, key)),
+            Engine::Memory(engine) => Ok(engine.read_from_snapshot(context, criteria, key, limit)),
             #[cfg(feature = "database-postgres")]
-            Engine::Postgres(contexts) => postgres::read_from_snapshot(tables(contexts, context)?, criteria, key).await,
+            Engine::Postgres(contexts) => {
+                postgres::read_from_snapshot(tables(contexts, context)?, criteria, key, limit).await
+            }
         }
     }
 
