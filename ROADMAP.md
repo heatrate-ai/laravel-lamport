@@ -11,12 +11,34 @@ General priorities:
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
 
-* **Append-only tables**.
-  Database roles, so the application itself can't change or delete events.
-
 Publishing to crates.io waits until Laravel for Rust settles down.
 
 ## Past priorities
+
+Milestone 7: ready to release *✅ Done*
+
+* **Tables that can change**.
+  A change to Lamport's tables will arrive as a migration to add, and a store whose tables are
+  missing or behind names the migration it needs.
+
+* **An inbox that empties**.
+  Finished durable commands leave the inbox after a week, with their personal data.
+
+* **No command without a sender**.
+  A request runs a command only on a route that says who's asking, even when the answer is
+  nobody.
+
+* **Fewer conflicts in a rush**.
+  A command that lost a race waits a moment before it runs again. Two hundred students after
+  ten seats each get a seat or hear that the course is full.
+
+* **Measured at ten million events**.
+  Appends and reads keep their speed, a long history is folded a page at a time, and the
+  figures are in the repository.
+
+* **Guides where coding agents read them**.
+  The crate carries its guides, one of them on running it in production, so an agent reads
+  those of the version it installed.
 
 Milestone 6: personal data *✅ Done*
 
