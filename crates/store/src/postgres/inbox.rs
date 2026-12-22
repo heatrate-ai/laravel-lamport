@@ -381,7 +381,7 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
     let commands = &tables.commands;
     fail.sql = match failure {
         Failure::Rejected(reason) => {
-            let reason = fail.text(reason.as_str());
+            let reason = fail.text(storable(reason));
             format!(
                 r#"UPDATE "{commands}" SET status = 'rejected', last_error = {reason}, locked_until = NULL,
                        updated_at = {updated_at}
@@ -393,7 +393,7 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
                 .checked_add(*delay)
                 .map_err(|error| Error::Invalid(format!("a command's backoff is too long: {error}")))?;
             let available_at = fail.timestamp(available_at);
-            let error = fail.text(error.as_str());
+            let error = fail.text(storable(error));
             format!(
                 r#"UPDATE "{commands}" SET available_at = {available_at}, last_error = {error}, locked_until = NULL,
                        updated_at = {updated_at}
@@ -403,7 +403,7 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
         // One statement marks the command dead and writes its dead letter, so neither is ever
         // left without the other.
         Failure::Dead(error) => {
-            let error = fail.text(error.as_str());
+            let error = fail.text(storable(error));
             format!(
                 r#"WITH dead AS (
                        UPDATE "{commands}" SET status = 'dead', last_error = {error}, locked_until = NULL,
@@ -427,6 +427,12 @@ pub(crate) async fn fail(tables: &ContextTables, claimed: &Claimed, failure: &Fa
 /// # Errors
 ///
 /// Returns [`Error::Storage`] if the database fails.
+/// Returns `error` as `PostgreSQL`'s `text` holds it: without a NUL, which an error's message
+/// may have.
+fn storable(error: &str) -> String {
+    error.replace('\0', "\u{fffd}")
+}
+
 /// Returns how many commands are pending, whether they can run now or not.
 ///
 /// # Errors
