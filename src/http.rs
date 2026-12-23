@@ -1,8 +1,8 @@
 //! Middleware for an application's routes.
 //!
-//! A request that runs or submits a command says who sent it, through one of these on its route:
-//! [`Record`] for the user the application's guard found, or [`Anonymous`] where there is no
-//! guard. Lamport never authenticates anyone: the guard does, and the middleware reads whom it
+//! A request that runs or submits a command, or erases a person's data, says who sent it, through
+//! one of these on its route: [`Record`] for the user the application's guard found, or
+//! [`Anonymous`] where there is no guard. Lamport never authenticates anyone: the guard does, and the middleware reads whom it
 //! found.
 
 use std::fmt;
@@ -81,6 +81,11 @@ impl<U: Authenticatable> Record<U> {
     /// Use it on a route guests may use, after a guard that lets them pass, such as
     /// `Authenticate::via::<Tokens>().optional()`. Guests share their idempotency keys, so have
     /// their clients make up a random key for each request.
+    ///
+    /// Keep it after the guard. Before the guard, on a route with a session, the middleware finds
+    /// no user yet and can't tell that from a guest: it lets a logged-in user through as
+    /// anonymous, with no error. Their events then record no actor, and they share their
+    /// idempotency keys with every guest. Without this call the same order fails the request.
     #[must_use]
     pub const fn or_anonymous(mut self) -> Self {
         self.guests = true;
@@ -188,7 +193,8 @@ impl Middleware for MarkRequest {
     }
 }
 
-/// Checks that the code running a command was told who's asking, if it handles a request.
+/// Checks that the code running a command or erasing was told who's asking, if it handles a
+/// request.
 ///
 /// A console command, a worker, a scheduled task, and code outside an application are not asked.
 /// A queued job answers for the request that dispatched it, whose context values it starts with.
@@ -204,7 +210,8 @@ pub(crate) fn asked() -> Result<(), Error> {
     let recorded = context::get_hidden::<bool>(RECORDED).unwrap_or(false);
     if in_request && !recorded {
         return Err(Error::Unsupported(
-            "no middleware of Lamport's recorded who sent this request, so it runs no command: add \
+            "no middleware of Lamport's recorded who sent this request, so it runs no command and erases \
+             nothing: add \
              `lamport::http::Record::<User>::new()` to the route after the middleware that authenticates it, \
              `.or_anonymous()` on it if guests may use the route, or `lamport::http::Anonymous` if the route has \
              no guard"

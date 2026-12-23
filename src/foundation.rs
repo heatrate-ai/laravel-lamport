@@ -34,9 +34,9 @@ const PERSONAL_WINDOW: std::time::Duration = std::time::Duration::from_hours(1);
 /// The provider sets the [`Lamport`] section from the environment, registers one [`Store`] for
 /// the application, chosen by [`Lamport::store`], binds the [`Commands`] registry, and schedules
 /// [`prune_receipts`], [`prune_commands`], [`prune_snapshots`], and [`prune_personal`] daily. It adds
-/// a global middleware that marks each HTTP request, so that a command run in one fails unless the
-/// route's [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous) said who's
-/// asking. It adds the console commands `lamport:work`, which works durable
+/// a global middleware that marks each HTTP request, so that a command or an erase in one fails
+/// unless the route's [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous) said
+/// who's asking. It adds the console commands `lamport:work`, which works durable
 /// commands until stopped, `lamport:dead-letters`, `lamport:retry`, `lamport:erase`, which
 /// erases a subject's personal data, `lamport:replay`,
 /// which builds an event processor's read model again, `lamport:processors`, which shows where

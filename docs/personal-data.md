@@ -93,6 +93,8 @@ Call `lamport::erase` with the person's tag:
 let erased = lamport::erase(Tag::new("student", user.id.to_string())?).await?;
 ```
 
+In a request, call it on a route that [records who's asking](installation.md#recording-who-sends-a-request), as for a command. The `PersonalDataErased` event then records who erased the person. On a route with none of Lamport's middleware, the call fails and erases nothing.
+
 On the PostgreSQL store, you may also run the `lamport:erase` command with the tag's key and value:
 
 ```shell

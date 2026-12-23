@@ -18,6 +18,11 @@ use crate::execute::{Running, running};
 /// exactly that key and value is erased, so erase each key that names the person. See
 /// [`Store::erase`](crate::Store::erase).
 ///
+/// In an HTTP request, the route says who's asking, with the middleware
+/// [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous), as for
+/// [`execute`](crate::execute). On a route with neither, nothing is erased, as in a job such a
+/// request dispatched. A console command, a scheduled task, and a worker are not asked.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -29,10 +34,12 @@ use crate::execute::{Running, running};
 ///
 /// # Errors
 ///
-/// Returns [`Error::Unsupported`](crate::Error::Unsupported) outside an application's context,
+/// Returns [`Error::Unsupported`](crate::Error::Unsupported) outside an application's context, or
+/// in a request that none of Lamport's route middleware recorded,
 /// [`Error::Invalid`](crate::Error::Invalid) without Lamport's config, and
 /// [`Error::Storage`](crate::Error::Storage) if the database fails.
 pub async fn erase(subject: Tag) -> Result<u64> {
+    crate::http::asked()?;
     let Running { store, .. } = running(None).await?;
     let metadata = Metadata {
         actor: crate::actor(),

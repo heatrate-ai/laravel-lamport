@@ -22,7 +22,7 @@ You get an answer within a week. A confirmed vulnerability is fixed in a patch r
 
 Anything that breaks what the guides promise. For example:
 
-- a command that runs for a request [without a record of who sent it](docs/installation.md#recording-who-sends-a-request), or as someone else,
+- a command that runs, or an erase that goes through, for a request [without a record of who sent it](docs/installation.md#recording-who-sends-a-request), or as someone else,
 - one sender's idempotency key answering another sender,
 - personal data, an event's payload, or a command's fields in a log line, an error, a trace, or a metric,
 - personal data that an erase leaves readable,
