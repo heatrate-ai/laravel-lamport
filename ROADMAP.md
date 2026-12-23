@@ -11,8 +11,6 @@ General priorities:
 * **Changing stored events**.
   Changing the shape and the tags of events already stored.
 
-Publishing to crates.io waits until Laravel for Rust settles down.
-
 ## Past priorities
 
 Milestone 7: ready to release *✅ Done*

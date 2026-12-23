@@ -17,7 +17,18 @@ Lamport gives you:
 - [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, processor lag, and parked events, and OpenTelemetry [traces](docs/tracing.md).
 - A guide to [running it](docs/operations.md): what to deploy first, what a backup holds, what to watch, and what it was measured to carry.
 
-Lamport is in early development and not yet published to crates.io.
+## Installing Lamport
+
+Add the package to your application's `Cargo.toml`, with the `database-postgres` feature to keep events in PostgreSQL:
+
+```toml
+[dependencies]
+laravel-lamport = { version = "0.1", features = ["database-postgres"] }
+```
+
+This version needs Laravel for Rust 0.5. The [installation guide](docs/installation.md) then registers the service provider and creates the tables.
+
+Until 1.0, a new minor version, such as 0.2, may change the package's API or its tables. The [upgrade guide](UPGRADE.md) lists the changes each one asks of your application.
 
 ## A first command
 
@@ -117,7 +128,7 @@ pub async fn subscribe(
 
 ## Learning Lamport
 
-Start with the [installation guide](docs/installation.md), which adds the package, registers its service provider, and creates its tables. Then read the guides in this order:
+After the [installation guide](docs/installation.md), read the guides in this order:
 
 1. [Events](docs/events.md)
 2. [Commands](docs/commands.md)

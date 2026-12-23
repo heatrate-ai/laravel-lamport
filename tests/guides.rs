@@ -1,4 +1,5 @@
-//! The guides the published crate carries: every link in them leads somewhere in the crate.
+//! The guides the published crate carries: every link in them leads somewhere in the crate, and
+//! they ask for the version the manifest has.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -120,5 +121,27 @@ fn the_gate_and_ci_document_with_the_features_docs_rs_builds() {
         let gate = fs::read_to_string(root().join(file)).unwrap();
         let documents = format!("cargo doc --locked --no-deps --features {features}\n");
         assert!(gate.contains(&documents), "{file} lacks: {documents}");
+    }
+}
+
+#[test]
+fn the_readme_and_the_installation_guide_ask_for_the_minor_version_of_the_manifest() {
+    let (minor, _) = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap();
+    let asked = format!(r#"version = "{minor}""#);
+
+    for file in ["README.md", "docs/installation.md"] {
+        let markdown = fs::read_to_string(root().join(file)).unwrap();
+        let lines: Vec<&str> = markdown
+            .lines()
+            .filter(|line| line.starts_with("laravel-lamport = "))
+            .collect();
+
+        assert!(!lines.is_empty(), "{file} has no dependency line");
+        for line in lines {
+            assert!(
+                line.contains(&asked),
+                "{file} asks for another version than {minor}: {line}"
+            );
+        }
     }
 }

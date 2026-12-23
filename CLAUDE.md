@@ -133,7 +133,7 @@ the tag are the owner's to do or to approve, each time: stop and ask before both
    internal crates in `[workspace.dependencies]`, which `cargo check` then writes to
    `Cargo.lock`. In `CHANGELOG.md`, `Unreleased` becomes the version and its date. For a new
    minor version, `UPGRADE.md` has its section, and `docs/installation.md` and the README name
-   it in their dependency lines.
+   it in their dependency lines, which a test in `tests/guides.rs` holds.
 4. `tests/schema/` has the minor version's file, and the test in `tests/tables.rs` reads it.
    From the release on, that file never changes: a later change to a table copies it to the
    next minor version's name and changes the copy, with an upgrade.
