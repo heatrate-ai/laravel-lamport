@@ -4,5 +4,7 @@
     reason = "a command's doc comment is its `--help` text, which an `# Errors` section doesn't belong in"
 )]
 
+pub mod load;
+pub mod measure;
 pub mod race;
 pub mod start;

@@ -33,7 +33,7 @@ use laravel::config::Env;
 const DEFAULT_CONTEXT: &str = "lamport";
 
 /// How many times a command runs again when its condition fails, unless configured.
-const DEFAULT_CONFLICT_RETRIES: u32 = 3;
+const DEFAULT_CONFLICT_RETRIES: u32 = 10;
 
 /// How many events a command folds before it writes a snapshot, unless configured.
 const DEFAULT_SNAPSHOT_EVERY: u32 = 100;
@@ -216,7 +216,7 @@ pub struct Lamport {
     /// `lamport`). It must be one of [`contexts`](Lamport::contexts).
     pub default_context: String,
     /// How many times a command runs again when its condition fails
-    /// (`LAMPORT_CONFLICT_RETRIES`, by default 3).
+    /// (`LAMPORT_CONFLICT_RETRIES`, by default 10). It waits a moment before each.
     pub conflict_retries: u32,
     /// How long append receipts are kept (`LAMPORT_RECEIPT_WINDOW`, in days, by default 7).
     pub receipt_window: Duration,

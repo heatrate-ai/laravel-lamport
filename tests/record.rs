@@ -92,9 +92,14 @@ fn app() -> Application {
         })
         .with_routing(|routing, _| {
             routing.api(|route| {
+                route.get("/recorded", seen).middleware((
+                    Authenticate::via::<Tokens>().optional(),
+                    Record::<User>::new().or_anonymous(),
+                ));
                 route
-                    .get("/recorded", seen)
+                    .get("/users", seen)
                     .middleware((Authenticate::via::<Tokens>().optional(), Record::<User>::new()));
+                route.get("/open", seen).middleware(lamport::http::Anonymous);
                 route
                     .get("/members", seen)
                     .middleware((Authenticate::via::<MemberTokens>(), Record::<Member>::new()));
@@ -133,11 +138,33 @@ async fn the_actor_is_the_user_a_test_acts_as(app: Application) {
 }
 
 #[laravel::test(app = app)]
-async fn a_guest_is_anonymous(app: Application) {
+async fn a_guest_who_may_pass_is_anonymous(app: Application) {
     app.get("/api/recorded")
         .await
         .assert_ok()
         .assert_json_path("actor", Value::Null);
+}
+
+/// On a route for users, no user means the guard did not run before the middleware.
+#[laravel::test(app = app)]
+async fn a_request_without_a_user_fails_unless_guests_may_pass(app: Application) {
+    app.get("/api/users").await.assert_status(500);
+    app.get("/api/users")
+        .header("authorization", "Bearer 7")
+        .await
+        .assert_ok()
+        .assert_json_path("actor", "7");
+}
+
+#[laravel::test(app = app)]
+async fn a_route_recorded_as_anonymous_has_no_actor_and_keeps_the_request_id(app: Application) {
+    app.get("/api/open")
+        .header("authorization", "Bearer 7")
+        .header("x-request-id", "req-1")
+        .await
+        .assert_ok()
+        .assert_json_path("actor", Value::Null)
+        .assert_json_path("correlation", "req-1");
 }
 
 #[laravel::test(app = app)]

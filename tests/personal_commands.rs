@@ -327,5 +327,36 @@ mod on_another_connection {
             assert_eq!(super::super::registrations(&app).await.len(), 1);
             personal_tables(&app, false).await;
         }
+
+        /// The personal rows on the connection apart.
+        async fn kept_apart() -> Option<i64> {
+            db::connection(COMMITTED)
+                .unwrap()
+                .query(db::AssertSqlSafe(format!(
+                    r#"SELECT count(*) FROM "{}""#,
+                    table("personal")
+                )))
+                .scalar::<i64>()
+                .await
+                .unwrap()
+        }
+
+        #[laravel::test(app = apart)]
+        async fn a_pruned_commands_personal_data_is_left_for_the_prune_of_personal_data(app: Application) {
+            personal_tables(&app, true).await;
+            lamport::submit(super::super::register("ada"), "req-1").await.unwrap();
+            lamport::work().await.unwrap().unwrap();
+            assert_eq!(kept_apart().await, Some(2), "the command's and its event's");
+            app.travel(2.days());
+            let store = app.resolve::<Store>().await;
+
+            let commands = store.prune_commands(std::time::Duration::from_hours(24)).await;
+            let personal = store.prune_personal(std::time::Duration::from_hours(1)).await;
+
+            assert_eq!((commands, personal), (Ok(1), Ok(1)));
+            assert_eq!(kept_apart().await, Some(1));
+            assert_eq!(super::super::registrations(&app).await.len(), 1);
+            personal_tables(&app, false).await;
+        }
     }
 }

@@ -18,6 +18,8 @@ use lamport_core::{
 use lamport_store::Store;
 use laravel::http::StatusCode;
 
+use crate::backoff::Waits;
+
 /// What running a command did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Executed {
@@ -107,9 +109,12 @@ impl<R: fmt::Display + fmt::Debug> StdError for Refused<R> {}
 /// Runs `command` against `context` of `store`, again up to `retries` times while its condition
 /// fails.
 ///
-/// Each run reads the events the command's criteria select, folds them with
-/// [`Decider::evolve`], asks [`Decider::decide`], and appends the events decided on condition
-/// that nothing the criteria select was appended since the read. A command deciding nothing
+/// Before each of those runs it waits a random time, under a ceiling that starts at a few
+/// milliseconds and doubles with each wait. All the waits of one call stay under a second.
+///
+/// Each run reads the events the command's criteria select, a thousand at a time, folds them
+/// with [`Decider::evolve`], asks [`Decider::decide`], and appends the events decided on
+/// condition that nothing the criteria select was appended since the first of those reads. A command deciding nothing
 /// appends nothing, unless it runs under a key, whose receipt is then kept.
 ///
 /// The events are stored with `metadata`, and with the trace of this run in place of its own.
@@ -160,11 +165,9 @@ where
         ..metadata.clone()
     };
     let attempts = retries.saturating_add(1);
-    // ponytail: runs again at once, without backoff; add jittered backoff if contended
-    // commands ever waste their runs.
+    let mut waits = Waits::default();
     for attempt in 1..=attempts {
         let criteria = command.criteria().map_err(CommandError::Invalid)?;
-        // The state is only held between awaits, so the run's future is `Send` whatever it is.
         let (head, decided, snapshot) = {
             let Folded { head, state, snapshot } = fold(store, context, command, &criteria).await?;
             (head, command.decide(&state), snapshot)
@@ -174,10 +177,22 @@ where
         if let Some(executed) = ran? {
             return Ok(executed);
         }
-        tracing::debug!(attempt, "the condition failed; running the command again");
+        if attempt < attempts {
+            // Runs made at once read the same events and lose to the same append.
+            let wait = waits.next();
+            tracing::debug!(
+                attempt,
+                ?wait,
+                "the condition failed; running the command again after a wait"
+            );
+            laravel::task::sleep(wait).await;
+        }
     }
     Err(CommandError::Conflict { attempts })
 }
+
+/// How many events a fold reads at a time: with the state, what a run holds in memory.
+const PAGE: usize = 1_000;
 
 /// What a run folded: the context's head when it read, the state, and the snapshot to keep of
 /// it, if the decider has snapshots and the run folded enough events to write one.
@@ -187,7 +202,12 @@ struct Folded<S> {
     snapshot: Option<NewSnapshot>,
 }
 
-/// Reads the events `criteria` select and folds them into the command's state.
+/// Reads the events `criteria` select, a page at a time, and folds them into the command's
+/// state.
+///
+/// The head is that of the first read. An event appended since is left for the append's
+/// condition to find, so the state is that of the events before the head whatever is appended
+/// while the fold reads on.
 ///
 /// A decider with [snapshots](Decider::snapshots) starts from its snapshot, if there is one
 /// that decodes, and folds only the events after it; one that doesn't decode is logged and
@@ -204,101 +224,106 @@ async fn fold<C: Decider>(
     command: &C,
     criteria: &[Criterion],
 ) -> Result<Folded<C::State>, CommandError<C::Rejection>> {
-    let Some(snapshots) = C::snapshots() else {
+    let snapshots = C::snapshots().map(|snapshots| {
+        let key = snapshots.key(context, C::NAME, criteria);
+        (snapshots, key)
+    });
+    let (start, first) = if let Some((snapshots, key)) = &snapshots {
+        let read = store.read_from_snapshot(context, criteria, key, Some(PAGE)).await?;
+        start::<C>(snapshots, read)
+    } else {
         tracing::Span::current().record("snapshot", "none");
-        let Selection { head, events } = store.read(context, criteria, Position::ZERO, None).await?;
-        let state = evolve(command, C::State::default(), &events)?;
-        return Ok(Folded {
-            head,
-            state,
-            snapshot: None,
-        });
+        (None, None)
     };
-    let key = snapshots.key(context, C::NAME, criteria);
-    let read = store.read_from_snapshot(context, criteria, &key).await?;
-    if let Some(folded) = from_snapshot(store, command, snapshots, key, criteria, read)? {
-        return Ok(folded);
+    let first = match first {
+        Some(first) => first,
+        None => store.read(context, criteria, Position::ZERO, Some(PAGE)).await?,
+    };
+    let Selection { head, mut events } = first;
+    let mut state = start.unwrap_or_default();
+    let mut folded = 0_u64;
+    loop {
+        let read = events.len();
+        events.retain(|event| event.position < head);
+        state = events
+            .iter()
+            .try_fold(state, |state, event| command.evolve(state, event))?;
+        folded = folded.saturating_add(u64::try_from(events.len()).unwrap_or(u64::MAX));
+        // A page that isn't full is the last one, and so is one that reached the head.
+        let Some(last) = events.last().filter(|_| read >= PAGE && events.len() == read) else {
+            break;
+        };
+        let next = Position::new(last.position.value().saturating_add(1));
+        events = store.read(context, criteria, next, Some(PAGE)).await?.events;
     }
-    let selection = store.read(context, criteria, Position::ZERO, None).await?;
-    folded(store, command, snapshots, key, criteria, C::State::default(), selection)
+    tracing::Span::current().record("folded", folded);
+    let snapshot = match snapshots {
+        Some((snapshots, key)) => snapshot_of::<C>(store, snapshots, key, criteria, head, &state, folded)?,
+        None => None,
+    };
+    Ok(Folded { head, state, snapshot })
 }
 
-/// Folds what a read from a snapshot found onto the snapshot's state, or onto the default.
+/// Returns the state a fold starts from and the first page of its events, from what a read from
+/// a snapshot found, and records on the run's span how the snapshot served.
 ///
-/// Returns `None` if the snapshot's state no longer decodes, which is logged, so that every
-/// event is read again.
-///
-/// # Errors
-///
-/// As [`fold`].
-fn from_snapshot<C: Decider>(
-    store: &Store,
-    command: &C,
-    snapshots: Snapshots<C::State>,
-    key: SnapshotKey,
-    criteria: &[Criterion],
-    read: FromSnapshot,
-) -> Result<Option<Folded<C::State>>, CommandError<C::Rejection>> {
+/// A snapshot whose state no longer decodes is logged and ignored: there is then no state and
+/// no page, so that every event is read again.
+fn start<C: Decider>(snapshots: &Snapshots<C::State>, read: FromSnapshot) -> (Option<C::State>, Option<Selection>) {
     let FromSnapshot { snapshot, selection } = read;
     let span = tracing::Span::current();
-    let start = match snapshot.map(|kept| snapshots.decode(&kept.state)) {
+    match snapshot.map(|kept| snapshots.decode(&kept.state)) {
         Some(Ok(state)) => {
             span.record("snapshot", "hit");
-            state
+            (Some(state), Some(selection))
         }
         Some(Err(error)) => {
             span.record("snapshot", "ignored");
             tracing::warn!(command = C::NAME, %error, "ignored the command's snapshot");
-            return Ok(None);
+            (None, None)
         }
         None => {
             span.record("snapshot", "miss");
-            C::State::default()
+            (None, Some(selection))
         }
-    };
-    folded(store, command, snapshots, key, criteria, start, selection).map(Some)
+    }
 }
 
-/// Folds `selection`'s events onto `start`, with a snapshot of the state to keep if there were
-/// at least the decider's threshold of them, or else the store's.
+/// Returns the snapshot to keep of `state`, read at `head`, if the run `folded` at least the
+/// decider's threshold of events, or else the store's.
+///
+/// A state that doesn't encode is logged, and no snapshot is kept of it.
 ///
 /// # Errors
 ///
-/// As [`fold`].
-fn folded<C: Decider>(
+/// Returns [`CommandError::Invalid`] if the command's name breaks the rule for names.
+fn snapshot_of<C: Decider>(
     store: &Store,
-    command: &C,
     snapshots: Snapshots<C::State>,
     key: SnapshotKey,
     criteria: &[Criterion],
-    start: C::State,
-    selection: Selection,
-) -> Result<Folded<C::State>, CommandError<C::Rejection>> {
-    let Selection { head, events } = selection;
-    let state = evolve(command, start, &events)?;
+    head: Position,
+    state: &C::State,
+    folded: u64,
+) -> Result<Option<NewSnapshot>, CommandError<C::Rejection>> {
     let threshold = snapshots.threshold().unwrap_or_else(|| store.snapshot_every());
-    if u32::try_from(events.len()).unwrap_or(u32::MAX) < threshold {
-        return Ok(Folded {
-            head,
-            state,
-            snapshot: None,
-        });
+    if folded < u64::from(threshold) {
+        return Ok(None);
     }
-    let snapshot = match snapshots.encode(&state) {
-        Ok(json) => Some(NewSnapshot {
+    match snapshots.encode(state) {
+        Ok(json) => Ok(Some(NewSnapshot {
             key,
             command: CommandName::new(C::NAME).map_err(CommandError::Invalid)?,
             version: snapshots.number(),
             criteria: criteria.to_vec(),
             head,
             state: json,
-        }),
+        })),
         Err(error) => {
             tracing::warn!(command = C::NAME, %error, "the command's snapshot was not written");
-            None
+            Ok(None)
         }
-    };
-    Ok(Folded { head, state, snapshot })
+    }
 }
 
 /// Keeps `snapshot`, if there is one; a failure is logged, since a snapshot only saves time.
@@ -379,21 +404,4 @@ async fn run<R>(
         }
         Err(error) => Err(CommandError::Failed(error)),
     }
-}
-
-/// Returns `state` with `events` folded into it, in order, and records on the run's span how
-/// many events it folded.
-///
-/// # Errors
-///
-/// Returns the error of an event the command cannot decode.
-fn evolve<C: Decider>(
-    command: &C,
-    state: C::State,
-    events: &[lamport_core::StoredEvent],
-) -> Result<C::State, CommandError<C::Rejection>> {
-    tracing::Span::current().record("folded", u64::try_from(events.len()).unwrap_or(u64::MAX));
-    Ok(events
-        .iter()
-        .try_fold(state, |state, event| command.evolve(state, event))?)
 }

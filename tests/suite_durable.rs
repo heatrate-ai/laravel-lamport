@@ -17,6 +17,7 @@ mod inbox_depth;
 mod memory_inbox;
 mod personal_commands;
 mod personal_crashes;
+mod prune_commands;
 mod submit;
 #[allow(dead_code, reason = "each suite uses some of the shared helpers")]
 mod support;

@@ -11,7 +11,10 @@ pub fn api(route: &mut Router) {
     // A guest may define courses and read rosters; `subscribe` and `history` ask for a student
     // themselves.
     route
-        .middleware((Authenticate::via::<Tokens>().optional(), Record::<Student>::new()))
+        .middleware((
+            Authenticate::via::<Tokens>().optional(),
+            Record::<Student>::new().or_anonymous(),
+        ))
         .group(|route| {
             route.post("/courses", http::define);
             route.post("/courses/{course}/subscriptions", http::subscribe);

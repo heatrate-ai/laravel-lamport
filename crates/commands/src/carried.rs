@@ -21,6 +21,14 @@ pub const ACTOR: &str = "lamport.actor";
 /// The hidden context value holding the request's `X-Request-Id`.
 pub const CORRELATION: &str = "lamport.correlation";
 
+/// The hidden context value that marks code as running in an HTTP request, or in a job one
+/// dispatched.
+pub const REQUEST: &str = "lamport.request";
+
+/// The hidden context value that marks a request as recorded: one of Lamport's route middleware
+/// said who sent it, or that nobody did.
+pub const RECORDED: &str = "lamport.recorded";
+
 /// The values Lamport carries from a request to the worker that runs its durable command.
 #[derive(Debug)]
 struct Values {

@@ -191,11 +191,12 @@ async fn boot_refuses_a_default_context_that_is_not_declared() {
 }
 
 #[laravel::test(app = in_memory)]
-async fn the_provider_prunes_receipts_snapshots_and_personal_data_every_day(app: Application) {
+async fn the_provider_prunes_receipts_commands_snapshots_and_personal_data_every_day(app: Application) {
     app.command("schedule:list")
         .await
         .assert_successful()
         .assert_output_contains("lamport:prune-receipts")
+        .assert_output_contains("lamport:prune-commands")
         .assert_output_contains("lamport:prune-snapshots")
         .assert_output_contains("lamport:prune-personal")
         .assert_output_contains("0 0 * * *");
@@ -276,7 +277,7 @@ mod slow {
 
         lamport::prune_snapshots().await.unwrap();
 
-        let read = store.read_from_snapshot(&context, &[], &key).await.unwrap();
+        let read = store.read_from_snapshot(&context, &[], &key, None).await.unwrap();
         assert_eq!(read.snapshot, None);
     }
 

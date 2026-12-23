@@ -338,12 +338,18 @@ async fn students_who_send_the_same_idempotency_key_each_get_their_own_subscript
 
 /// Sends five students after a course's one seat at once, and returns the statuses in order.
 async fn race_for_the_last_seat(app: &Application) -> Vec<u16> {
-    define(app, "rust-101", 1).await.assert_created();
+    race(app, 5, 1).await
+}
 
-    let students = ["ada", "grace", "linus", "barbara", "ken"];
-    let responses =
-        concurrently(students.map(|student| app.post("/api/courses/rust-101/subscriptions").token(token(student))))
-            .await;
+/// Sends `students` after a course's `seats` at once, and returns the statuses in order.
+async fn race(app: &Application, students: u32, seats: u32) -> Vec<u16> {
+    define(app, "rust-101", seats).await.assert_created();
+
+    let responses = concurrently((0..students).map(|student| {
+        app.post("/api/courses/rust-101/subscriptions")
+            .token(token(&format!("student-{student}")))
+    }))
+    .await;
 
     let mut statuses: Vec<u16> = responses.iter().map(|response| response.status().as_u16()).collect();
     statuses.sort_unstable();
@@ -363,7 +369,7 @@ mod race {
         assert_eq!(race_for_the_last_seat(&app).await, ONE_SEAT);
     }
 
-    /// The same race on `PostgreSQL`, on a database that commits: the requests meet there only if
+    /// The same races on `PostgreSQL`, on a database that commits: the requests meet there only if
     /// each has a connection of its own.
     mod slow {
         use lamport::{ContextName, ContextTables};
@@ -373,23 +379,32 @@ mod race {
         use crate::support::database_url;
         use crate::workbench;
 
-        /// Returns the context the race runs in, its own per test process.
-        fn context() -> ContextName {
-            ContextName::new(format!("workbench_race_{}", std::process::id())).unwrap()
+        /// Returns the context `race` runs in, its own per race and test process.
+        fn context(race: &str) -> ContextName {
+            ContextName::new(format!("workbench_{race}_{}", std::process::id())).unwrap()
         }
 
-        fn committing() -> Application {
+        /// Returns the workbench on a database that commits, with `race`'s context as its default.
+        fn committing(race: &str) -> Application {
             workbench::configure()
                 .for_testing(env!("CARGO_MANIFEST_DIR"))
                 .with_env("LAMPORT_STORE", "postgres")
                 .with_env("DATABASE_URL", database_url("postgres"))
-                .with_env("LAMPORT_CONTEXT", context().as_str())
+                .with_env("LAMPORT_CONTEXT", context(race).as_str())
                 .create()
         }
 
-        #[laravel::test(app = committing)]
-        async fn of_students_racing_for_the_last_seat_exactly_one_gets_it(app: Application) {
-            let tables = ContextTables::new(&context()).unwrap();
+        fn for_the_last_seat() -> Application {
+            committing("race")
+        }
+
+        fn of_a_crowd() -> Application {
+            committing("crowd")
+        }
+
+        /// Sends `students` after `seats` in tables made for `race`, and dropped after it.
+        async fn race(app: &Application, race: &str, students: u32, seats: u32) -> Vec<u16> {
+            let tables = ContextTables::new(&context(race)).unwrap();
             db::transaction(async |tx| {
                 lamport::drop_context_tables(tx, &tables).await?;
                 lamport::create_context_tables(tx, &tables).await
@@ -397,12 +412,31 @@ mod race {
             .await
             .unwrap();
 
-            let statuses = super::super::race_for_the_last_seat(&app).await;
+            let statuses = super::super::race(app, students, seats).await;
 
             db::transaction(async |tx| lamport::drop_context_tables(tx, &tables).await)
                 .await
                 .unwrap();
-            assert_eq!(statuses, super::ONE_SEAT);
+            statuses
+        }
+
+        #[laravel::test(app = for_the_last_seat)]
+        async fn of_students_racing_for_the_last_seat_exactly_one_gets_it(app: Application) {
+            assert_eq!(race(&app, "race", 5, 1).await, super::ONE_SEAT);
+        }
+
+        /// At the defaults, a student who loses a seat to another learns that the course is full:
+        /// none is told to ask again.
+        #[laravel::test(app = of_a_crowd)]
+        async fn of_200_students_racing_for_10_seats_none_is_told_to_ask_again(app: Application) {
+            let statuses = race(&app, "crowd", 200, 10).await;
+
+            let answered = |status: u16| statuses.iter().filter(|answer| **answer == status).count();
+            assert_eq!(
+                (answered(201), answered(422), answered(409)),
+                (10, 190, 0),
+                "{statuses:?}"
+            );
         }
     }
 }

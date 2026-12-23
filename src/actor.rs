@@ -6,8 +6,9 @@ use laravel::context::{self, Context};
 
 /// Returns the user who sent the current request, or `None` if it is anonymous.
 ///
-/// The middleware [`Record`](crate::http::Record) finds the user, so a guest's request is
-/// anonymous, and so are a request to a route without the middleware, a console command, and code
+/// The middleware [`Record`](crate::http::Record) finds the user. A request it let through
+/// without one is anonymous, and so are a request to a route with
+/// [`Anonymous`](crate::http::Anonymous) or with neither middleware, a console command, and code
 /// outside an application. A queued job has the actor of the request that dispatched it, and a
 /// durable command that of the request that submitted it.
 ///
@@ -25,8 +26,8 @@ pub fn actor() -> Option<Actor> {
     Actor::new(context::get_hidden::<String>(ACTOR)?).ok()
 }
 
-/// Returns the id of the current request, a guest's too, or `None` if
-/// [`Record`](crate::http::Record) kept none.
+/// Returns the id of the current request, an anonymous one's too, or `None` if none of Lamport's
+/// route middleware kept one.
 pub(crate) fn correlation() -> Option<CorrelationId> {
     Context::current()?;
     CorrelationId::new(context::get_hidden::<String>(CORRELATION)?).ok()

@@ -39,7 +39,8 @@ async fn a_race_passes_when_exactly_the_seats_are_taken(app: Application) {
     app.command("race --students 20 --seats 3")
         .await
         .assert_successful()
-        .assert_error_output_contains("3 of 20 students got one of the 3 seats");
+        .assert_error_output_contains("3 of 20 students got one of the 3 seats")
+        .assert_error_output_contains("The slowest answer took");
 
     // The course, then each student.
     http.assert_sent_count(21);

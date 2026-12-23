@@ -8,9 +8,9 @@ license.workspace = true
 repository.workspace = true
 documentation.workspace = true
 readme.workspace = true
-# Only what a build needs: the internal crates are published on their own, and the guides are
-# linked from the README on GitHub.
-include = ["/src", "/README.md", "/LICENSE.md", "/UPGRADE.md", "/CHANGELOG.md"]
+# What a build needs, and the guides, so that an application has those of the version it
+# installed. The internal crates are published on their own.
+include = ["/src", "/docs", "/README.md", "/LICENSE.md", "/UPGRADE.md", "/CHANGELOG.md"]
 keywords.workspace = true
 categories.workspace = true
 # Integration tests are grouped into `tests/suite_*.rs` binaries, declared as `[[test]]` targets.
@@ -18,6 +18,10 @@ autotests = false
 
 [lib]
 name = "lamport"
+
+# docs.rs builds the default features, which are none: these are what an application can turn on.
+[package.metadata.docs.rs]
+features = ["database-postgres", "opentelemetry", "personal-tags", "testing"]
 
 [[test]]
 name = "store"
@@ -136,9 +140,11 @@ lamport_commands = { package = "laravel-lamport-commands", path = "crates/comman
 lamport_core = { package = "laravel-lamport-core", path = "crates/core", version = "=0.1.0" }
 lamport_processors = { package = "laravel-lamport-processors", path = "crates/processors", version = "=0.1.0" }
 lamport_store = { package = "laravel-lamport-store", path = "crates/store", version = "=0.1.0" }
-laravel = { package = "laravel-rust", version = "0.4", default-features = false }
+laravel = { package = "laravel-rust", version = "0.5", default-features = false }
 lamport_macros = { package = "laravel-lamport-macros", path = "macros/core", version = "=0.1.0" }
 
+# The version `laravel-rust` already brings in.
+fastrand = "2"
 fail = "0.5"
 metrics = "0.25"
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }

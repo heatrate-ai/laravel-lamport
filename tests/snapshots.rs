@@ -54,13 +54,35 @@ async fn a_read_without_a_snapshot_returns_every_selected_event(store: Store) {
     subscribed(&store, &context, "c1").await;
 
     let read = store
-        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")))
+        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")), None)
         .await
         .unwrap();
 
     assert_eq!(read.snapshot, None);
     assert_eq!(positions(&read), [0, 2]);
     assert_eq!(read.selection.head, Position::new(3));
+}
+
+async fn a_read_with_a_limit_returns_the_first_events_from_the_snapshots_head_on(store: Store) {
+    let context = ContextName::default();
+    for id in ["c1", "c1", "c2", "c1", "c1"] {
+        subscribed(&store, &context, id).await;
+    }
+    let key = key(&context, 1, &course("c1"));
+    let criteria = course("c1");
+    let first = store.read_from_snapshot(&context, &criteria, &key, Some(2)).await;
+    assert_eq!(positions(&first.unwrap()), [0, 1], "without a snapshot");
+    store
+        .write_snapshot(&context, &snapshot(&context, 1, r#"{"taken":1}"#))
+        .await
+        .unwrap();
+
+    let read = store.read_from_snapshot(&context, &criteria, &key, Some(2)).await;
+    let read = read.unwrap();
+
+    assert_eq!(positions(&read), [1, 3]);
+    assert_eq!(read.selection.head, Position::new(5));
+    assert_eq!(read.snapshot.map(|snapshot| snapshot.head), Some(Position::new(1)));
 }
 
 async fn a_read_returns_the_snapshot_and_only_the_events_from_its_head_on(store: Store) {
@@ -76,7 +98,7 @@ async fn a_read_returns_the_snapshot_and_only_the_events_from_its_head_on(store:
     subscribed(&store, &context, "c1").await;
 
     let read = store
-        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")))
+        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")), None)
         .await
         .unwrap();
 
@@ -98,7 +120,7 @@ async fn a_write_replaces_the_snapshot_unless_it_is_older(store: Store) {
     }
     let read = async || {
         store
-            .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")))
+            .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")), None)
             .await
             .unwrap()
     };
@@ -142,7 +164,10 @@ async fn another_key_or_context_reads_no_snapshot(store: Store) {
         (&context, key(&context, 1, &course("c2"))),
         (&billing, key(&context, 1, &course("c1"))),
     ] {
-        let read = store.read_from_snapshot(other, &course("c1"), &key).await.unwrap();
+        let read = store
+            .read_from_snapshot(other, &course("c1"), &key, None)
+            .await
+            .unwrap();
         assert_eq!(read.snapshot, None);
         assert_eq!(positions(&read), [0]);
     }
@@ -157,7 +182,7 @@ async fn a_snapshot_past_the_head_is_not_returned(store: Store) {
         .unwrap();
 
     let read = store
-        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")))
+        .read_from_snapshot(&context, &course("c1"), &key(&context, 1, &course("c1")), None)
         .await
         .unwrap();
 
@@ -178,7 +203,7 @@ async fn a_snapshot_of_criteria_that_select_everything_reads_every_later_event(s
     subscribed(&store, &context, "c3").await;
 
     let read = store
-        .read_from_snapshot(&context, &[], &key(&context, 1, &[]))
+        .read_from_snapshot(&context, &[], &key(&context, 1, &[]), None)
         .await
         .unwrap();
 
@@ -225,6 +250,7 @@ macro_rules! on_both_engines {
 
 on_both_engines!(
     a_read_without_a_snapshot_returns_every_selected_event,
+    a_read_with_a_limit_returns_the_first_events_from_the_snapshots_head_on,
     a_read_returns_the_snapshot_and_only_the_events_from_its_head_on,
     a_write_replaces_the_snapshot_unless_it_is_older,
     another_key_or_context_reads_no_snapshot,
@@ -292,7 +318,7 @@ async fn snapshots_not_written_within_the_window_are_pruned(app: &laravel::Appli
 
     let kept = async |context: &ContextName, id: &str| {
         let (criteria, key) = (course(id), key(context, 1, &course(id)));
-        let read = store.read_from_snapshot(context, &criteria, &key).await.unwrap();
+        let read = store.read_from_snapshot(context, &criteria, &key, None).await.unwrap();
         read.snapshot.is_some()
     };
     assert!(!kept(&context, "c1").await);

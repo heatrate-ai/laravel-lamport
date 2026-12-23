@@ -1,8 +1,10 @@
 //! Commands that start from a snapshot of their state and fold only the events since.
 
 use std::fmt;
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::task::{Context, Poll, Waker};
 
 use lamport::config::Lamport;
 use lamport::{
@@ -199,6 +201,82 @@ async fn a_durable_command_starts_from_its_snapshot_too(app: Application) {
     assert_eq!(worked("second").await, 0);
 }
 
+async fn a_fold_longer_than_a_page_sees_every_event_from_the_first_and_from_a_snapshot(app: Application) {
+    seated(&app, 2_500).await;
+    assert_eq!(count::<1, 5_000>().await, (2_500, 2_500), "below its threshold");
+    assert_eq!(count::<1, 0>().await, (2_500, 2_500));
+    seated(&app, 1_200).await;
+
+    assert_eq!(count::<1, 0>().await, (3_700, 1_200));
+}
+
+/// Counts as `Count` does, at version 1. While it folds its first event it appends another
+/// event of the course, if `interrupt` is set, which that clears.
+struct Interrupted {
+    store: Store,
+    interrupt: AtomicBool,
+}
+
+impl Decider for Interrupted {
+    const NAME: &'static str = "Interrupted";
+    type State = Tally;
+    type Rejection = Seen;
+
+    fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+        Ok(course())
+    }
+
+    fn evolve(&self, state: Tally, _: &StoredEvent) -> lamport::Result<Tally> {
+        if self.interrupt.swap(false, Ordering::SeqCst) {
+            let append = Append {
+                events: vec![event("Seated", &[("course", "c1")])],
+                ..Append::default()
+            };
+            let context = ContextName::default();
+            let appending = pin!(self.store.append(&context, &append));
+            let appended = appending.poll(&mut Context::from_waker(Waker::noop()));
+            assert!(
+                matches!(appended, Poll::Ready(Ok(_))),
+                "the memory store appends at once"
+            );
+        }
+        Ok(Tally { seen: state.seen + 1 })
+    }
+
+    fn decide(&self, state: &Tally) -> Result<Events, Seen> {
+        Err(Seen(state.seen))
+    }
+
+    fn snapshots() -> Option<Snapshots<Tally>> {
+        Some(Snapshots::version(1))
+    }
+}
+
+/// Runs `Interrupted`, and returns how many events it saw.
+async fn interrupted(app: &Application, interrupt: bool) -> u32 {
+    let command = Interrupted {
+        store: (*app.resolve::<Store>().await).clone(),
+        interrupt: AtomicBool::new(interrupt),
+    };
+    let error = lamport::execute(command).await.unwrap_err();
+    let CommandError::Rejected(Seen(seen)) = error else {
+        panic!("Interrupted refuses, not {error:?}");
+    };
+    seen
+}
+
+#[laravel::test(app = in_memory)]
+async fn an_event_appended_while_a_run_folds_is_folded_once_by_the_next_run(app: Application) {
+    seated(&app, 2_500).await;
+
+    assert_eq!(
+        interrupted(&app, true).await,
+        2_500,
+        "the event is past the head the run read"
+    );
+    assert_eq!(interrupted(&app, false).await, 2_501);
+}
+
 /// A student's registration, with their email as personal data.
 #[lamport::event]
 struct Registered {
@@ -306,6 +384,7 @@ on_both_engines!(
     a_state_that_no_longer_decodes_is_ignored_and_written_again,
     a_durable_command_starts_from_its_snapshot_too,
     a_state_with_an_erased_value_is_kept_in_a_snapshot,
+    a_fold_longer_than_a_page_sees_every_event_from_the_first_and_from_a_snapshot,
 );
 
 mod failing {

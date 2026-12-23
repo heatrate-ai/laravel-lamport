@@ -214,7 +214,7 @@ async fn a_read_from_a_snapshot_selects_events_by_a_personal_tag(store: Store) {
     let criteria = [by_email(ADDRESS)];
     let key = Snapshots::<u32>::version(1).key(&context, "Register", &criteria);
 
-    let read = store.read_from_snapshot(&context, &criteria, &key).await.unwrap();
+    let read = store.read_from_snapshot(&context, &criteria, &key, None).await.unwrap();
 
     let decoded = read.selection.events[0].decode::<EmailRegistered>().unwrap();
     assert_eq!(decoded, Some(registered("ada", ADDRESS)));

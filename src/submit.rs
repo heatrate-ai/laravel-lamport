@@ -20,8 +20,13 @@ use crate::execute::{Running, running};
 /// another's command. Anonymous requests share their keys, so ask guests for random ones.
 ///
 /// The command runs as the request that submitted it: its events record the user and the id of
-/// the request, if the route has the middleware [`Record`](crate::http::Record), and its attempts
-/// have the values added with [`laravel::context::add`]. A repeat changes none of them.
+/// the request, and its attempts have the values added with [`laravel::context::add`]. A repeat
+/// changes none of them.
+///
+/// In an HTTP request, the route says who's asking, with the middleware
+/// [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous). On a route with
+/// neither, nothing is submitted, as in a job such a request dispatched. A console command, a
+/// scheduled task, and a worker are not asked.
 ///
 /// Name another context with [`context`](Submission::context). The command type must be registered
 /// with `add_command`, so that a worker can run it.
@@ -84,6 +89,7 @@ where
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            crate::http::asked().map_err(SubmitError::Failed)?;
             let Running { context, store, .. } = running(self.context).await.map_err(SubmitError::Failed)?;
             let key = AppendId::new(self.key).map_err(SubmitError::Invalid)?;
             let registered = laravel::container::resolve::<Commands>()

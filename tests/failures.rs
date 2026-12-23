@@ -5,8 +5,8 @@ mod slow {
     use std::time::Duration;
 
     use lamport::{
-        Attempted, CommandError, CommandId, CommandName, CommandStatus, ContextName, Error, Failure, Position, Store,
-        Submitted, Worked,
+        Attempted, CommandError, CommandId, CommandName, CommandStatus, ContextName, Criterion, Decider, Error, Events,
+        Failure, Position, RegistersCommands, Store, StoredEvent, Submitted, Worked,
     };
     use laravel::db;
     use laravel::testing::prelude::*;
@@ -21,6 +21,58 @@ mod slow {
         installed(configure())
             .with_env("LAMPORT_COMMAND_MAX_ATTEMPTS", "3")
             .create()
+    }
+
+    /// Fails with a NUL in its text, which `PostgreSQL`'s `text` can't hold: as a rejection, or
+    /// before it reads.
+    #[derive(Debug, lamport::Command)]
+    struct Garbled {
+        rejects: bool,
+    }
+
+    impl Decider for Garbled {
+        const NAME: &'static str = "Garbled";
+        type State = ();
+        type Rejection = String;
+
+        fn criteria(&self) -> lamport::Result<Vec<Criterion>> {
+            if self.rejects {
+                Ok(Vec::new())
+            } else {
+                Err(Error::Invalid("broken\0criteria".to_owned()))
+            }
+        }
+
+        fn evolve(&self, (): (), _: &StoredEvent) -> lamport::Result<()> {
+            Ok(())
+        }
+
+        fn decide(&self, (): &()) -> Result<Events, String> {
+            Err("no\0room".to_owned())
+        }
+    }
+
+    /// The test app with `Garbled`, and `attempts` attempts a command.
+    fn garbling(attempts: &str) -> Application {
+        installed(configure())
+            .with_services(|app| {
+                app.lamport_commands().add_command::<Garbled>();
+            })
+            .with_env("LAMPORT_COMMAND_MAX_ATTEMPTS", attempts)
+            .create()
+    }
+
+    fn garbling_five_times() -> Application {
+        garbling("5")
+    }
+
+    fn garbling_once() -> Application {
+        garbling("1")
+    }
+
+    /// Works one command, and returns where the attempt left it.
+    async fn settled() -> lamport::Result<Option<CommandStatus>> {
+        Ok(lamport::work().await?.and_then(|worked| worked.settled))
     }
 
     fn at(time: &str) -> Timestamp {
@@ -95,6 +147,53 @@ mod slow {
                 status: CommandStatus::Rejected,
                 deduplicated: true,
             })
+        );
+    }
+
+    #[laravel::test(app = garbling_five_times)]
+    async fn a_rejection_whose_text_holds_a_nul_marks_the_command_rejected(_app: Application) {
+        let id = lamport::submit(Garbled { rejects: true }, "req-1").await.unwrap().id;
+
+        let settled = settled().await;
+
+        assert_eq!(settled, Ok(Some(CommandStatus::Rejected)));
+        assert_eq!(row(id).await.2, Some("no\u{fffd}room".to_owned()));
+    }
+
+    #[laravel::test(app = garbling_five_times)]
+    async fn a_failure_whose_text_holds_a_nul_waits_for_its_next_attempt(app: Application) {
+        app.travel_to(at("2026-12-14T09:00:00Z"));
+        let id = lamport::submit(Garbled { rejects: false }, "req-1").await.unwrap().id;
+
+        let settled = settled().await;
+
+        assert_eq!(settled, Ok(Some(CommandStatus::Pending)));
+        assert_eq!(
+            row(id).await,
+            (
+                "pending".to_owned(),
+                1,
+                Some("invalid input: broken\u{fffd}criteria".to_owned()),
+                true,
+                "09:00:10".to_owned()
+            )
+        );
+    }
+
+    #[laravel::test(app = garbling_once)]
+    async fn a_last_failure_whose_text_holds_a_nul_leaves_a_dead_letter(_app: Application) {
+        let id = lamport::submit(Garbled { rejects: false }, "req-1").await.unwrap().id;
+
+        let settled = settled().await;
+
+        assert_eq!(settled, Ok(Some(CommandStatus::Dead)));
+        let letters = dead_letters().await;
+        assert_eq!(
+            letters
+                .iter()
+                .map(|letter| (letter.0, letter.2.as_str()))
+                .collect::<Vec<_>>(),
+            [(id.value(), "invalid input: broken\u{fffd}criteria")]
         );
     }
 

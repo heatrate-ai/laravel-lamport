@@ -1,0 +1,45 @@
+                      relation                       | kind  |   rows   |   bytes    |    size    
+-----------------------------------------------------+-------+----------+------------+------------
+ lamport_events                                      | table | 10000150 | 2155749376 | 2055 MB
+ lamport_tags_pkey                                   | index | 19910520 | 1523392512 | 1453 MB
+ lamport_tags                                        | table | 19910520 | 1191452672 | 1136 MB
+ lamport_personal                                    | table |  9910731 | 1160134656 | 1106 MB
+ lamport_personal_pkey                               | index |  9910731 |  519495680 | 495 MB
+ lamport_events_name_position_idx                    | index | 10000150 |  499433472 | 476 MB
+ lamport_events_reference_idx                        | index |  9920149 |  423280640 | 404 MB
+ lamport_events_pkey                                 | index | 10000150 |  224632832 | 214 MB
+ lamport_personal_subject_key_subject_value_idx      | index |  9910731 |  145932288 | 139 MB
+ lamport_head_pkey                                   | index |        1 |      16384 | 16 kB
+ lamport_commands_updated_at_idx                     | index |        0 |       8192 | 8192 bytes
+ lamport_dead_letters_pkey                           | index |        0 |       8192 | 8192 bytes
+ lamport_dead_letters_command_id_key                 | index |        0 |       8192 | 8192 bytes
+ lamport_erasures_pkey                               | index |        0 |       8192 | 8192 bytes
+ lamport_append_receipts_pkey                        | index |        0 |       8192 | 8192 bytes
+ lamport_append_receipts_actor_append_id_key         | index |        0 |       8192 | 8192 bytes
+ lamport_append_receipts_written_at_idx              | index |        0 |       8192 | 8192 bytes
+ lamport_personal_tags_pkey                          | index |        0 |       8192 | 8192 bytes
+ lamport_personal_tags_subject_key_subject_value_idx | index |        0 |       8192 | 8192 bytes
+ lamport_commands_pkey                               | index |        0 |       8192 | 8192 bytes
+ lamport_commands_actor_idempotency_key_key          | index |        0 |       8192 | 8192 bytes
+ lamport_commands_reference_idx                      | index |        0 |       8192 | 8192 bytes
+ lamport_commands_available_at_id_idx                | index |        0 |       8192 | 8192 bytes
+ lamport_checkpoints_pkey                            | index |        0 |       8192 | 8192 bytes
+ lamport_parked_pkey                                 | index |        0 |       8192 | 8192 bytes
+ lamport_snapshots_pkey                              | index |        0 |       8192 | 8192 bytes
+ lamport_snapshots_written_at_idx                    | index |        0 |       8192 | 8192 bytes
+ lamport_head                                        | table |        1 |      40960 | 8192 bytes
+ lamport_snapshots                                   | table |        0 |       8192 | 0 bytes
+ lamport_append_receipts                             | table |        0 |       8192 | 0 bytes
+ lamport_erasures                                    | table |        0 |       8192 | 0 bytes
+ lamport_commands                                    | table |        0 |       8192 | 0 bytes
+ lamport_checkpoints                                 | table |        0 |       8192 | 0 bytes
+ lamport_dead_letters                                | table |        0 |       8192 | 0 bytes
+ lamport_parked                                      | table |        0 |       8192 | 0 bytes
+ lamport_personal_tags                               | table |        0 |       8192 | 0 bytes
+(36 rows)
+
+ database_bytes | database_size 
+----------------+---------------
+     7852480191 | 7489 MB
+(1 row)
+

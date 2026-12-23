@@ -15,6 +15,7 @@ Lamport gives you:
 - [Test helpers](docs/testing.md) that state what a command appends, or why it refuses.
 - A record of [who did what](docs/events.md#who-did-what): the user, the request, and the command behind each event.
 - [Metrics](docs/metrics.md) for append time, conflicts, inbox depth, processor lag, and parked events, and OpenTelemetry [traces](docs/tracing.md).
+- A guide to [running it](docs/operations.md): what to deploy first, what a backup holds, what to watch, and what it was measured to carry.
 
 Lamport is in early development and not yet published to crates.io.
 
@@ -83,7 +84,7 @@ Application::configure()
     })
 ```
 
-Then run it from a handler, on a route that [authenticates its users](docs/installation.md#recording-who-sends-a-request). The student is the logged-in user, never a name from the request's body, where a client can write anyone's. This handler runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
+Then run it from a handler, on a route that authenticates its users and [records who sends each request](docs/installation.md#recording-who-sends-a-request). A route that doesn't say who's asking runs no command. The student is the logged-in user, never a name from the request's body, where a client can write anyone's. This handler runs the subscription while the request waits, or, when the client sends an `Idempotency-Key` header, accepts it into the inbox for a worker to run later:
 
 ```rust ignore
 use laravel::prelude::*;
@@ -128,8 +129,9 @@ Start with the [installation guide](docs/installation.md), which adds the packag
 8. [Metrics](docs/metrics.md)
 9. [Tracing](docs/tracing.md)
 10. [Configuration](docs/configuration.md)
+11. [Operations](docs/operations.md)
 
-[ROADMAP.md](ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
+[ROADMAP.md](https://github.com/heatrate-ai/laravel-lamport/blob/main/ROADMAP.md) lists what comes next, [CHANGELOG.md](CHANGELOG.md) what each version changed, and [UPGRADE.md](UPGRADE.md) the changes each new version asks of your application.
 
 ## Credits
 
@@ -138,3 +140,5 @@ Sara Pellegrini introduced dynamic consistency boundaries in 2023, starting with
 ## License
 
 Lamport for Laravel is open-sourced software licensed under the [MIT license](LICENSE.md).
+
+Lamport for Laravel is an independent project. It is not affiliated with, sponsored by, or approved by Laravel.

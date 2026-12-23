@@ -93,6 +93,8 @@ Call `lamport::erase` with the person's tag:
 let erased = lamport::erase(Tag::new("student", user.id.to_string())?).await?;
 ```
 
+In a request, call it on a route that [records who's asking](installation.md#recording-who-sends-a-request), as for a command. The `PersonalDataErased` event then records who erased the person. On a route with none of Lamport's middleware, the call fails and erases nothing.
+
 On the PostgreSQL store, you may also run the `lamport:erase` command with the tag's key and value:
 
 ```shell
@@ -324,7 +326,7 @@ pub async fn migrate(_tx: &mut Transaction<'_>) -> laravel::Result<()> {
 Choose this before you store personal data: changing the connection later doesn't move what is already there. It also has costs:
 
 - An append with personal data takes one more round trip, and a read of such events one more query.
-- Two databases share no transaction. The values are written first, so an append that then fails leaves some that no event refers to. The provider schedules `lamport:prune-personal` daily, which deletes those over an hour old.
+- Two databases share no transaction. The values are written first, so an append that then fails leaves some that no event refers to. The provider schedules `lamport:prune-personal` daily, which deletes those over an hour old. It also deletes the values of durable commands that were [pruned](durable-commands.md#finished-commands) from the inbox.
 - [Personal tags](#unique-personal-values) don't work in that context.
 - Snapshots stay beside the events. Keep identifiers, not personal values, in a state you snapshot.
 

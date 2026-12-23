@@ -26,7 +26,9 @@ A command decides what happens next, given what has happened so far. To run one,
 
 There are no aggregates. The criteria are the consistency boundary: two commands conflict only if one appends an event the other's criteria select.
 
-A command whose criteria select many events can keep a [snapshot](snapshots.md) of its state, and fold only the events since.
+A run reads its events a thousand at a time and folds each thousand before it reads the next. Its memory is a page of events and the state, however many events the criteria select, and the state must be `Send`, since the run holds it while it waits for a page. Events appended after the first page was read are left out: the append's condition finds them, and the command runs again.
+
+A long fold still takes time, about 7 seconds for a million events in our measurements. A command whose criteria select many events can keep a [snapshot](snapshots.md) of its state, and fold only the events since.
 
 <a name="writing-commands"></a>
 ## Writing commands
@@ -292,7 +294,7 @@ The first run under a key leaves a receipt, even if the command decided nothing.
 
 A key belongs to the user who sends it, so two users who send the same key each run their own command. Lamport knows the user on routes with the [`Record` middleware](installation.md#recording-who-sends-a-request).
 
-Guests share their keys, because Lamport can't tell them apart: a guest who sends a key another guest has used gets that guest's answer, and their own command doesn't run. Have their clients make up a random key for each request, such as a UUID, and not a guessable one, such as an email address or a counter.
+Guests share their keys, on a route that [records them as anonymous](installation.md#recording-who-sends-a-request), because Lamport can't tell them apart: a guest who sends a key another guest has used gets that guest's answer, and their own command doesn't run. Have their clients make up a random key for each request, such as a UUID, and not a guessable one, such as an email address or a counter.
 
 <a name="running-now-or-later"></a>
 ### Running now or later
@@ -334,4 +336,4 @@ match lamport::execute(command).await {
 <a name="concurrency"></a>
 ## Concurrency
 
-When two requests run commands whose criteria select the same events, only the first to append succeeds as decided. The second's condition fails, because an event it selects was appended since it read, so Lamport runs it again on what is there now, up to `LAMPORT_CONFLICT_RETRIES` more times. With five students racing for a course's last seat, one is subscribed and the other four are refused with `Full`. Commands whose criteria select different events, such as subscriptions to different courses, never conflict. On `PostgreSQL`, appends to one context still take turns on a lock for the moment each one is written, which keeps positions gap-free.
+When two requests run commands whose criteria select the same events, only the first to append succeeds as decided. The second's condition fails, because an event it selects was appended since it read, so Lamport runs it again on what is there now, up to `LAMPORT_CONFLICT_RETRIES` more times, 10 by default, after a [short wait](configuration.md#conflict-retries). With five students racing for a course's last seat, one is subscribed and the other four are refused with `Full`. Commands whose criteria select different events, such as subscriptions to different courses, never conflict. On `PostgreSQL`, appends to one context still take turns on a lock for the moment each one is written, which keeps positions gap-free.

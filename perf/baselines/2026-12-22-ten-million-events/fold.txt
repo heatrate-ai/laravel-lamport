@@ -1,0 +1,12 @@
+== fold load-0
+Folded the 101 events of `load-0` in 16 ms.
+        0.02 real         0.00 user         0.00 sys
+            24936448  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 5346 ms.
+        5.42 real         1.62 user         0.62 sys
+          1554120704  maximum resident set size
+== fold load-big
+Folded the 1000001 events of `load-big` in 4961 ms.
+        5.04 real         1.63 user         0.62 sys
+          1560330240  maximum resident set size

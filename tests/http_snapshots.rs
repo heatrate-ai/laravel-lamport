@@ -116,7 +116,7 @@ async fn kept(app: &Application) -> bool {
     let criteria = command.criteria().unwrap();
     let key = snapshots.key(&context, Subscribe::NAME, &criteria);
     let store = app.resolve::<Store>().await;
-    let read = store.read_from_snapshot(&context, &criteria, &key).await.unwrap();
+    let read = store.read_from_snapshot(&context, &criteria, &key, None).await.unwrap();
     read.snapshot.is_some()
 }
 

@@ -14,13 +14,18 @@ use crate::config::Lamport;
 /// The command reads the events its criteria select, folds them into its state, decides, and
 /// appends its events on condition that nothing its criteria select was appended since the
 /// read. While the condition fails, the command runs again, up to
-/// [`Lamport::conflict_retries`] more times. Name another context with
-/// [`context`](Execution::context), and make the run idempotent with
+/// [`Lamport::conflict_retries`] more times, after a short random wait that grows with each run.
+/// Name another context with [`context`](Execution::context), and make the run idempotent with
 /// [`idempotency_key`](Execution::idempotency_key).
 ///
-/// Each event records the command's name, and the user and the id of the request, if the route has
-/// the middleware [`Record`](crate::http::Record). With the feature `opentelemetry`, it also records
-/// the trace Laravel exports the run under. A command whose name breaks the rule for names fails.
+/// Each event records the command's name, and the user and the id of the request. With the feature
+/// `opentelemetry`, it also records the trace Laravel exports the run under. A command whose name
+/// breaks the rule for names fails.
+///
+/// In an HTTP request, the route says who's asking, with the middleware
+/// [`Record`](crate::http::Record) or [`Anonymous`](crate::http::Anonymous). On a route with
+/// neither, the run fails before it reads anything, and so does a run in a job such a request
+/// dispatched. A console command, a scheduled task, and a worker are not asked.
 ///
 /// `?` turns a [`CommandError`] into a [`laravel::Error`] with an HTTP status: `422` for a
 /// rejection, with the rejection as the message, or for invalid input, such as a tag value with
@@ -95,6 +100,7 @@ where
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            crate::http::asked()?;
             let Running { config, context, store } = running(self.context).await?;
             let key = self.key.map(AppendId::new).transpose().map_err(CommandError::Invalid)?;
             let metadata = Metadata {

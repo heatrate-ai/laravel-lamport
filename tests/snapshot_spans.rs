@@ -115,3 +115,39 @@ async fn a_snapshot_that_no_longer_decodes_shows_as_ignored(app: Application) {
 
     assert_eq!(recorded(), [of("ignored", 3)]);
 }
+
+/// Where each read of the store started, in the order the reads ended.
+fn reads() -> Vec<Option<String>> {
+    let spans = exported();
+    let from = |span| attribute(span, "from").map(|value: Value| value.as_str().into_owned());
+    named(&spans, "lamport.read").into_iter().map(from).collect()
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_fold_longer_than_a_page_reads_its_events_a_page_at_a_time(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    seated(&app, 2_500).await;
+
+    lamport::execute(Count::<false>).await.unwrap();
+
+    assert_eq!(recorded(), [of("none", 2_500)]);
+    let from = |position: &str| Some(position.to_owned());
+    assert_eq!(reads(), [from("0"), from("1000"), from("2000")]);
+}
+
+#[laravel::test(app = in_memory)]
+async fn a_fold_from_a_snapshot_reads_the_events_since_a_page_at_a_time(app: Application) {
+    let _logs = app.init_logging().expect("the logger installs");
+    seated(&app, 3).await;
+    lamport::execute(Count::<true>).await.unwrap();
+    seated(&app, 1_200).await;
+
+    lamport::execute(Count::<true>).await.unwrap();
+
+    assert_eq!(recorded(), [of("miss", 3), of("hit", 1_200)]);
+    assert_eq!(
+        reads(),
+        [Some("1003".to_owned())],
+        "the snapshot's read brings the first page"
+    );
+}

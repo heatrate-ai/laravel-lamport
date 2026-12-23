@@ -11,13 +11,10 @@ mod slow {
     use laravel::testing::prelude::*;
 
     use crate::support::committed::{COMMITTED, committed_database, drop_tables};
-    use crate::support::{committing_config, database_url, event};
+    use crate::support::{WOKEN_WITHIN, committing_config, database_url, event};
 
     /// The tick under test.
     const WAKE: &str = "lamport:wake";
-
-    /// Well under the three seconds the polling ticks wait.
-    const PROMPTLY: Duration = Duration::from_secs(2);
 
     /// This process's own name: tests share the database that commits, and its notifications.
     fn own(name: &str) -> String {
@@ -195,7 +192,7 @@ mod slow {
         let ticking = async {
             loop {
                 app.tick(WAKE).await.unwrap();
-                if done().await || started.elapsed() > PROMPTLY {
+                if done().await || started.elapsed() > WOKEN_WITHIN {
                     break;
                 }
             }
@@ -228,7 +225,7 @@ mod slow {
         .await;
 
         assert_eq!(seen().await, ["after", "before"]);
-        assert!(took < PROMPTLY, "the tick took {took:?}");
+        assert!(took < WOKEN_WITHIN, "the tick took {took:?}");
         cleaned(&tables).await;
     }
 
@@ -258,7 +255,7 @@ mod slow {
         .await;
 
         assert!(ran().await, "the command ran");
-        assert!(took < PROMPTLY, "the tick took {took:?}");
+        assert!(took < WOKEN_WITHIN, "the tick took {took:?}");
         cleaned(&tables).await;
     }
 
@@ -317,7 +314,7 @@ mod slow {
         let reported = Instant::now();
         while app.tick(WAKE).await.is_ok() {
             assert!(
-                reported.elapsed() < PROMPTLY,
+                reported.elapsed() < WOKEN_WITHIN,
                 "the tick never reported the lost connection"
             );
         }
@@ -344,7 +341,7 @@ mod slow {
         )
         .await;
         assert_eq!(seen().await, ["back", "while away"]);
-        assert!(took < PROMPTLY, "the tick took {took:?}");
+        assert!(took < WOKEN_WITHIN, "the tick took {took:?}");
         cleaned(&tables).await;
     }
 }

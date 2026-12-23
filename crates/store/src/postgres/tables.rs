@@ -236,6 +236,22 @@ impl ContextTables {
 ///
 /// [`migration!`]: https://docs.rs/laravel-lamport/latest/lamport/macro.migration.html
 pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
+    for statement in create_statements(tables)? {
+        tx.query(AssertSqlSafe(statement)).statement().await?;
+    }
+    Ok(())
+}
+
+/// Returns the statements [`create_context_tables`] runs, in order.
+///
+/// The package's test of its tables reads them here, to compare them with the file that holds
+/// the tables of a version.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] if two of the tables have the same name.
+#[doc(hidden)]
+pub fn create_statements(tables: &ContextTables) -> Result<Vec<String>> {
     tables.check_distinct()?;
     let ContextTables {
         events,
@@ -295,17 +311,14 @@ pub async fn create_context_tables(tx: &mut Transaction<'_>, tables: &ContextTab
         ),
         format!(r#"CREATE INDEX ON "{append_receipts}" (written_at)"#),
     ];
-    for statement in statements
+    Ok(statements
         .into_iter()
         .chain(personal_tags_table(&tables.personal_tags))
         .chain(inbox_tables(&tables.commands, &tables.dead_letters))
         .chain(processor_tables(&tables.checkpoints, &tables.parked))
         .chain(snapshot_tables(&tables.snapshots))
         .chain(beside_the_events(tables))
-    {
-        tx.query(AssertSqlSafe(statement)).statement().await?;
-    }
-    Ok(())
+        .collect())
 }
 
 /// Returns the statements that create the tables of personal data, if they are on the events'
@@ -389,7 +402,7 @@ fn snapshot_tables(snapshots: &TableName) -> [String; 2] {
 }
 
 /// Returns the statements that create the inbox of durable commands and its dead letters.
-fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
+fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 5] {
     [
         // The inbox of durable commands: one row per actor and idempotency key, claimed by a lease
         // (`locked_until`) and fenced on `claims`, which a retry never resets. Anonymous requests
@@ -422,6 +435,8 @@ fn inbox_tables(commands: &TableName, dead_letters: &TableName) -> [String; 4] {
         format!(r#"CREATE INDEX ON "{commands}" (reference) WHERE reference IS NOT NULL"#),
         // What a claim scans: the pending commands, in the order they become available.
         format!(r#"CREATE INDEX ON "{commands}" (available_at, id) WHERE status = 'pending'"#),
+        // What pruning scans: the finished commands, in the order they finished.
+        format!(r#"CREATE INDEX ON "{commands}" (updated_at) WHERE status IN ('done', 'rejected')"#),
         format!(
             r#"CREATE TABLE "{dead_letters}" (
             id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -493,10 +508,18 @@ fn personal_tables(personal: &TableName, erasures: &TableName) -> [String; 3] {
 ///
 /// Returns an error if the database refuses a statement, such as when a table already exists.
 pub async fn create_personal_tables(tx: &mut Transaction<'_>, tables: &ContextTables) -> laravel::Result<()> {
-    for statement in personal_tables(&tables.personal, &tables.erasures) {
+    for statement in create_personal_statements(tables) {
         tx.query(AssertSqlSafe(statement)).statement().await?;
     }
     Ok(())
+}
+
+/// Returns the statements [`create_personal_tables`] runs, in order, for the package's test of
+/// its tables.
+#[doc(hidden)]
+#[must_use]
+pub fn create_personal_statements(tables: &ContextTables) -> Vec<String> {
+    personal_tables(&tables.personal, &tables.erasures).into()
 }
 
 /// Drops a context's tables, those that exist.

@@ -67,7 +67,9 @@ pub trait Decider {
     const NAME: &'static str;
 
     /// What the command knows of the selected events. It starts as `Default`.
-    type State: Default;
+    ///
+    /// A run holds it while it reads the next page of events, so it must cross threads.
+    type State: Default + Send;
 
     /// Why the command refused, shown to whoever asked for it.
     ///
