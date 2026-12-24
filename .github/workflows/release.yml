@@ -1,0 +1,111 @@
+# A release: a push to `release/<version>` publishes the six crates to crates.io, then tags the
+# commit. The steps before that push are in CLAUDE.md.
+#
+# Started by hand, it is a rehearsal: every job but the two that publish and tag.
+name: Release
+
+on:
+  push:
+    branches: ["release/*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time, and never cancelled between two publishes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The branch names the manifest's version, and `main` holds the commit.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every branch, to compare with `main`.
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - id: version
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          version=$(cargo pkgid -p laravel-lamport)
+          version=${version##*#}
+          version=${version##*@}
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$BRANCH" != "release/$version" ]; then
+            echo "::error::The branch is $BRANCH and the manifest's version is $version. A release of $version starts from the branch release/$version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::main doesn't hold the commit $GITHUB_SHA. A release publishes a commit of main."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  # The documentation as docs.rs builds it. Only this compiles the line of `src/lib.rs` that
+  # shows which feature an item needs, with a feature of nightly's that can change.
+  docs:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly doc --locked --no-deps --features database-postgres,opentelemetry,personal-tags,testing
+        env:
+          RUSTDOCFLAGS: --cfg docsrs
+
+  # ponytail: an API token, since crates.io's trusted publishing can't publish a crate's first
+  # version. Once the six crates exist, set it up on crates.io for this file and the
+  # environment, take the token from `rust-lang/crates-io-auth-action`, and delete the secret.
+  publish:
+    needs: [check, gate, docs]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Holds the token, and asks its reviewers before the job starts.
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # No cache and no other action here: the job that holds the token runs only this.
+      - run: bash .github/scripts/publish.sh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  tag:
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "The tag v$VERSION is there already."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "v$VERSION"
+          git push origin "v$VERSION"

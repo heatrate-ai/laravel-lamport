@@ -137,12 +137,12 @@ fn a_release_builds_the_line_that_only_docs_rs_compiles() {
         "src/lib.rs doesn't ask docs.rs to show which feature an item needs"
     );
 
-    let steps = fs::read_to_string(root().join("CLAUDE.md")).unwrap();
+    let release = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
     let documents = format!(
-        "RUSTDOCFLAGS=\"--cfg docsrs\" cargo +nightly doc --locked --no-deps --features {}\n",
+        "cargo +nightly doc --locked --no-deps --features {}\n        env:\n          RUSTDOCFLAGS: --cfg docsrs\n",
         documented_features()
     );
-    assert!(steps.contains(&documents), "the release's steps lack: {documents}");
+    assert!(release.contains(&documents), "the release workflow lacks: {documents}");
 }
 
 #[test]
