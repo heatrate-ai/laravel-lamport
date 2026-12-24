@@ -109,12 +109,17 @@ fn the_manifest_packages_every_file_the_links_are_checked_in() {
     }
 }
 
-#[test]
-fn the_gate_and_ci_document_with_the_features_docs_rs_builds() {
+/// Returns the features docs.rs documents the crate with, as `--features` takes them.
+fn documented_features() -> String {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
     let (_, metadata) = manifest.split_once("[package.metadata.docs.rs]\nfeatures = [").unwrap();
     let (features, _) = metadata.split_once(']').unwrap();
-    let features = features.replace(['"', ' '], "");
+    features.replace(['"', ' '], "")
+}
+
+#[test]
+fn the_gate_and_ci_document_with_the_features_docs_rs_builds() {
+    let features = documented_features();
     assert_eq!(features.split(',').count(), 4, "{features}");
 
     for file in ["CLAUDE.md", ".github/workflows/ci.yml"] {
@@ -122,6 +127,22 @@ fn the_gate_and_ci_document_with_the_features_docs_rs_builds() {
         let documents = format!("cargo doc --locked --no-deps --features {features}\n");
         assert!(gate.contains(&documents), "{file} lacks: {documents}");
     }
+}
+
+#[test]
+fn a_release_builds_the_line_that_only_docs_rs_compiles() {
+    let library = fs::read_to_string(root().join("src/lib.rs")).unwrap();
+    assert!(
+        library.contains("#![cfg_attr(docsrs, feature(doc_cfg))]"),
+        "src/lib.rs doesn't ask docs.rs to show which feature an item needs"
+    );
+
+    let steps = fs::read_to_string(root().join("CLAUDE.md")).unwrap();
+    let documents = format!(
+        "RUSTDOCFLAGS=\"--cfg docsrs\" cargo +nightly doc --locked --no-deps --features {}\n",
+        documented_features()
+    );
+    assert!(steps.contains(&documents), "the release's steps lack: {documents}");
 }
 
 #[test]

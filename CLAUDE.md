@@ -138,7 +138,12 @@ the tag are the owner's to do or to approve, each time: stop and ask before both
    From the release on, that file never changes: a later change to a table copies it to the
    next minor version's name and changes the copy, with an upgrade.
 5. Run the gate, with `cargo package --locked --workspace` as CI runs it, without
-   `--allow-dirty`.
+   `--allow-dirty`. Then build the documentation on the nightly toolchain with docs.rs's
+   `--cfg docsrs`. Only this compiles the line of `src/lib.rs` that shows which feature an item
+   needs, and that line uses a feature of nightly's that can change:
+   ```bash
+   RUSTDOCFLAGS="--cfg docsrs" cargo +nightly doc --locked --no-deps --features database-postgres,opentelemetry,personal-tags,testing
+   ```
 6. Install the packaged crates in a new application made with `laravel new`, as
    `docs/installation.md` and the README say, and use it over HTTP: a command, a rejection, and
    a durable command that a worker runs.
