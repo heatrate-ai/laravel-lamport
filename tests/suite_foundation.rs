@@ -12,3 +12,4 @@ mod config_section;
 mod guides;
 mod provider;
 mod record;
+mod release;

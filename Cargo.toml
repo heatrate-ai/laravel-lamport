@@ -22,6 +22,8 @@ name = "lamport"
 # docs.rs builds the default features, which are none: these are what an application can turn on.
 [package.metadata.docs.rs]
 features = ["database-postgres", "opentelemetry", "personal-tags", "testing"]
+# One target, not docs.rs's five: nothing in the package differs by target.
+targets = ["x86_64-unknown-linux-gnu"]
 
 [[test]]
 name = "store"

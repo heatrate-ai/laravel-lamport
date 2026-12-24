@@ -19,6 +19,9 @@
 //! | `testing` | Test helpers for applications, in [`testing`]. Enable it in `[dev-dependencies]` only |
 //! | `failure_injection` | Failpoints in the durable worker, for Lamport's own crash tests. Not for applications |
 
+// docs.rs documents on nightly with `--cfg docsrs`: each item's page then says which feature it needs.
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod actor;
 pub mod config;
 mod console;
