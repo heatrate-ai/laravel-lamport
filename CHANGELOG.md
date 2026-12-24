@@ -2,7 +2,7 @@
 
 What changes for users in each version of Lamport for Laravel.
 
-## Unreleased
+## 0.1.0 - 2026-12-24
 
 - First version: event sourcing with durable commands, snapshots, and event processors that set a
   failing event aside, in memory or on PostgreSQL 18 or newer.
